@@ -70,6 +70,10 @@ impl PyTensor {
         })
     }
 
+    fn __add__(&self, rhs: &PyTensor) -> PyResult<Self> {
+        self.add(rhs)
+    }
+
     fn to_list(&self) -> PyResult<Vec<f32>> {
         self.inner.to_vec().map_err(convert_error)
     }
@@ -161,6 +165,10 @@ impl PyFrameBuffer {
         Ok(Self {
             inner: self.inner.add(&rhs.inner).map_err(convert_error)?,
         })
+    }
+
+    fn __add__(&self, rhs: &PyFrameBuffer) -> PyResult<Self> {
+        self.add(rhs)
     }
 
     fn to_list(&self) -> PyResult<Vec<f32>> {

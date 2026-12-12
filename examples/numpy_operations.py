@@ -8,8 +8,8 @@ from binarybrain5 import FrameBuffer, Tensor
 def run_cpu() -> None:
     lhs = np.arange(6, dtype=np.float32).reshape(2, 3)
     rhs = np.full((2, 3), 10.0, dtype=np.float32)
-    result = Tensor.from_numpy(lhs, host_only=True).add(
-        Tensor.from_numpy(rhs, host_only=True)
+    result = Tensor.from_numpy(lhs, host_only=True) + Tensor.from_numpy(
+        rhs, host_only=True
     )
     print("CPU Tensor:")
     print(result.to_numpy())
@@ -18,7 +18,7 @@ def run_cpu() -> None:
     rhs_frames = np.full((3, 2), 1.0, dtype=np.float32)
     result_frames = FrameBuffer.from_numpy(
         lhs_frames, host_only=True
-    ).add(FrameBuffer.from_numpy(rhs_frames, host_only=True))
+    ) + FrameBuffer.from_numpy(rhs_frames, host_only=True)
     print("CPU FrameBuffer (frames, nodes):")
     print(result_frames.to_numpy())
     print("CPU FrameBuffer frame_stride:", result_frames.frame_stride)
@@ -31,7 +31,7 @@ def run_gpu() -> None:
         print("GPU: skipped (CUDA device is unavailable)")
         return
 
-    result = lhs.add(rhs)
+    result = lhs + rhs
     result.synchronize()
     print("GPU Tensor:")
     print(result.to_numpy())
@@ -40,7 +40,7 @@ def run_gpu() -> None:
     rhs_frames = FrameBuffer.from_numpy(
         np.full((3, 2), 1.0, dtype=np.float32)
     )
-    result_frames = lhs_frames.add(rhs_frames)
+    result_frames = lhs_frames + rhs_frames
     result_frames.synchronize()
     print("GPU FrameBuffer (frames, nodes):")
     print(result_frames.to_numpy())
