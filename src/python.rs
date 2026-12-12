@@ -1,3 +1,4 @@
+use crate::operators::{BinaryToReal, DifferentiableLut, FrameBufferOperator, RealToBinary};
 use crate::tensor::{DType, FrameBuffer, Tensor};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -265,9 +266,126 @@ impl PyFrameBuffer {
     }
 }
 
+#[pyclass(name = "RealToBinary")]
+pub struct PyRealToBinary {
+    inner: RealToBinary,
+}
+
+#[pymethods]
+impl PyRealToBinary {
+    #[new]
+    #[pyo3(signature = (threshold=0.0))]
+    fn new(threshold: f64) -> Self {
+        Self {
+            inner: RealToBinary::new(threshold),
+        }
+    }
+
+    #[getter]
+    fn threshold(&self) -> f64 {
+        self.inner.threshold()
+    }
+
+    fn forward(&self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        Ok(PyFrameBuffer {
+            inner: self.inner.forward(&input.inner).map_err(convert_error)?,
+        })
+    }
+
+    fn __call__(&self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        self.forward(input)
+    }
+}
+
+#[pyclass(name = "BinaryToReal")]
+pub struct PyBinaryToReal {
+    inner: BinaryToReal,
+}
+
+#[pymethods]
+impl PyBinaryToReal {
+    #[new]
+    #[pyo3(signature = (negative=0.0, positive=1.0))]
+    fn new(negative: f64, positive: f64) -> Self {
+        Self {
+            inner: BinaryToReal::new(negative, positive),
+        }
+    }
+
+    #[getter]
+    fn negative(&self) -> f64 {
+        self.inner.negative()
+    }
+
+    #[getter]
+    fn positive(&self) -> f64 {
+        self.inner.positive()
+    }
+
+    fn forward(&self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        Ok(PyFrameBuffer {
+            inner: self.inner.forward(&input.inner).map_err(convert_error)?,
+        })
+    }
+
+    fn __call__(&self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        self.forward(input)
+    }
+}
+
+#[pyclass(name = "DifferentiableLut")]
+pub struct PyDifferentiableLut {
+    inner: DifferentiableLut,
+}
+
+#[pymethods]
+impl PyDifferentiableLut {
+    #[new]
+    #[pyo3(signature = (output_node_size, lut_input_size=4))]
+    fn new(output_node_size: usize, lut_input_size: usize) -> PyResult<Self> {
+        Ok(Self {
+            inner: DifferentiableLut::new(output_node_size, lut_input_size)
+                .map_err(convert_error)?,
+        })
+    }
+
+    #[getter]
+    fn output_node_size(&self) -> usize {
+        self.inner.output_node_size()
+    }
+
+    #[getter]
+    fn lut_input_size(&self) -> usize {
+        self.inner.lut_input_size()
+    }
+
+    fn set_table_value(&mut self, output_node: usize, index: usize, value: f32) -> PyResult<()> {
+        self.inner
+            .set_table_value(output_node, index, value)
+            .map_err(convert_error)
+    }
+
+    fn table(&self) -> Vec<f32> {
+        self.inner.table().to_vec()
+    }
+
+    fn forward(&self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        Ok(PyFrameBuffer {
+            inner: self.inner.forward(&input.inner).map_err(convert_error)?,
+        })
+    }
+
+    fn __call__(&self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        self.forward(input)
+    }
+}
+
 #[pymodule]
 fn binarybrain5(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyTensor>()?;
     m.add_class::<PyFrameBuffer>()?;
+    m.add_class::<PyRealToBinary>()?;
+    m.add_class::<PyDifferentiableLut>()?;
+    m.add_class::<PyBinaryToReal>()?;
     Ok(())
 }
