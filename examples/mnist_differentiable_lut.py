@@ -1,44 +1,47 @@
-"""FrameBuffer-to-FrameBuffer operator pipeline on NumPy input.
+"""A tiny manually-trained DifferentiableLut pipeline.
 
-This is a small forward-only analogue of the BinaryBrain4
-MnistDifferentiableLutSimple model. It does not train parameters.
+The LUT forward/backward kernels use CUDA when the input and gradients are
+device resident; ``--device cpu`` keeps the same API on CPU.
 """
 
+import argparse
 import numpy as np
 
-from binarybrain5 import BinaryToReal, DifferentiableLut, FrameBuffer, RealToBinary
+from binarybrain5 import BinaryToReal, DifferentiableLut, FrameBuffer
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
+    args = parser.parse_args()
+
+    use_cuda = args.device != "cpu"
     pixels = np.array(
-        [
-            [0.0, 0.2, 0.9, 0.1],
-            [0.8, 0.0, 0.4, 1.0],
-        ],
-        dtype=np.float32,
+        [[0.0, 1.0, 0.0, 1.0], [1.0, 1.0, 0.0, 0.0]], dtype=np.float32
     )
-    signal = FrameBuffer.from_numpy(pixels, host_only=True)
+    signal = FrameBuffer.from_numpy(pixels, host_only=not use_cuda)
+    if args.device == "cuda" and not signal.device_available:
+        raise RuntimeError("CUDA was requested but no CUDA device is available")
+    print("device:", "cuda" if signal.device_available else "cpu")
 
-    to_binary = RealToBinary(threshold=0.5)
-    first_lut = DifferentiableLut(output_node_size=2, lut_input_size=2)
-    second_lut = DifferentiableLut(output_node_size=1, lut_input_size=2)
-    to_real = BinaryToReal(negative=-1.0, positive=1.0)
+    lut = DifferentiableLut(output_node_size=1, lut_input_size=2)
+    target = FrameBuffer.from_numpy(
+        np.array([[1.0], [0.0]], dtype=np.float32), host_only=not signal.device_available
+    )
+    for _ in range(8):
+        prediction = lut(signal)
+        gradient = FrameBuffer.from_numpy(
+            prediction.to_numpy() - target.to_numpy(),
+            host_only=not signal.device_available,
+        )
+        lut.zero_grad()
+        lut.backward(signal, gradient)
+        lut.step(0.5)
 
-    binary = to_binary(signal)
-    first_lut_output = first_lut(binary)
-    second_lut_output = second_lut(first_lut_output)
-    reconstructed = to_real(second_lut_output)
-
-    print("input:")
-    print(signal.to_numpy())
-    print("binary:")
-    print(binary.to_numpy())
-    print("first LUT output:")
-    print(first_lut_output.to_numpy())
-    print("second LUT output:")
-    print(second_lut_output.to_numpy())
-    print("LUT output to real:")
-    print(reconstructed.to_numpy())
+    result = BinaryToReal(negative=-1.0, positive=1.0)(lut(signal))
+    print("prediction:")
+    print(result.to_numpy())
+    print("parameter gradients:", lut.gradients())
 
 
 if __name__ == "__main__":

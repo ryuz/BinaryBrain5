@@ -1,35 +1,107 @@
 #include <cuda_runtime.h>
 
 extern "C" __global__ void bb5_add_f32_kernel(
-    const float* lhs,
-    const float* rhs,
-    float* output,
-    unsigned long long size)
+    const float* lhs, const float* rhs, float* output, unsigned long long size)
 {
     unsigned long long index =
         static_cast<unsigned long long>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (index < size) {
-        output[index] = lhs[index] + rhs[index];
-    }
+    if (index < size) output[index] = lhs[index] + rhs[index];
 }
 
 extern "C" int bb5_add_f32(
-    const float* lhs,
-    const float* rhs,
-    float* output,
-    unsigned long long size)
+    const float* lhs, const float* rhs, float* output, unsigned long long size)
 {
-    if (size == 0) {
-        return 0;
-    }
+    if (size == 0) return 0;
     const unsigned int block_size = 256;
     const unsigned int grid_size =
         static_cast<unsigned int>((size + block_size - 1) / block_size);
     bb5_add_f32_kernel<<<grid_size, block_size>>>(lhs, rhs, output, size);
     cudaError_t error = cudaGetLastError();
-    if (error != cudaSuccess) {
-        return static_cast<int>(error);
+    if (error != cudaSuccess) return static_cast<int>(error);
+    return static_cast<int>(cudaDeviceSynchronize());
+}
+
+extern "C" __global__ void bb5_lut_forward_kernel(
+    const float* input, unsigned long long input_stride, unsigned long long input_nodes,
+    const float* table, unsigned long long table_size, unsigned long long lut_input_size,
+    float* output, unsigned long long output_stride,
+    unsigned long long frames, unsigned long long outputs, float threshold)
+{
+    unsigned long long index =
+        static_cast<unsigned long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (index >= frames * outputs) return;
+    const unsigned long long frame = index / outputs;
+    const unsigned long long out = index % outputs;
+    unsigned long long lut_index = 0;
+    for (unsigned long long bit = 0; bit < lut_input_size; ++bit) {
+        const unsigned long long node = (out * lut_input_size + bit) % input_nodes;
+        if (input[node * input_stride + frame] >= threshold) lut_index |= 1ULL << bit;
     }
-    error = cudaDeviceSynchronize();
-    return static_cast<int>(error);
+    output[out * output_stride + frame] = table[out * table_size + lut_index];
+}
+
+extern "C" int bb5_lut_forward_f32(
+    const float* input, unsigned long long input_stride, unsigned long long input_nodes,
+    const float* table, unsigned long long table_size, unsigned long long lut_input_size,
+    float* output, unsigned long long output_stride,
+    unsigned long long frames, unsigned long long outputs, float threshold)
+{
+    const unsigned int block_size = 256;
+    const unsigned long long size = frames * outputs;
+    const unsigned int grid_size =
+        static_cast<unsigned int>((size + block_size - 1) / block_size);
+    bb5_lut_forward_kernel<<<grid_size, block_size>>>(
+        input, input_stride, input_nodes, table, table_size, lut_input_size,
+        output, output_stride, frames, outputs, threshold);
+    cudaError_t error = cudaGetLastError();
+    if (error != cudaSuccess) return static_cast<int>(error);
+    return static_cast<int>(cudaDeviceSynchronize());
+}
+
+extern "C" __global__ void bb5_lut_backward_kernel(
+    const float* input, unsigned long long input_stride, unsigned long long input_nodes,
+    const float* grad_output, unsigned long long grad_stride,
+    float* grad_table, unsigned long long table_size, unsigned long long lut_input_size,
+    float* grad_input, unsigned long long grad_input_stride,
+    unsigned long long frames, unsigned long long outputs, float threshold)
+{
+    unsigned long long index =
+        static_cast<unsigned long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const unsigned long long total_threads =
+        static_cast<unsigned long long>(gridDim.x) * blockDim.x;
+    for (unsigned long long zero = index; zero < frames * input_nodes; zero += total_threads) {
+        const unsigned long long zero_frame = zero / input_nodes;
+        const unsigned long long zero_node = zero % input_nodes;
+        grad_input[zero_node * grad_input_stride + zero_frame] = 0.0f;
+    }
+    if (index >= frames * outputs) return;
+    const unsigned long long frame = index / outputs;
+    const unsigned long long out = index % outputs;
+    unsigned long long lut_index = 0;
+    for (unsigned long long bit = 0; bit < lut_input_size; ++bit) {
+        const unsigned long long node = (out * lut_input_size + bit) % input_nodes;
+        if (input[node * input_stride + frame] >= threshold) lut_index |= 1ULL << bit;
+    }
+    atomicAdd(&grad_table[out * table_size + lut_index],
+              grad_output[out * grad_stride + frame]);
+}
+
+extern "C" int bb5_lut_backward_f32(
+    const float* input, unsigned long long input_stride, unsigned long long input_nodes,
+    const float* grad_output, unsigned long long grad_stride,
+    float* grad_table, unsigned long long table_size, unsigned long long lut_input_size,
+    float* grad_input, unsigned long long grad_input_stride,
+    unsigned long long frames, unsigned long long outputs, float threshold)
+{
+    const unsigned int block_size = 256;
+    const unsigned long long size = frames * outputs;
+    const unsigned int grid_size =
+        static_cast<unsigned int>((size + block_size - 1) / block_size);
+    bb5_lut_backward_kernel<<<grid_size, block_size>>>(
+        input, input_stride, input_nodes, grad_output, grad_stride,
+        grad_table, table_size, lut_input_size, grad_input, grad_input_stride,
+        frames, outputs, threshold);
+    cudaError_t error = cudaGetLastError();
+    if (error != cudaSuccess) return static_cast<int>(error);
+    return static_cast<int>(cudaDeviceSynchronize());
 }

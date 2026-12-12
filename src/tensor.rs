@@ -272,6 +272,24 @@ impl Tensor {
         Ok(self.memory.lock_const()?.to_vec())
     }
 
+    #[cfg(feature = "cuda")]
+    pub(crate) fn with_device_ptr<R>(
+        &self,
+        f: impl FnOnce(*const u8) -> Result<R, TensorError>,
+    ) -> Result<R, TensorError> {
+        let guard = self.memory.lock_device_const()?;
+        f(guard.as_ptr())
+    }
+
+    #[cfg(feature = "cuda")]
+    pub(crate) fn with_existing_device_mut_ptr<R>(
+        &self,
+        f: impl FnOnce(*mut u8) -> Result<R, TensorError>,
+    ) -> Result<R, TensorError> {
+        let mut guard = self.memory.lock_device(false)?;
+        f(guard.as_mut_ptr())
+    }
+
     pub fn add(&self, rhs: &Self) -> Result<Self, TensorError> {
         if self.shape != rhs.shape || self.dtype != rhs.dtype {
             return Err(TensorError::ShapeMismatch {
@@ -514,6 +532,36 @@ impl FrameBuffer {
 
     pub fn device_sync(&self) -> Result<(), TensorError> {
         self.storage.device_sync()
+    }
+
+    #[cfg(feature = "cuda")]
+    pub(crate) fn with_f32_device_ptr<R>(
+        &self,
+        f: impl FnOnce(*const f32, usize) -> Result<R, TensorError>,
+    ) -> Result<R, TensorError> {
+        if self.data_type != DType::F32 {
+            return Err(TensorError::UnsupportedDType(
+                self.data_type.name().to_owned(),
+            ));
+        }
+        let guard = self.storage.memory.lock_device_const()?;
+        let stride = self.frame_stride / std::mem::size_of::<f32>();
+        f(guard.as_ptr().cast(), stride)
+    }
+
+    #[cfg(feature = "cuda")]
+    pub(crate) fn with_f32_device_mut_ptr<R>(
+        &self,
+        f: impl FnOnce(*mut f32, usize) -> Result<R, TensorError>,
+    ) -> Result<R, TensorError> {
+        if self.data_type != DType::F32 {
+            return Err(TensorError::UnsupportedDType(
+                self.data_type.name().to_owned(),
+            ));
+        }
+        let mut guard = self.storage.memory.lock_device(true)?;
+        let stride = self.frame_stride / std::mem::size_of::<f32>();
+        f(guard.as_mut_ptr().cast(), stride)
     }
 
     fn value_offset(&self, frame: usize, node: usize) -> Result<usize, TensorError> {

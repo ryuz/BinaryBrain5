@@ -378,6 +378,18 @@ impl PyDifferentiableLut {
         self.inner.table().to_vec()
     }
 
+    fn gradients(&self) -> Vec<f32> {
+        self.inner.gradients().to_vec()
+    }
+
+    fn zero_grad(&mut self) {
+        self.inner.zero_grad();
+    }
+
+    fn step(&mut self, learning_rate: f32) {
+        self.inner.step(learning_rate);
+    }
+
     fn forward(&self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
         Ok(PyFrameBuffer {
             inner: self.inner.forward(&input.inner).map_err(convert_error)?,
@@ -386,6 +398,19 @@ impl PyDifferentiableLut {
 
     fn __call__(&self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
         self.forward(input)
+    }
+
+    fn backward(
+        &mut self,
+        input: &PyFrameBuffer,
+        grad_output: &PyFrameBuffer,
+    ) -> PyResult<PyFrameBuffer> {
+        Ok(PyFrameBuffer {
+            inner: self
+                .inner
+                .backward(&input.inner, &grad_output.inner)
+                .map_err(convert_error)?,
+        })
     }
 }
 
