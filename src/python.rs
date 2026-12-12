@@ -1,10 +1,49 @@
-use crate::tensor::{FrameBuffer, Tensor};
-use numpy::{IntoPyArray, PyArrayDyn, PyArrayMethods, PyReadonlyArrayDyn, PyUntypedArrayMethods};
+use crate::tensor::{DType, FrameBuffer, Tensor};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::PyAny;
 
 fn convert_error(error: impl std::fmt::Display) -> PyErr {
     PyValueError::new_err(error.to_string())
+}
+
+fn dtype_from_numpy(array: &Bound<'_, PyAny>, requested: Option<String>) -> PyResult<DType> {
+    let name = requested.unwrap_or(
+        array
+            .getattr("dtype")?
+            .getattr("name")?
+            .extract::<String>()?,
+    );
+    DType::from_name(&name).map_err(convert_error)
+}
+
+fn numpy_values(array: &Bound<'_, PyAny>, dtype: DType) -> PyResult<(Vec<usize>, Vec<f64>)> {
+    let shape = array.getattr("shape")?.extract::<Vec<usize>>()?;
+    let size = shape.iter().product::<usize>();
+    let converted = array.call_method1("astype", ("float64",))?;
+    let flat = converted.call_method1("reshape", (size,))?;
+    let values = flat.call_method0("tolist")?.extract::<Vec<f64>>()?;
+    if values.len() != size {
+        return Err(PyValueError::new_err(format!(
+            "NumPy data length {} does not match shape {:?} for {}",
+            values.len(),
+            shape,
+            dtype.name()
+        )));
+    }
+    Ok((shape, values))
+}
+
+fn values_to_numpy<'py>(
+    py: Python<'py>,
+    values: Vec<f64>,
+    shape: &[usize],
+    dtype: DType,
+) -> PyResult<Bound<'py, PyAny>> {
+    let numpy = PyModule::import(py, "numpy")?;
+    let array = numpy.getattr("array")?.call1((values,))?;
+    let array = array.call_method1("astype", (dtype.numpy_name(),))?;
+    Ok(array.call_method1("reshape", (shape,))?)
 }
 
 #[pyclass(name = "Tensor")]
@@ -15,20 +54,29 @@ pub struct PyTensor {
 #[pymethods]
 impl PyTensor {
     #[new]
-    #[pyo3(signature = (shape, host_only=false))]
-    fn new(shape: Vec<usize>, host_only: bool) -> PyResult<Self> {
+    #[pyo3(signature = (shape, dtype="f32", host_only=false))]
+    fn new(shape: Vec<usize>, dtype: &str, host_only: bool) -> PyResult<Self> {
         Ok(Self {
-            inner: Tensor::new(shape, host_only).map_err(convert_error)?,
+            inner: Tensor::with_dtype(
+                shape,
+                DType::from_name(dtype).map_err(convert_error)?,
+                host_only,
+            )
+            .map_err(convert_error)?,
         })
     }
 
     #[staticmethod]
-    #[pyo3(signature = (array, host_only=false))]
-    fn from_numpy(array: PyReadonlyArrayDyn<'_, f32>, host_only: bool) -> PyResult<Self> {
-        let shape = array.shape().to_vec();
-        let values = array.as_array().iter().copied().collect();
+    #[pyo3(signature = (array, dtype=None, host_only=false))]
+    fn from_numpy(
+        array: &Bound<'_, PyAny>,
+        dtype: Option<String>,
+        host_only: bool,
+    ) -> PyResult<Self> {
+        let dtype = dtype_from_numpy(array, dtype)?;
+        let (shape, values) = numpy_values(array, dtype)?;
         Ok(Self {
-            inner: Tensor::from_values(shape, values, host_only).map_err(convert_error)?,
+            inner: Tensor::from_values(shape, dtype, values, host_only).map_err(convert_error)?,
         })
     }
 
@@ -48,19 +96,24 @@ impl PyTensor {
     }
 
     #[getter]
+    fn dtype(&self) -> &'static str {
+        self.inner.dtype().name()
+    }
+
+    #[getter]
     fn device_available(&self) -> bool {
         self.inner.is_device_available()
     }
 
-    fn fill(&self, value: f32) -> PyResult<()> {
+    fn fill(&self, value: f64) -> PyResult<()> {
         self.inner.fill(value).map_err(convert_error)
     }
 
-    fn get(&self, indices: Vec<usize>) -> PyResult<f32> {
+    fn get(&self, indices: Vec<usize>) -> PyResult<f64> {
         self.inner.get(&indices).map_err(convert_error)
     }
 
-    fn set(&self, indices: Vec<usize>, value: f32) -> PyResult<()> {
+    fn set(&self, indices: Vec<usize>, value: f64) -> PyResult<()> {
         self.inner.set(&indices, value).map_err(convert_error)
     }
 
@@ -74,16 +127,17 @@ impl PyTensor {
         self.add(rhs)
     }
 
-    fn to_list(&self) -> PyResult<Vec<f32>> {
+    fn to_list(&self) -> PyResult<Vec<f64>> {
         self.inner.to_vec().map_err(convert_error)
     }
 
-    fn to_numpy<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArrayDyn<f32>>> {
-        let values = self.inner.to_vec().map_err(convert_error)?;
-        Ok(values
-            .into_pyarray(py)
-            .reshape(self.inner.shape())
-            .map_err(convert_error)?)
+    fn to_numpy<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        values_to_numpy(
+            py,
+            self.inner.to_vec().map_err(convert_error)?,
+            self.inner.shape(),
+            self.inner.dtype(),
+        )
     }
 
     fn synchronize(&self) -> PyResult<()> {
@@ -99,17 +153,33 @@ pub struct PyFrameBuffer {
 #[pymethods]
 impl PyFrameBuffer {
     #[new]
-    #[pyo3(signature = (frame_size, node_shape, host_only=false))]
-    fn new(frame_size: usize, node_shape: Vec<usize>, host_only: bool) -> PyResult<Self> {
+    #[pyo3(signature = (frame_size, node_shape, dtype="f32", host_only=false))]
+    fn new(
+        frame_size: usize,
+        node_shape: Vec<usize>,
+        dtype: &str,
+        host_only: bool,
+    ) -> PyResult<Self> {
         Ok(Self {
-            inner: FrameBuffer::new(frame_size, node_shape, host_only).map_err(convert_error)?,
+            inner: FrameBuffer::new(
+                frame_size,
+                node_shape,
+                DType::from_name(dtype).map_err(convert_error)?,
+                host_only,
+            )
+            .map_err(convert_error)?,
         })
     }
 
     #[staticmethod]
-    #[pyo3(signature = (array, host_only=false))]
-    fn from_numpy(array: PyReadonlyArrayDyn<'_, f32>, host_only: bool) -> PyResult<Self> {
-        let shape = array.shape();
+    #[pyo3(signature = (array, dtype=None, host_only=false))]
+    fn from_numpy(
+        array: &Bound<'_, PyAny>,
+        dtype: Option<String>,
+        host_only: bool,
+    ) -> PyResult<Self> {
+        let dtype = dtype_from_numpy(array, dtype)?;
+        let (shape, values) = numpy_values(array, dtype)?;
         if shape.len() < 2 {
             return Err(PyValueError::new_err(
                 "FrameBuffer NumPy input must have shape (frames, nodes...)",
@@ -117,9 +187,8 @@ impl PyFrameBuffer {
         }
         let frame_size = shape[0];
         let node_shape = shape[1..].to_vec();
-        let values = array.as_array().iter().copied().collect();
         Ok(Self {
-            inner: FrameBuffer::from_values(frame_size, node_shape, values, host_only)
+            inner: FrameBuffer::from_values(frame_size, node_shape, dtype, values, host_only)
                 .map_err(convert_error)?,
         })
     }
@@ -145,19 +214,24 @@ impl PyFrameBuffer {
     }
 
     #[getter]
+    fn dtype(&self) -> &'static str {
+        self.inner.dtype().name()
+    }
+
+    #[getter]
     fn device_available(&self) -> bool {
         self.inner.is_device_available()
     }
 
-    fn fill(&self, value: f32) -> PyResult<()> {
+    fn fill(&self, value: f64) -> PyResult<()> {
         self.inner.fill(value).map_err(convert_error)
     }
 
-    fn get(&self, frame: usize, node: usize) -> PyResult<f32> {
+    fn get(&self, frame: usize, node: usize) -> PyResult<f64> {
         self.inner.get(frame, node).map_err(convert_error)
     }
 
-    fn set(&self, frame: usize, node: usize, value: f32) -> PyResult<()> {
+    fn set(&self, frame: usize, node: usize, value: f64) -> PyResult<()> {
         self.inner.set(frame, node, value).map_err(convert_error)
     }
 
@@ -171,18 +245,19 @@ impl PyFrameBuffer {
         self.add(rhs)
     }
 
-    fn to_list(&self) -> PyResult<Vec<f32>> {
+    fn to_list(&self) -> PyResult<Vec<f64>> {
         self.inner.to_vec().map_err(convert_error)
     }
 
-    fn to_numpy<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArrayDyn<f32>>> {
-        let values = self.inner.to_vec().map_err(convert_error)?;
+    fn to_numpy<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let mut shape = vec![self.inner.frame_size()];
         shape.extend_from_slice(self.inner.node_shape());
-        Ok(values
-            .into_pyarray(py)
-            .reshape(shape)
-            .map_err(convert_error)?)
+        values_to_numpy(
+            py,
+            self.inner.to_vec().map_err(convert_error)?,
+            &shape,
+            self.inner.dtype(),
+        )
     }
 
     fn synchronize(&self) -> PyResult<()> {

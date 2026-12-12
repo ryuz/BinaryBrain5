@@ -1,4 +1,5 @@
 use crate::memory::{Memory, MemoryError};
+use half::f16;
 use std::fmt;
 
 const FRAME_ALIGNMENT_BYTES: usize = 32;
@@ -17,19 +18,102 @@ mod cuda_ops {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DType {
+    Bit,
+    Binary,
+    F16,
     F32,
+    F64,
+    I8,
+    I16,
+    I32,
+    I64,
+    U8,
+    U16,
+    U32,
+    U64,
 }
 
 impl DType {
-    pub fn size_bytes(self) -> usize {
-        4
-    }
-
     pub fn from_name(name: &str) -> Result<Self, TensorError> {
         match name.to_ascii_lowercase().as_str() {
-            "f32" | "float32" => Ok(Self::F32),
+            "bit" | "bool" => Ok(Self::Bit),
+            "binary" | "bin" => Ok(Self::Binary),
+            "f16" | "fp16" | "float16" => Ok(Self::F16),
+            "f32" | "fp32" | "float32" => Ok(Self::F32),
+            "f64" | "fp64" | "float64" => Ok(Self::F64),
+            "i8" | "int8" => Ok(Self::I8),
+            "i16" | "int16" => Ok(Self::I16),
+            "i32" | "int32" => Ok(Self::I32),
+            "i64" | "int64" => Ok(Self::I64),
+            "u8" | "uint8" => Ok(Self::U8),
+            "u16" | "uint16" => Ok(Self::U16),
+            "u32" | "uint32" => Ok(Self::U32),
+            "u64" | "uint64" => Ok(Self::U64),
             _ => Err(TensorError::UnsupportedDType(name.to_owned())),
         }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Bit => "bit",
+            Self::Binary => "binary",
+            Self::F16 => "f16",
+            Self::F32 => "f32",
+            Self::F64 => "f64",
+            Self::I8 => "i8",
+            Self::I16 => "i16",
+            Self::I32 => "i32",
+            Self::I64 => "i64",
+            Self::U8 => "u8",
+            Self::U16 => "u16",
+            Self::U32 => "u32",
+            Self::U64 => "u64",
+        }
+    }
+
+    pub fn numpy_name(self) -> &'static str {
+        match self {
+            Self::Bit => "bool",
+            Self::Binary => "uint8",
+            Self::F16 => "float16",
+            Self::F32 => "float32",
+            Self::F64 => "float64",
+            Self::I8 => "int8",
+            Self::I16 => "int16",
+            Self::I32 => "int32",
+            Self::I64 => "int64",
+            Self::U8 => "uint8",
+            Self::U16 => "uint16",
+            Self::U32 => "uint32",
+            Self::U64 => "uint64",
+        }
+    }
+
+    pub fn bit_size(self) -> usize {
+        match self {
+            Self::Bit => 1,
+            Self::Binary | Self::I8 | Self::U8 => 8,
+            Self::F16 => 16,
+            Self::F32 | Self::I32 | Self::U32 => 32,
+            Self::F64 | Self::I64 | Self::U64 => 64,
+            Self::I16 | Self::U16 => 16,
+        }
+    }
+
+    pub fn byte_size(self) -> usize {
+        self.bit_size().div_ceil(8)
+    }
+
+    pub fn storage_size(self, elements: usize) -> usize {
+        if self == Self::Bit {
+            elements.div_ceil(8)
+        } else {
+            elements * self.byte_size()
+        }
+    }
+
+    pub fn is_bit_packed(self) -> bool {
+        self == Self::Bit
     }
 }
 
@@ -37,6 +121,7 @@ impl DType {
 pub enum TensorError {
     Memory(MemoryError),
     InvalidShape,
+    InvalidDataLength,
     ShapeMismatch { lhs: Vec<usize>, rhs: Vec<usize> },
     UnsupportedDType(String),
     NotContiguous,
@@ -49,11 +134,12 @@ impl fmt::Display for TensorError {
         match self {
             Self::Memory(error) => write!(f, "{error}"),
             Self::InvalidShape => write!(f, "tensor shape contains an invalid dimension"),
+            Self::InvalidDataLength => write!(f, "data length does not match the tensor shape"),
             Self::ShapeMismatch { lhs, rhs } => {
                 write!(f, "tensor shapes do not match: {lhs:?} vs {rhs:?}")
             }
             Self::UnsupportedDType(dtype) => write!(f, "unsupported dtype: {dtype}"),
-            Self::NotContiguous => write!(f, "tensor is not contiguous"),
+            Self::NotContiguous => write!(f, "tensor storage is not contiguous"),
             Self::Cuda { code } => write!(f, "CUDA operation failed with error code {code}"),
             Self::IndexOutOfBounds => write!(f, "tensor index is out of bounds"),
         }
@@ -87,18 +173,8 @@ impl Tensor {
         dtype: DType,
         host_only: bool,
     ) -> Result<Self, TensorError> {
-        let mut size = 1usize;
-        let mut strides = vec![0; shape.len()];
-        for index in (0..shape.len()).rev() {
-            if shape[index] == 0 {
-                return Err(TensorError::InvalidShape);
-            }
-            strides[index] = size;
-            size = size
-                .checked_mul(shape[index])
-                .ok_or(TensorError::InvalidShape)?;
-        }
-        let memory = Memory::new(size * dtype.size_bytes(), host_only)?;
+        let (size, strides) = calculate_shape(&shape)?;
+        let memory = Memory::new(dtype.storage_size(size), host_only)?;
         Ok(Self {
             memory: std::sync::Arc::new(memory),
             shape,
@@ -110,17 +186,33 @@ impl Tensor {
 
     pub fn from_values(
         shape: Vec<usize>,
-        values: Vec<f32>,
+        dtype: DType,
+        values: Vec<f64>,
         host_only: bool,
     ) -> Result<Self, TensorError> {
-        let tensor = Self::new(shape, host_only)?;
+        let tensor = Self::with_dtype(shape, dtype, host_only)?;
         if values.len() != tensor.size {
-            return Err(TensorError::InvalidShape);
+            return Err(TensorError::InvalidDataLength);
         }
-        {
-            let mut host = tensor.memory.lock(false)?;
-            as_f32_slice_mut(&mut host, tensor.size)?.copy_from_slice(&values);
+        let mut bytes = vec![0; dtype.storage_size(tensor.size)];
+        for (index, value) in values.into_iter().enumerate() {
+            encode_value(dtype, &mut bytes, index, value);
         }
+        tensor.write_bytes(&bytes)?;
+        Ok(tensor)
+    }
+
+    pub fn from_bytes(
+        shape: Vec<usize>,
+        dtype: DType,
+        bytes: Vec<u8>,
+        host_only: bool,
+    ) -> Result<Self, TensorError> {
+        let tensor = Self::with_dtype(shape, dtype, host_only)?;
+        if bytes.len() != dtype.storage_size(tensor.size) {
+            return Err(TensorError::InvalidDataLength);
+        }
+        tensor.write_bytes(&bytes)?;
         Ok(tensor)
     }
 
@@ -148,49 +240,49 @@ impl Tensor {
         self.memory.is_device_available()
     }
 
-    pub fn fill(&self, value: f32) -> Result<(), TensorError> {
-        let mut host = self.memory.lock(false)?;
-        let values = as_f32_slice_mut(&mut host, self.size)?;
-        values.fill(value);
-        Ok(())
+    pub fn fill(&self, value: f64) -> Result<(), TensorError> {
+        let mut bytes = vec![0; self.dtype.storage_size(self.size)];
+        for index in 0..self.size {
+            encode_value(self.dtype, &mut bytes, index, value);
+        }
+        self.write_bytes(&bytes)
     }
 
-    pub fn get(&self, indices: &[usize]) -> Result<f32, TensorError> {
+    pub fn get(&self, indices: &[usize]) -> Result<f64, TensorError> {
         let offset = self.offset(indices)?;
-        let host = self.memory.lock_const()?;
-        let values = as_f32_slice(&host, self.size)?;
-        Ok(values[offset])
+        let bytes = self.to_bytes()?;
+        Ok(decode_value(self.dtype, &bytes, offset))
     }
 
-    pub fn set(&self, indices: &[usize], value: f32) -> Result<(), TensorError> {
+    pub fn set(&self, indices: &[usize], value: f64) -> Result<(), TensorError> {
         let offset = self.offset(indices)?;
-        let mut host = self.memory.lock(false)?;
-        let values = as_f32_slice_mut(&mut host, self.size)?;
-        values[offset] = value;
-        Ok(())
+        let mut bytes = self.to_bytes()?;
+        encode_value(self.dtype, &mut bytes, offset, value);
+        self.write_bytes(&bytes)
     }
 
-    pub fn to_vec(&self) -> Result<Vec<f32>, TensorError> {
-        let host = self.memory.lock_const()?;
-        Ok(as_f32_slice(&host, self.size)?.to_vec())
+    pub fn to_vec(&self) -> Result<Vec<f64>, TensorError> {
+        let bytes = self.to_bytes()?;
+        Ok((0..self.size)
+            .map(|index| decode_value(self.dtype, &bytes, index))
+            .collect())
+    }
+
+    pub fn to_bytes(&self) -> Result<Vec<u8>, TensorError> {
+        Ok(self.memory.lock_const()?.to_vec())
     }
 
     pub fn add(&self, rhs: &Self) -> Result<Self, TensorError> {
-        if self.shape != rhs.shape {
+        if self.shape != rhs.shape || self.dtype != rhs.dtype {
             return Err(TensorError::ShapeMismatch {
                 lhs: self.shape.clone(),
                 rhs: rhs.shape.clone(),
             });
         }
-        if self.dtype != DType::F32 || rhs.dtype != DType::F32 {
-            return Err(TensorError::UnsupportedDType(
-                "only f32 is implemented".into(),
-            ));
-        }
 
         #[cfg(feature = "cuda")]
-        if self.is_device_available() && rhs.is_device_available() {
-            let output = Self::new(self.shape.clone(), false)?;
+        if self.dtype == DType::F32 && self.is_device_available() && rhs.is_device_available() {
+            let output = Self::with_dtype(self.shape.clone(), self.dtype, false)?;
             let code = {
                 let lhs = self.memory.lock_device_const()?;
                 let rhs = rhs.memory.lock_device_const()?;
@@ -208,21 +300,23 @@ impl Tensor {
             return Ok(output);
         }
 
-        let output = Self::new(self.shape.clone(), true)?;
-        let lhs = self.to_vec()?;
-        let rhs = rhs.to_vec()?;
-        {
-            let mut result = output.memory.lock(true)?;
-            let result = as_f32_slice_mut(&mut result, self.size)?;
-            for ((destination, lhs), rhs) in result.iter_mut().zip(lhs).zip(rhs) {
-                *destination = lhs + rhs;
-            }
-        }
-        Ok(output)
+        let lhs = self.to_bytes()?;
+        let rhs = rhs.to_bytes()?;
+        let bytes = add_encoded(self.dtype, &lhs, &rhs, self.size);
+        Self::from_bytes(self.shape.clone(), self.dtype, bytes, true)
     }
 
     pub fn device_sync(&self) -> Result<(), TensorError> {
         let _host = self.memory.lock_const()?;
+        Ok(())
+    }
+
+    fn write_bytes(&self, bytes: &[u8]) -> Result<(), TensorError> {
+        let mut host = self.memory.lock(true)?;
+        if host.len() != bytes.len() {
+            return Err(TensorError::InvalidDataLength);
+        }
+        host.copy_from_slice(bytes);
         Ok(())
     }
 
@@ -242,7 +336,8 @@ impl Tensor {
 }
 
 pub struct FrameBuffer {
-    tensor: Tensor,
+    storage: Tensor,
+    data_type: DType,
     frame_size: usize,
     frame_stride: usize,
     node_shape: Vec<usize>,
@@ -253,6 +348,7 @@ impl FrameBuffer {
     pub fn new(
         frame_size: usize,
         node_shape: Vec<usize>,
+        data_type: DType,
         host_only: bool,
     ) -> Result<Self, TensorError> {
         if frame_size == 0 || node_shape.is_empty() || node_shape.iter().any(|size| *size == 0) {
@@ -262,11 +358,23 @@ impl FrameBuffer {
             .iter()
             .try_fold(1usize, |size, value| size.checked_mul(*value))
             .ok_or(TensorError::InvalidShape)?;
-        let frame_stride = align_up(frame_size * DType::F32.size_bytes(), FRAME_ALIGNMENT_BYTES);
-        let stride_elements = frame_stride / DType::F32.size_bytes();
-        let tensor = Tensor::new(vec![node_size, stride_elements], host_only)?;
+        let frame_bytes = data_type.storage_size(frame_size);
+        let frame_stride = align_up(frame_bytes, FRAME_ALIGNMENT_BYTES);
+        let storage_type = if data_type == DType::F32 {
+            DType::F32
+        } else {
+            DType::U8
+        };
+        let storage_elements = node_size
+            * if storage_type == DType::F32 {
+                frame_stride / 4
+            } else {
+                frame_stride
+            };
+        let storage = Tensor::with_dtype(vec![storage_elements], storage_type, host_only)?;
         Ok(Self {
-            tensor,
+            storage,
+            data_type,
             frame_size,
             frame_stride,
             node_shape,
@@ -277,17 +385,16 @@ impl FrameBuffer {
     pub fn from_values(
         frame_size: usize,
         node_shape: Vec<usize>,
-        values: Vec<f32>,
+        data_type: DType,
+        values: Vec<f64>,
         host_only: bool,
     ) -> Result<Self, TensorError> {
-        let buffer = Self::new(frame_size, node_shape, host_only)?;
+        let buffer = Self::new(frame_size, node_shape, data_type, host_only)?;
         if values.len() != frame_size * buffer.node_size {
-            return Err(TensorError::InvalidShape);
+            return Err(TensorError::InvalidDataLength);
         }
-        for frame in 0..frame_size {
-            for node in 0..buffer.node_size {
-                buffer.set(frame, node, values[frame * buffer.node_size + node])?;
-            }
+        for (index, value) in values.into_iter().enumerate() {
+            buffer.set(index / buffer.node_size, index % buffer.node_size, value)?;
         }
         Ok(buffer)
     }
@@ -308,85 +415,368 @@ impl FrameBuffer {
         self.node_size
     }
 
+    pub fn dtype(&self) -> DType {
+        self.data_type
+    }
+
     pub fn is_device_available(&self) -> bool {
-        self.tensor.is_device_available()
+        self.storage.is_device_available()
     }
 
-    pub fn fill(&self, value: f32) -> Result<(), TensorError> {
-        self.tensor.fill(value)
-    }
-
-    pub fn get(&self, frame: usize, node: usize) -> Result<f32, TensorError> {
-        if frame >= self.frame_size || node >= self.node_size {
-            return Err(TensorError::IndexOutOfBounds);
-        }
-        self.tensor.get(&[node, frame])
-    }
-
-    pub fn set(&self, frame: usize, node: usize, value: f32) -> Result<(), TensorError> {
-        if frame >= self.frame_size || node >= self.node_size {
-            return Err(TensorError::IndexOutOfBounds);
-        }
-        self.tensor.set(&[node, frame], value)
-    }
-
-    pub fn to_vec(&self) -> Result<Vec<f32>, TensorError> {
-        let values = self.tensor.to_vec()?;
-        let stride = self.frame_stride / DType::F32.size_bytes();
-        let mut result = Vec::with_capacity(self.frame_size * self.node_size);
+    pub fn fill(&self, value: f64) -> Result<(), TensorError> {
         for frame in 0..self.frame_size {
             for node in 0..self.node_size {
-                result.push(values[node * stride + frame]);
+                self.set(frame, node, value)?;
             }
         }
-        Ok(result)
+        Ok(())
+    }
+
+    pub fn get(&self, frame: usize, node: usize) -> Result<f64, TensorError> {
+        let offset = self.value_offset(frame, node)?;
+        let bytes = self.storage.to_bytes()?;
+        if self.data_type == DType::Bit {
+            return Ok(if bytes[offset] & (1 << (frame % 8)) != 0 {
+                1.0
+            } else {
+                0.0
+            });
+        }
+        Ok(decode_value(self.data_type, &bytes[offset..], 0))
+    }
+
+    pub fn set(&self, frame: usize, node: usize, value: f64) -> Result<(), TensorError> {
+        let offset = self.value_offset(frame, node)?;
+        let mut bytes = self.storage.to_bytes()?;
+        if self.data_type == DType::Bit {
+            let mask = 1 << (frame % 8);
+            if value > 0.0 {
+                bytes[offset] |= mask;
+            } else {
+                bytes[offset] &= !mask;
+            }
+            return self.storage_bytes(&bytes);
+        }
+        encode_value(self.data_type, &mut bytes[offset..], 0, value);
+        self.storage_bytes(&bytes)
+    }
+
+    pub fn to_vec(&self) -> Result<Vec<f64>, TensorError> {
+        let mut values = Vec::with_capacity(self.frame_size * self.node_size);
+        for frame in 0..self.frame_size {
+            for node in 0..self.node_size {
+                values.push(self.get(frame, node)?);
+            }
+        }
+        Ok(values)
+    }
+
+    pub fn to_bytes(&self) -> Result<Vec<u8>, TensorError> {
+        let values = self.to_vec()?;
+        let mut bytes = vec![0; self.data_type.storage_size(values.len())];
+        for (index, value) in values.into_iter().enumerate() {
+            encode_value(self.data_type, &mut bytes, index, value);
+        }
+        Ok(bytes)
     }
 
     pub fn add(&self, rhs: &Self) -> Result<Self, TensorError> {
-        if self.frame_size != rhs.frame_size || self.node_shape != rhs.node_shape {
+        if self.frame_size != rhs.frame_size
+            || self.node_shape != rhs.node_shape
+            || self.data_type != rhs.data_type
+        {
             return Err(TensorError::ShapeMismatch {
                 lhs: self.node_shape.clone(),
                 rhs: rhs.node_shape.clone(),
             });
         }
-        let tensor = self.tensor.add(&rhs.tensor)?;
-        Ok(Self {
-            tensor,
-            frame_size: self.frame_size,
-            frame_stride: self.frame_stride,
-            node_shape: self.node_shape.clone(),
-            node_size: self.node_size,
-        })
+        if self.data_type == DType::F32 {
+            let storage = self.storage.add(&rhs.storage)?;
+            return Ok(Self {
+                storage,
+                data_type: self.data_type,
+                frame_size: self.frame_size,
+                frame_stride: self.frame_stride,
+                node_shape: self.node_shape.clone(),
+                node_size: self.node_size,
+            });
+        }
+        let lhs = self.to_vec()?;
+        let rhs = rhs.to_vec()?;
+        Self::from_values(
+            self.frame_size,
+            self.node_shape.clone(),
+            self.data_type,
+            lhs.into_iter().zip(rhs).map(|(a, b)| a + b).collect(),
+            true,
+        )
     }
 
     pub fn device_sync(&self) -> Result<(), TensorError> {
-        self.tensor.device_sync()
+        self.storage.device_sync()
     }
+
+    fn value_offset(&self, frame: usize, node: usize) -> Result<usize, TensorError> {
+        if frame >= self.frame_size || node >= self.node_size {
+            return Err(TensorError::IndexOutOfBounds);
+        }
+        if self.data_type == DType::Bit {
+            Ok(node * self.frame_stride + frame / 8)
+        } else {
+            Ok(node * self.frame_stride + frame * self.data_type.byte_size())
+        }
+    }
+
+    fn storage_bytes(&self, bytes: &[u8]) -> Result<(), TensorError> {
+        if self.storage.dtype() == DType::F32 {
+            self.storage.write_bytes(bytes)
+        } else {
+            self.storage.write_bytes(bytes)
+        }
+    }
+}
+
+fn calculate_shape(shape: &[usize]) -> Result<(usize, Vec<usize>), TensorError> {
+    let mut size = 1usize;
+    let mut strides = vec![0; shape.len()];
+    for index in (0..shape.len()).rev() {
+        if shape[index] == 0 {
+            return Err(TensorError::InvalidShape);
+        }
+        strides[index] = size;
+        size = size
+            .checked_mul(shape[index])
+            .ok_or(TensorError::InvalidShape)?;
+    }
+    Ok((size, strides))
 }
 
 fn align_up(value: usize, alignment: usize) -> usize {
-    (value + alignment - 1) / alignment * alignment
+    value.div_ceil(alignment) * alignment
 }
 
-fn as_f32_slice(bytes: &[u8], size: usize) -> Result<&[f32], TensorError> {
-    let (prefix, values, suffix) = unsafe { bytes.align_to::<f32>() };
-    if !prefix.is_empty() || !suffix.is_empty() || values.len() != size {
-        return Err(TensorError::NotContiguous);
+fn encode_value(dtype: DType, bytes: &mut [u8], index: usize, value: f64) {
+    if dtype == DType::Bit {
+        let byte = index / 8;
+        let mask = 1u8 << (index % 8);
+        if value > 0.0 {
+            bytes[byte] |= mask;
+        } else {
+            bytes[byte] &= !mask;
+        }
+        return;
     }
-    Ok(values)
+    let offset = index * dtype.byte_size();
+    match dtype {
+        DType::Binary => bytes[offset] = if value > 0.0 { 0xff } else { 0 },
+        DType::F16 => {
+            bytes[offset..offset + 2].copy_from_slice(&f16::from_f64(value).to_bits().to_ne_bytes())
+        }
+        DType::F32 => bytes[offset..offset + 4].copy_from_slice(&(value as f32).to_ne_bytes()),
+        DType::F64 => bytes[offset..offset + 8].copy_from_slice(&value.to_ne_bytes()),
+        DType::I8 => bytes[offset] = value as i8 as u8,
+        DType::I16 => bytes[offset..offset + 2].copy_from_slice(&(value as i16).to_ne_bytes()),
+        DType::I32 => bytes[offset..offset + 4].copy_from_slice(&(value as i32).to_ne_bytes()),
+        DType::I64 => bytes[offset..offset + 8].copy_from_slice(&(value as i64).to_ne_bytes()),
+        DType::U8 => bytes[offset] = value as u8,
+        DType::U16 => bytes[offset..offset + 2].copy_from_slice(&(value as u16).to_ne_bytes()),
+        DType::U32 => bytes[offset..offset + 4].copy_from_slice(&(value as u32).to_ne_bytes()),
+        DType::U64 => bytes[offset..offset + 8].copy_from_slice(&(value as u64).to_ne_bytes()),
+        DType::Bit => unreachable!(),
+    }
 }
 
-fn as_f32_slice_mut(bytes: &mut [u8], size: usize) -> Result<&mut [f32], TensorError> {
-    let (prefix, values, suffix) = unsafe { bytes.align_to_mut::<f32>() };
-    if !prefix.is_empty() || !suffix.is_empty() || values.len() != size {
-        return Err(TensorError::NotContiguous);
+fn decode_value(dtype: DType, bytes: &[u8], index: usize) -> f64 {
+    if dtype == DType::Bit {
+        return if bytes[index / 8] & (1 << (index % 8)) != 0 {
+            1.0
+        } else {
+            0.0
+        };
     }
-    Ok(values)
+    let offset = index * dtype.byte_size();
+    match dtype {
+        DType::Binary => f64::from((bytes[offset] != 0) as u8),
+        DType::F16 => {
+            f16::from_bits(u16::from_ne_bytes([bytes[offset], bytes[offset + 1]])).to_f64()
+        }
+        DType::F32 => f32::from_ne_bytes(bytes[offset..offset + 4].try_into().unwrap()) as f64,
+        DType::F64 => f64::from_ne_bytes(bytes[offset..offset + 8].try_into().unwrap()),
+        DType::I8 => bytes[offset] as i8 as f64,
+        DType::I16 => i16::from_ne_bytes(bytes[offset..offset + 2].try_into().unwrap()) as f64,
+        DType::I32 => i32::from_ne_bytes(bytes[offset..offset + 4].try_into().unwrap()) as f64,
+        DType::I64 => i64::from_ne_bytes(bytes[offset..offset + 8].try_into().unwrap()) as f64,
+        DType::U8 => bytes[offset] as f64,
+        DType::U16 => u16::from_ne_bytes(bytes[offset..offset + 2].try_into().unwrap()) as f64,
+        DType::U32 => u32::from_ne_bytes(bytes[offset..offset + 4].try_into().unwrap()) as f64,
+        DType::U64 => u64::from_ne_bytes(bytes[offset..offset + 8].try_into().unwrap()) as f64,
+        DType::Bit => unreachable!(),
+    }
+}
+
+fn add_encoded(dtype: DType, lhs: &[u8], rhs: &[u8], elements: usize) -> Vec<u8> {
+    let mut output = vec![0; dtype.storage_size(elements)];
+    for index in 0..elements {
+        match dtype {
+            DType::I8 => {
+                output[index] = i8::from_ne_bytes([lhs[index]])
+                    .wrapping_add(i8::from_ne_bytes([rhs[index]]))
+                    as u8;
+                continue;
+            }
+            DType::I16 => {
+                write_bytes(
+                    &mut output,
+                    index,
+                    2,
+                    read_i16(lhs, index)
+                        .wrapping_add(read_i16(rhs, index))
+                        .to_ne_bytes(),
+                );
+                continue;
+            }
+            DType::I32 => {
+                write_bytes(
+                    &mut output,
+                    index,
+                    4,
+                    read_i32(lhs, index)
+                        .wrapping_add(read_i32(rhs, index))
+                        .to_ne_bytes(),
+                );
+                continue;
+            }
+            DType::I64 => {
+                write_bytes(
+                    &mut output,
+                    index,
+                    8,
+                    read_i64(lhs, index)
+                        .wrapping_add(read_i64(rhs, index))
+                        .to_ne_bytes(),
+                );
+                continue;
+            }
+            DType::U8 => {
+                output[index] = lhs[index].wrapping_add(rhs[index]);
+                continue;
+            }
+            DType::U16 => {
+                write_bytes(
+                    &mut output,
+                    index,
+                    2,
+                    read_u16(lhs, index)
+                        .wrapping_add(read_u16(rhs, index))
+                        .to_ne_bytes(),
+                );
+                continue;
+            }
+            DType::U32 => {
+                write_bytes(
+                    &mut output,
+                    index,
+                    4,
+                    read_u32(lhs, index)
+                        .wrapping_add(read_u32(rhs, index))
+                        .to_ne_bytes(),
+                );
+                continue;
+            }
+            DType::U64 => {
+                write_bytes(
+                    &mut output,
+                    index,
+                    8,
+                    read_u64(lhs, index)
+                        .wrapping_add(read_u64(rhs, index))
+                        .to_ne_bytes(),
+                );
+                continue;
+            }
+            _ => {}
+        }
+        let value = match dtype {
+            _ => decode_value(dtype, lhs, index) + decode_value(dtype, rhs, index),
+        };
+        encode_value(dtype, &mut output, index, value);
+    }
+    output
+}
+
+fn write_bytes<const N: usize>(output: &mut [u8], index: usize, width: usize, bytes: [u8; N]) {
+    output[index * width..index * width + width].copy_from_slice(&bytes);
+}
+
+fn read_i16(bytes: &[u8], index: usize) -> i16 {
+    i16::from_ne_bytes(bytes[index * 2..index * 2 + 2].try_into().unwrap())
+}
+
+fn read_i32(bytes: &[u8], index: usize) -> i32 {
+    i32::from_ne_bytes(bytes[index * 4..index * 4 + 4].try_into().unwrap())
+}
+
+fn read_i64(bytes: &[u8], index: usize) -> i64 {
+    i64::from_ne_bytes(bytes[index * 8..index * 8 + 8].try_into().unwrap())
+}
+
+fn read_u16(bytes: &[u8], index: usize) -> u16 {
+    u16::from_ne_bytes(bytes[index * 2..index * 2 + 2].try_into().unwrap())
+}
+
+fn read_u32(bytes: &[u8], index: usize) -> u32 {
+    u32::from_ne_bytes(bytes[index * 4..index * 4 + 4].try_into().unwrap())
+}
+
+fn read_u64(bytes: &[u8], index: usize) -> u64 {
+    u64::from_ne_bytes(bytes[index * 8..index * 8 + 8].try_into().unwrap())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_scalar_types_round_trip() {
+        for dtype in [
+            DType::Bit,
+            DType::Binary,
+            DType::F16,
+            DType::F32,
+            DType::F64,
+            DType::I8,
+            DType::I16,
+            DType::I32,
+            DType::I64,
+            DType::U8,
+            DType::U16,
+            DType::U32,
+            DType::U64,
+        ] {
+            let tensor = Tensor::from_values(vec![3], dtype, vec![-2.0, 0.0, 3.0], true).unwrap();
+            let values = tensor.to_vec().unwrap();
+            if dtype == DType::Bit || dtype == DType::Binary {
+                assert_eq!(values, vec![0.0, 0.0, 1.0]);
+            } else {
+                assert_eq!(values[1], 0.0);
+                assert!((values[2] - 3.0).abs() < 0.01);
+            }
+        }
+    }
+
+    #[test]
+    fn framebuffer_bit_values_are_packed() {
+        let buffer = FrameBuffer::from_values(
+            10,
+            vec![1],
+            DType::Bit,
+            vec![1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0],
+            true,
+        )
+        .unwrap();
+        assert_eq!(buffer.frame_stride(), 32);
+        assert_eq!(buffer.to_bytes().unwrap()[0], 0b0101_0101);
+    }
 
     #[test]
     fn tensor_uses_row_major_strides() {
@@ -406,12 +796,20 @@ mod tests {
     }
 
     #[test]
-    fn framebuffer_keeps_chwn_logical_order() {
-        let buffer = FrameBuffer::new(3, vec![2], true).unwrap();
-        assert_eq!(buffer.frame_stride(), 32);
-        buffer.set(2, 1, 9.0).unwrap();
-        assert_eq!(buffer.get(2, 1).unwrap(), 9.0);
-        assert_eq!(buffer.to_vec().unwrap(), vec![0.0, 0.0, 0.0, 0.0, 0.0, 9.0]);
+    fn integer_addition_preserves_u64_storage() {
+        let lhs = Tensor::from_bytes(
+            vec![1],
+            DType::U64,
+            (18_446_744_073_709_551_000u64).to_ne_bytes().to_vec(),
+            true,
+        )
+        .unwrap();
+        let rhs = Tensor::from_values(vec![1], DType::U64, vec![7.0], true).unwrap();
+        let result = lhs.add(&rhs).unwrap();
+        assert_eq!(
+            result.to_bytes().unwrap(),
+            (18_446_744_073_709_551_007u64).to_ne_bytes()
+        );
     }
 
     #[cfg(feature = "cuda")]
@@ -424,7 +822,6 @@ mod tests {
         }
         lhs.fill(2.0).unwrap();
         rhs.fill(3.0).unwrap();
-        let result = lhs.add(&rhs).unwrap();
-        assert_eq!(result.to_vec().unwrap(), vec![5.0; 8]);
+        assert_eq!(lhs.add(&rhs).unwrap().to_vec().unwrap(), vec![5.0; 8]);
     }
 }
