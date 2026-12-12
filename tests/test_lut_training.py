@@ -9,7 +9,8 @@ def test_lut_backward_and_sgd_update():
     before = lut.table()
     grad = FrameBuffer.from_numpy(np.array([[2.0], [3.0]], dtype=np.float32), host_only=True)
     lut.zero_grad()
-    lut.backward(x, grad)
+    input_gradient = lut.backward(x, grad)
+    assert np.array_equal(input_gradient.to_numpy(), np.array([[2.0, 2.0], [3.0, 3.0]], dtype=np.float32))
     assert lut.gradients()[2] == 2.0
     assert lut.gradients()[3] == 3.0
     lut.step(0.1)

@@ -97,7 +97,7 @@ impl LossSoftmaxCrossEntropy {
             y.node_shape().to_vec(),
             DType::F32,
             gradient,
-            true,
+            !(y.is_device_available() || target.is_device_available()),
         )?)
     }
 }

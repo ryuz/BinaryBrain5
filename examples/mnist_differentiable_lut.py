@@ -1,10 +1,21 @@
-"""A tiny manually-trained DifferentiableLut pipeline.
+"""GPU MNIST training example using BinaryBrain5's FrameBuffer operators.
 
-The LUT forward/backward kernels use CUDA when the input and gradients are
-device resident; ``--device cpu`` keeps the same API on CPU.
+The preferred data source is torchvision.  If torchvision is unavailable, the
+same IDX files are downloaded into ``--data-path/MNIST/raw`` and parsed with
+the Python standard library.  This example intentionally refuses to run with
+the CPU-only extension: build/install BinaryBrain5 with ``--features cuda``
+and use a CUDA-capable machine.
 """
 
+from __future__ import annotations
+
 import argparse
+import gzip
+import struct
+import urllib.request
+from pathlib import Path
+from typing import Iterator
+
 import numpy as np
 
 from binarybrain5 import (
@@ -18,43 +29,187 @@ from binarybrain5 import (
 )
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
-    args = parser.parse_args()
+MNIST_URL = "https://ossci-datasets.s3.amazonaws.com/mnist"
+MNIST_FILES = {
+    "train_images": "train-images-idx3-ubyte.gz",
+    "train_labels": "train-labels-idx1-ubyte.gz",
+    "test_images": "t10k-images-idx3-ubyte.gz",
+    "test_labels": "t10k-labels-idx1-ubyte.gz",
+}
 
-    use_cuda = args.device != "cpu"
-    pixels = np.array([[0.0, 1.0, 0.0, 1.0], [1.0, 1.0, 0.0, 0.0]], dtype=np.float32)
-    signal = FrameBuffer.from_numpy(pixels, host_only=not use_cuda)
-    if args.device == "cuda" and not signal.device_available:
-        raise RuntimeError("CUDA was requested but no CUDA device is available")
-    print("device:", "cuda" if signal.device_available else "cpu")
 
-    real_to_binary = RealToBinary(threshold=0.5)
-    lut = DifferentiableLut(output_node_size=2, lut_input_size=2)
-    binary_to_real = BinaryToReal(negative=-1.0, positive=1.0)
-    target = FrameBuffer.from_numpy(
-        np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32),
-        host_only=not signal.device_available,
-    )
+def _download_mnist(root: Path) -> Path:
+    raw = root / "MNIST" / "raw"
+    raw.mkdir(parents=True, exist_ok=True)
+    for filename in MNIST_FILES.values():
+        destination = raw / filename
+        if not destination.exists():
+            print(f"download: {destination}")
+            urllib.request.urlretrieve(f"{MNIST_URL}/{filename}", destination)
+    return raw
+
+
+def _read_idx(path: Path) -> np.ndarray:
+    with gzip.open(path, "rb") as stream:
+        magic, = struct.unpack(">I", stream.read(4))
+        if magic == 0x00000803:
+            count, rows, columns = struct.unpack(">III", stream.read(12))
+            return np.frombuffer(stream.read(), dtype=np.uint8).reshape(count, rows, columns)
+        if magic == 0x00000801:
+            count, = struct.unpack(">I", stream.read(4))
+            return np.frombuffer(stream.read(), dtype=np.uint8).reshape(count)
+    raise ValueError(f"unsupported MNIST IDX header in {path}")
+
+
+def _fallback_mnist(data_path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    raw = _download_mnist(data_path)
+    train_images = _read_idx(raw / MNIST_FILES["train_images"]).astype(np.float32) / 255.0
+    train_labels = _read_idx(raw / MNIST_FILES["train_labels"])
+    test_images = _read_idx(raw / MNIST_FILES["test_images"]).astype(np.float32) / 255.0
+    test_labels = _read_idx(raw / MNIST_FILES["test_labels"])
+    return train_images, train_labels, test_images, test_labels
+
+
+def load_mnist(data_path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Load real MNIST data, preferring torchvision and using a local IDX cache."""
+    try:
+        import torch
+        import torchvision
+        from torchvision import transforms
+
+        transform = transforms.ToTensor()
+        train = torchvision.datasets.MNIST(data_path, train=True, transform=transform, download=True)
+        test = torchvision.datasets.MNIST(data_path, train=False, transform=transform, download=True)
+        train_images = train.data.numpy().astype(np.float32) / 255.0
+        test_images = test.data.numpy().astype(np.float32) / 255.0
+        return train_images, train.targets.numpy(), test_images, test.targets.numpy()
+    except (ImportError, RuntimeError, OSError) as error:
+        print(f"torchvision unavailable ({error}); using the IDX download/cache fallback")
+        return _fallback_mnist(data_path)
+
+
+def batches(
+    images: np.ndarray,
+    labels: np.ndarray,
+    batch_size: int,
+    shuffle: bool,
+    frame_modulation: int,
+    limit: int | None,
+) -> Iterator[tuple[np.ndarray, np.ndarray]]:
+    indices = np.arange(len(images))
+    if shuffle:
+        np.random.shuffle(indices)
+    if limit is not None:
+        indices = indices[:limit]
+    for start in range(0, len(indices), batch_size):
+        selected = indices[start : start + batch_size]
+        batch_images = images[selected].reshape(len(selected), -1)
+        batch_labels = labels[selected]
+        if frame_modulation > 1:
+            batch_images = np.repeat(batch_images, frame_modulation, axis=0)
+            batch_labels = np.repeat(batch_labels, frame_modulation, axis=0)
+        yield batch_images, batch_labels
+
+
+class MnistLutNetwork:
+    """The six LUT stages used by BinaryBrain4's MnistDifferentiableLutSimple."""
+
+    def __init__(self) -> None:
+        self.real_to_binary = RealToBinary(threshold=0.1)
+        self.luts = [
+            DifferentiableLut(6 * 6 * 64, lut_input_size=4),
+            DifferentiableLut(6 * 64, lut_input_size=4),
+            DifferentiableLut(64, lut_input_size=4),
+            DifferentiableLut(6 * 6 * 10, lut_input_size=4),
+            DifferentiableLut(6 * 10, lut_input_size=4),
+            DifferentiableLut(10, lut_input_size=4),
+        ]
+        self.binary_to_real = BinaryToReal(negative=-1.0, positive=1.0)
+        self.states: list[FrameBuffer] = []
+
+    def forward(self, inputs: FrameBuffer) -> FrameBuffer:
+        self.states = [inputs, self.real_to_binary(inputs)]
+        value = self.states[-1]
+        for lut in self.luts:
+            value = lut(value)
+            self.states.append(value)
+        value = self.binary_to_real(value)
+        self.states.append(value)
+        return value
+
+    def backward(self, gradient: FrameBuffer) -> None:
+        gradient = self.binary_to_real.backward(self.states[-2], gradient)
+        for index in range(len(self.luts) - 1, -1, -1):
+            self.luts[index].zero_grad()
+            gradient = self.luts[index].backward(self.states[index + 1], gradient)
+        self.real_to_binary.backward(self.states[0], gradient)
+
+
+def train(args: argparse.Namespace) -> None:
+    probe = FrameBuffer.from_numpy(np.zeros((1, 784), dtype=np.float32), host_only=False)
+    if not probe.device_available:
+        raise RuntimeError(
+            "CUDA is required: no CUDA device is available. "
+            "Build BinaryBrain5 with `maturin develop --features cuda` "
+            "and run on a CUDA-capable machine."
+        )
+
+    train_images, train_labels, test_images, test_labels = load_mnist(args.data_path)
+    if args.smoke:
+        args.epochs = min(args.epochs, 1)
+        train_limit = min(args.smoke_samples, len(train_images))
+        test_limit = min(args.smoke_samples, len(test_images))
+    else:
+        train_limit = test_limit = None
+
+    network = MnistLutNetwork()
+    optimizers = [OptimizerAdam(learning_rate=args.learning_rate) for _ in network.luts]
     loss = LossSoftmaxCrossEntropy()
     metrics = MetricsCategoricalAccuracy()
-    optimizer = OptimizerAdam(learning_rate=0.1)
-    for _ in range(8):
-        binary = real_to_binary(signal)
-        prediction = lut(binary)
-        output = binary_to_real(prediction)
-        loss.clear()
-        gradient = loss.calculate(output, target)
-        lut_gradient = binary_to_real.backward(prediction, gradient)
-        lut.zero_grad()
-        lut.backward(binary, lut_gradient)
-        optimizer.update(lut)
-        metrics.clear()
-        metrics.calculate(output, target)
 
-    print("loss:", loss.get(), "accuracy:", metrics.get())
-    print("prediction:\n", output.to_numpy())
+    for epoch in range(args.epochs):
+        loss.clear()
+        metrics.clear()
+        for images, labels in batches(
+            train_images, train_labels, args.batch_size, True, args.frame_modulation, train_limit
+        ):
+            inputs = FrameBuffer.from_numpy(images.astype(np.float32), host_only=False)
+            targets = np.eye(10, dtype=np.float32)[labels]
+            target_buffer = FrameBuffer.from_numpy(targets, host_only=False)
+            output = network.forward(inputs)
+            gradient = loss.calculate(output, target_buffer)
+            network.backward(gradient)
+            for optimizer, lut in zip(optimizers, network.luts):
+                optimizer.update(lut)
+            metrics.calculate(output, target_buffer)
+        print(f"epoch {epoch + 1}: train loss={loss.get():.5f} accuracy={metrics.get():.4f}")
+
+        loss.clear()
+        metrics.clear()
+        for images, labels in batches(
+            test_images, test_labels, args.batch_size, False, args.frame_modulation, test_limit
+        ):
+            inputs = FrameBuffer.from_numpy(images.astype(np.float32), host_only=False)
+            target_buffer = FrameBuffer.from_numpy(np.eye(10, dtype=np.float32)[labels], host_only=False)
+            output = network.forward(inputs)
+            loss.calculate(output, target_buffer)
+            metrics.calculate(output, target_buffer)
+        print(f"epoch {epoch + 1}: test  loss={loss.get():.5f} accuracy={metrics.get():.4f}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data-path", type=Path, default=Path("./data"))
+    parser.add_argument("--epochs", type=int, default=4)
+    parser.add_argument("--batch-size", type=int, default=64)
+    parser.add_argument("--frame-modulation", type=int, default=1)
+    parser.add_argument("--learning-rate", type=float, default=0.001)
+    parser.add_argument("--smoke", action="store_true", help="train/evaluate a small real-data subset")
+    parser.add_argument("--smoke-samples", type=int, default=128)
+    args = parser.parse_args()
+    if args.epochs < 1 or args.batch_size < 1 or args.frame_modulation < 1:
+        parser.error("epochs, batch-size, and frame-modulation must be positive")
+    train(args)
 
 
 if __name__ == "__main__":

@@ -58,6 +58,14 @@ extern "C" int bb5_lut_forward_f32(
     return static_cast<int>(cudaDeviceSynchronize());
 }
 
+extern "C" __global__ void bb5_zero_f32_kernel(
+    float* values, unsigned long long size)
+{
+    unsigned long long index =
+        static_cast<unsigned long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (index < size) values[index] = 0.0f;
+}
+
 extern "C" __global__ void bb5_lut_backward_kernel(
     const float* input, unsigned long long input_stride, unsigned long long input_nodes,
     const float* grad_output, unsigned long long grad_stride,
@@ -67,13 +75,6 @@ extern "C" __global__ void bb5_lut_backward_kernel(
 {
     unsigned long long index =
         static_cast<unsigned long long>(blockIdx.x) * blockDim.x + threadIdx.x;
-    const unsigned long long total_threads =
-        static_cast<unsigned long long>(gridDim.x) * blockDim.x;
-    for (unsigned long long zero = index; zero < frames * input_nodes; zero += total_threads) {
-        const unsigned long long zero_frame = zero / input_nodes;
-        const unsigned long long zero_node = zero % input_nodes;
-        grad_input[zero_node * grad_input_stride + zero_frame] = 0.0f;
-    }
     if (index >= frames * outputs) return;
     const unsigned long long frame = index / outputs;
     const unsigned long long out = index % outputs;
@@ -84,6 +85,11 @@ extern "C" __global__ void bb5_lut_backward_kernel(
     }
     atomicAdd(&grad_table[out * table_size + lut_index],
               grad_output[out * grad_stride + frame]);
+    const float gradient = grad_output[out * grad_stride + frame];
+    for (unsigned long long bit = 0; bit < lut_input_size; ++bit) {
+        const unsigned long long node = (out * lut_input_size + bit) % input_nodes;
+        atomicAdd(&grad_input[node * grad_input_stride + frame], gradient);
+    }
 }
 
 extern "C" int bb5_lut_backward_f32(
@@ -97,11 +103,19 @@ extern "C" int bb5_lut_backward_f32(
     const unsigned long long size = frames * outputs;
     const unsigned int grid_size =
         static_cast<unsigned int>((size + block_size - 1) / block_size);
+    const unsigned long long input_size = frames * input_nodes;
+    const unsigned int input_grid_size =
+        static_cast<unsigned int>((input_size + block_size - 1) / block_size);
+    bb5_zero_f32_kernel<<<input_grid_size, block_size>>>(grad_input, input_size);
+    cudaError_t error = cudaGetLastError();
+    if (error != cudaSuccess) return static_cast<int>(error);
+    error = cudaDeviceSynchronize();
+    if (error != cudaSuccess) return static_cast<int>(error);
     bb5_lut_backward_kernel<<<grid_size, block_size>>>(
         input, input_stride, input_nodes, grad_output, grad_stride,
         grad_table, table_size, lut_input_size, grad_input, grad_input_stride,
         frames, outputs, threshold);
-    cudaError_t error = cudaGetLastError();
+    error = cudaGetLastError();
     if (error != cudaSuccess) return static_cast<int>(error);
     return static_cast<int>(cudaDeviceSynchronize());
 }

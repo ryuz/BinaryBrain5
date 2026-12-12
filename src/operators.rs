@@ -167,7 +167,7 @@ impl FrameBufferOperator for RealToBinary {
             input.node_shape().to_vec(),
             DType::Bit,
             values,
-            true,
+            !input.is_device_available(),
         )?)
     }
     fn backward(
@@ -223,7 +223,7 @@ impl FrameBufferOperator for BinaryToReal {
             input.node_shape().to_vec(),
             DType::F32,
             values,
-            true,
+            !input.is_device_available(),
         )?)
     }
     fn backward(
@@ -244,7 +244,7 @@ impl FrameBufferOperator for BinaryToReal {
             input.node_shape().to_vec(),
             DType::F32,
             grad_output.to_vec()?,
-            true,
+            !(input.is_device_available() || grad_output.is_device_available()),
         )?)
     }
 }
@@ -467,12 +467,16 @@ impl FrameBufferOperator for DifferentiableLut {
             }
             return Ok(grad_input);
         }
-        let grad_input = vec![0.0; input.frame_size() * input.node_size()];
+        let mut grad_input = vec![0.0_f64; input.frame_size() * input.node_size()];
         for frame in 0..input.frame_size() {
             for output in 0..self.output_node_size {
                 let idx = self.index(input, frame, output)?;
-                self.grad_table[output * table_size + idx] +=
-                    grad_output.get(frame, output)? as f32;
+                let gradient = grad_output.get(frame, output)? as f32;
+                self.grad_table[output * table_size + idx] += gradient;
+                for bit in 0..self.lut_input_size {
+                    let node = (output * self.lut_input_size + bit) % input.node_size();
+                    grad_input[frame * input.node_size() + node] += gradient as f64;
+                }
             }
         }
         Ok(FrameBuffer::from_values(
@@ -480,7 +484,7 @@ impl FrameBufferOperator for DifferentiableLut {
             input.node_shape().to_vec(),
             DType::F32,
             grad_input,
-            true,
+            !input.is_device_available(),
         )?)
     }
 }
@@ -498,7 +502,7 @@ mod tests {
         let output = lut.forward(&input).unwrap();
         let grad = FrameBuffer::from_values(2, vec![1], DType::F32, vec![2.0, 3.0], true).unwrap();
         let input_grad = lut.backward(&input, &grad).unwrap();
-        assert_eq!(input_grad.to_vec().unwrap(), vec![0.0; 4]);
+        assert_eq!(input_grad.to_vec().unwrap(), vec![2.0, 2.0, 3.0, 3.0]);
         assert_eq!(lut.gradients()[2], 2.0);
         assert_eq!(lut.gradients()[3], 3.0);
         let before = output.to_vec().unwrap();
