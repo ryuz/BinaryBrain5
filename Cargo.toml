@@ -6,12 +6,17 @@ license = "MIT"
 description = "Rust foundations for BinaryBrain5"
 
 [features]
-default = []
+default = ["python"]
 cuda = []
+python = ["dep:pyo3", "pyo3/extension-module"]
 
 [lib]
 name = "binarybrain5"
 path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.30.1", optional = true }
 
 [profile.release]
 lto = "thin"

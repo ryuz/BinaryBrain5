@@ -46,6 +46,10 @@ struct AlignedBytes {
     len: usize,
 }
 
+// The allocation is owned exclusively by MemoryState and is protected by its
+// mutex whenever it is accessed.
+unsafe impl Send for AlignedBytes {}
+
 impl AlignedBytes {
     fn new_zeroed(len: usize) -> Result<Self, MemoryError> {
         if len == 0 {
@@ -149,6 +153,9 @@ struct DeviceAllocation {
     ptr: NonNull<u8>,
     len: usize,
 }
+
+#[cfg(feature = "cuda")]
+unsafe impl Send for DeviceAllocation {}
 
 #[cfg(feature = "cuda")]
 impl DeviceAllocation {
