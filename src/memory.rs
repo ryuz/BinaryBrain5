@@ -1,0 +1,636 @@
+use std::alloc::{self, Layout};
+use std::fmt;
+use std::ops::{Deref, DerefMut};
+#[cfg(feature = "cuda")]
+use std::ptr;
+use std::ptr::NonNull;
+use std::sync::{Mutex, MutexGuard};
+
+const ALIGNMENT: usize = 32;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MemoryError {
+    AllocationFailed { size: usize, alignment: usize },
+    DeviceUnavailable,
+    InvalidDevicePointer,
+    LockPoisoned,
+    Cuda { code: i32, operation: &'static str },
+}
+
+impl fmt::Display for MemoryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AllocationFailed { size, alignment } => {
+                write!(
+                    f,
+                    "failed to allocate {size} bytes aligned to {alignment} bytes"
+                )
+            }
+            Self::DeviceUnavailable => write!(f, "CUDA device memory is unavailable"),
+            Self::InvalidDevicePointer => write!(f, "device pointer is invalid"),
+            Self::LockPoisoned => write!(f, "memory lock was poisoned"),
+            Self::Cuda { code, operation } => {
+                write!(
+                    f,
+                    "CUDA operation {operation} failed with error code {code}"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for MemoryError {}
+
+struct AlignedBytes {
+    ptr: NonNull<u8>,
+    len: usize,
+}
+
+impl AlignedBytes {
+    fn new_zeroed(len: usize) -> Result<Self, MemoryError> {
+        if len == 0 {
+            return Ok(Self {
+                ptr: NonNull::dangling(),
+                len,
+            });
+        }
+
+        let layout =
+            Layout::from_size_align(len, ALIGNMENT).map_err(|_| MemoryError::AllocationFailed {
+                size: len,
+                alignment: ALIGNMENT,
+            })?;
+
+        // A zeroed allocation makes a newly-created Memory safe to inspect
+        // before its first explicit write while retaining the required alignment.
+        let ptr = unsafe { alloc::alloc_zeroed(layout) };
+        let ptr = NonNull::new(ptr).ok_or(MemoryError::AllocationFailed {
+            size: len,
+            alignment: ALIGNMENT,
+        })?;
+        Ok(Self { ptr, len })
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [u8] {
+        unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
+    }
+
+    fn copy_from(&mut self, source: &[u8]) {
+        self.as_mut_slice().copy_from_slice(source);
+    }
+}
+
+impl Drop for AlignedBytes {
+    fn drop(&mut self) {
+        if self.len == 0 {
+            return;
+        }
+        let layout = Layout::from_size_align(self.len, ALIGNMENT)
+            .expect("AlignedBytes always stores a valid allocation layout");
+        unsafe { alloc::dealloc(self.ptr.as_ptr(), layout) };
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Freshness {
+    None,
+    Host,
+    #[cfg(feature = "cuda")]
+    Device,
+    Both,
+}
+
+impl Freshness {
+    #[cfg(feature = "cuda")]
+    fn host_is_newer(self) -> bool {
+        matches!(self, Self::Host)
+    }
+
+    #[cfg(feature = "cuda")]
+    fn device_is_newer(self) -> bool {
+        matches!(self, Self::Device)
+    }
+}
+
+#[cfg(feature = "cuda")]
+mod cuda {
+    use std::ffi::c_void;
+
+    pub const SUCCESS: i32 = 0;
+    pub const HOST_TO_DEVICE: i32 = 1;
+    pub const DEVICE_TO_HOST: i32 = 2;
+
+    #[link(name = "cudart")]
+    unsafe extern "C" {
+        pub fn cudaGetDeviceCount(count: *mut i32) -> i32;
+        pub fn cudaMalloc(pointer: *mut *mut c_void, size: usize) -> i32;
+        pub fn cudaFree(pointer: *mut c_void) -> i32;
+        pub fn cudaMemcpy(
+            destination: *mut c_void,
+            source: *const c_void,
+            size: usize,
+            kind: i32,
+        ) -> i32;
+        pub fn cudaMemset(destination: *mut c_void, value: i32, size: usize) -> i32;
+    }
+
+    pub fn available() -> bool {
+        let mut count = 0;
+        unsafe { cudaGetDeviceCount(&mut count) == SUCCESS && count > 0 }
+    }
+}
+
+#[cfg(feature = "cuda")]
+struct DeviceAllocation {
+    ptr: NonNull<u8>,
+    len: usize,
+}
+
+#[cfg(feature = "cuda")]
+impl DeviceAllocation {
+    fn new(len: usize) -> Result<Self, MemoryError> {
+        if len == 0 {
+            return Ok(Self {
+                ptr: NonNull::dangling(),
+                len,
+            });
+        }
+
+        let mut raw = ptr::null_mut();
+        let code = unsafe { cuda::cudaMalloc(&mut raw, len) };
+        if code != cuda::SUCCESS {
+            return Err(MemoryError::Cuda {
+                code,
+                operation: "cudaMalloc",
+            });
+        }
+        let ptr = NonNull::new(raw.cast()).ok_or(MemoryError::InvalidDevicePointer)?;
+        Ok(Self { ptr, len })
+    }
+
+    fn as_raw(&self) -> *mut u8 {
+        self.ptr.as_ptr()
+    }
+}
+
+#[cfg(feature = "cuda")]
+impl Drop for DeviceAllocation {
+    fn drop(&mut self) {
+        if self.len != 0 {
+            let code = unsafe { cuda::cudaFree(self.ptr.as_ptr().cast()) };
+            debug_assert_eq!(code, cuda::SUCCESS, "cudaFree failed with code {code}");
+        }
+    }
+}
+
+struct MemoryState {
+    size: usize,
+    host_only: bool,
+    host: AlignedBytes,
+    freshness: Freshness,
+    #[cfg(feature = "cuda")]
+    device: Option<DeviceAllocation>,
+}
+
+impl MemoryState {
+    fn sync_device_to_host(&mut self) -> Result<(), MemoryError> {
+        #[cfg(feature = "cuda")]
+        if self.freshness.device_is_newer() {
+            let device = self
+                .device
+                .as_ref()
+                .ok_or(MemoryError::InvalidDevicePointer)?;
+            let code = unsafe {
+                cuda::cudaMemcpy(
+                    self.host.ptr.as_ptr().cast(),
+                    device.as_raw().cast(),
+                    self.size,
+                    cuda::DEVICE_TO_HOST,
+                )
+            };
+            if code != cuda::SUCCESS {
+                return Err(MemoryError::Cuda {
+                    code,
+                    operation: "cudaMemcpy(device-to-host)",
+                });
+            }
+            self.freshness = Freshness::Both;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "cuda")]
+    fn sync_host_to_device(&mut self) -> Result<(), MemoryError> {
+        if !self.freshness.host_is_newer() {
+            return Ok(());
+        }
+        let device = self
+            .device
+            .as_ref()
+            .ok_or(MemoryError::InvalidDevicePointer)?;
+        let code = unsafe {
+            cuda::cudaMemcpy(
+                device.as_raw().cast(),
+                self.host.ptr.as_ptr().cast(),
+                self.size,
+                cuda::HOST_TO_DEVICE,
+            )
+        };
+        if code != cuda::SUCCESS {
+            return Err(MemoryError::Cuda {
+                code,
+                operation: "cudaMemcpy(host-to-device)",
+            });
+        }
+        self.freshness = Freshness::Both;
+        Ok(())
+    }
+}
+
+pub struct Memory {
+    state: Mutex<MemoryState>,
+    device_available: bool,
+}
+
+impl Memory {
+    pub fn new(size: usize, host_only: bool) -> Result<Self, MemoryError> {
+        #[cfg(feature = "cuda")]
+        let device_available = !host_only && cuda::available();
+        #[cfg(not(feature = "cuda"))]
+        let device_available = false;
+
+        let state = MemoryState {
+            size,
+            host_only,
+            host: AlignedBytes::new_zeroed(size)?,
+            freshness: if size == 0 {
+                Freshness::None
+            } else {
+                Freshness::Host
+            },
+            #[cfg(feature = "cuda")]
+            device: None,
+        };
+
+        Ok(Self {
+            state: Mutex::new(state),
+            device_available,
+        })
+    }
+
+    pub fn size(&self) -> Result<usize, MemoryError> {
+        Ok(self.lock_state()?.size)
+    }
+
+    pub fn is_host_only(&self) -> Result<bool, MemoryError> {
+        Ok(self.lock_state()?.host_only)
+    }
+
+    pub fn is_device_available(&self) -> bool {
+        self.device_available
+    }
+
+    pub fn lock(&self, new_buffer: bool) -> Result<HostGuard<'_>, MemoryError> {
+        let mut state = self.lock_state()?;
+        if new_buffer {
+            state.freshness = Freshness::None;
+        } else {
+            state.sync_device_to_host()?;
+        }
+        if state.size != 0 {
+            state.freshness = Freshness::Host;
+        }
+        Ok(HostGuard { state })
+    }
+
+    pub fn lock_const(&self) -> Result<HostConstGuard<'_>, MemoryError> {
+        let mut state = self.lock_state()?;
+        state.sync_device_to_host()?;
+        Ok(HostConstGuard { state })
+    }
+
+    pub fn lock_device(&self, new_buffer: bool) -> Result<DeviceGuard<'_>, MemoryError> {
+        if !self.device_available {
+            return Err(MemoryError::DeviceUnavailable);
+        }
+
+        #[cfg(feature = "cuda")]
+        let mut state = self.lock_state()?;
+        #[cfg(not(feature = "cuda"))]
+        let state = self.lock_state()?;
+        #[cfg(feature = "cuda")]
+        {
+            if new_buffer {
+                state.freshness = Freshness::None;
+            } else {
+                if state.device.is_none() {
+                    state.device = Some(DeviceAllocation::new(state.size)?);
+                }
+                state.sync_host_to_device()?;
+            }
+            if state.device.is_none() {
+                state.device = Some(DeviceAllocation::new(state.size)?);
+            }
+            let ptr = state
+                .device
+                .as_ref()
+                .ok_or(MemoryError::InvalidDevicePointer)?
+                .as_raw();
+            if state.size != 0 {
+                state.freshness = Freshness::Device;
+            }
+            return Ok(DeviceGuard { _state: state, ptr });
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            let _ = (new_buffer, state);
+            Err(MemoryError::DeviceUnavailable)
+        }
+    }
+
+    pub fn lock_device_const(&self) -> Result<DeviceConstGuard<'_>, MemoryError> {
+        if !self.device_available {
+            return Err(MemoryError::DeviceUnavailable);
+        }
+
+        #[cfg(feature = "cuda")]
+        let mut state = self.lock_state()?;
+        #[cfg(not(feature = "cuda"))]
+        let state = self.lock_state()?;
+        #[cfg(feature = "cuda")]
+        {
+            if state.device.is_none() {
+                state.device = Some(DeviceAllocation::new(state.size)?);
+            }
+            state.sync_host_to_device()?;
+            let ptr = state
+                .device
+                .as_ref()
+                .ok_or(MemoryError::InvalidDevicePointer)?
+                .as_raw();
+            return Ok(DeviceConstGuard { _state: state, ptr });
+        }
+        #[cfg(not(feature = "cuda"))]
+        {
+            drop(state);
+            Err(MemoryError::DeviceUnavailable)
+        }
+    }
+
+    pub fn fill_zero(&self) -> Result<(), MemoryError> {
+        let mut state = self.lock_state()?;
+        state.host.as_mut_slice().fill(0);
+        #[cfg(feature = "cuda")]
+        if self.device_available {
+            if state.device.is_none() {
+                state.device = Some(DeviceAllocation::new(state.size)?);
+            }
+            let device = state
+                .device
+                .as_ref()
+                .ok_or(MemoryError::InvalidDevicePointer)?;
+            let code = unsafe { cuda::cudaMemset(device.as_raw().cast(), 0, state.size) };
+            if code != cuda::SUCCESS {
+                return Err(MemoryError::Cuda {
+                    code,
+                    operation: "cudaMemset",
+                });
+            }
+        }
+        state.freshness = if state.size == 0 {
+            Freshness::None
+        } else {
+            Freshness::Both
+        };
+        Ok(())
+    }
+
+    pub fn dispose(&self) -> Result<(), MemoryError> {
+        let mut state = self.lock_state()?;
+        state.freshness = Freshness::None;
+        Ok(())
+    }
+
+    pub fn resize(&self, size: usize) -> Result<(), MemoryError> {
+        let mut state = self.lock_state()?;
+        state.host = AlignedBytes::new_zeroed(size)?;
+        state.size = size;
+        state.freshness = if size == 0 {
+            Freshness::None
+        } else {
+            Freshness::Host
+        };
+        #[cfg(feature = "cuda")]
+        {
+            state.device = None;
+        }
+        Ok(())
+    }
+
+    pub fn set_host_only(&self, host_only: bool) -> Result<(), MemoryError> {
+        let mut state = self.lock_state()?;
+        if state.host_only == host_only {
+            return Ok(());
+        }
+
+        if host_only {
+            state.sync_device_to_host()?;
+            #[cfg(feature = "cuda")]
+            {
+                state.device = None;
+            }
+        }
+        state.host_only = host_only;
+        Ok(())
+    }
+
+    pub fn clone_memory(&self) -> Result<Self, MemoryError> {
+        let host_only = self.is_host_only()?;
+        let source = self.lock_const()?;
+        let clone = Self::new(source.len(), host_only)?;
+        {
+            let mut destination = clone.lock(true)?;
+            destination.copy_from(&source);
+        }
+        Ok(clone)
+    }
+
+    fn lock_state(&self) -> Result<MutexGuard<'_, MemoryState>, MemoryError> {
+        self.state.lock().map_err(|_| MemoryError::LockPoisoned)
+    }
+}
+
+pub struct HostConstGuard<'a> {
+    state: MutexGuard<'a, MemoryState>,
+}
+
+impl Deref for HostConstGuard<'_> {
+    type Target = [u8];
+
+    fn deref(&self) -> &Self::Target {
+        self.state.host.as_slice()
+    }
+}
+
+impl HostConstGuard<'_> {
+    pub fn as_ptr(&self) -> *const u8 {
+        self.state.host.ptr.as_ptr()
+    }
+}
+
+pub struct HostGuard<'a> {
+    state: MutexGuard<'a, MemoryState>,
+}
+
+impl Deref for HostGuard<'_> {
+    type Target = [u8];
+
+    fn deref(&self) -> &Self::Target {
+        self.state.host.as_slice()
+    }
+}
+
+impl DerefMut for HostGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.state.host.as_mut_slice()
+    }
+}
+
+impl HostGuard<'_> {
+    pub fn as_ptr(&self) -> *const u8 {
+        self.state.host.ptr.as_ptr()
+    }
+
+    pub fn as_mut_ptr(&mut self) -> *mut u8 {
+        self.state.host.ptr.as_ptr()
+    }
+
+    fn copy_from(&mut self, source: &[u8]) {
+        self.state.host.copy_from(source);
+    }
+}
+
+#[cfg(feature = "cuda")]
+pub struct DeviceConstGuard<'a> {
+    _state: MutexGuard<'a, MemoryState>,
+    ptr: *mut u8,
+}
+
+#[cfg(not(feature = "cuda"))]
+pub struct DeviceConstGuard<'a> {
+    _state: MutexGuard<'a, MemoryState>,
+}
+
+#[cfg(feature = "cuda")]
+impl DeviceConstGuard<'_> {
+    pub fn as_ptr(&self) -> *const u8 {
+        self.ptr
+    }
+}
+
+#[cfg(feature = "cuda")]
+pub struct DeviceGuard<'a> {
+    _state: MutexGuard<'a, MemoryState>,
+    ptr: *mut u8,
+}
+
+#[cfg(not(feature = "cuda"))]
+pub struct DeviceGuard<'a> {
+    _state: MutexGuard<'a, MemoryState>,
+}
+
+#[cfg(feature = "cuda")]
+impl DeviceGuard<'_> {
+    pub fn as_ptr(&self) -> *const u8 {
+        self.ptr
+    }
+
+    pub fn as_mut_ptr(&mut self) -> *mut u8 {
+        self.ptr
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_memory_is_aligned_and_writable() {
+        let memory = Memory::new(128, true).unwrap();
+        let mut host = memory.lock(false).unwrap();
+        assert_eq!((host.as_ptr() as usize) % ALIGNMENT, 0);
+        host[0] = 0x12;
+        host[127] = 0x34;
+        drop(host);
+
+        let host = memory.lock_const().unwrap();
+        assert_eq!(host[0], 0x12);
+        assert_eq!(host[127], 0x34);
+    }
+
+    #[test]
+    fn zero_fill_and_dispose_have_explicit_semantics() {
+        let memory = Memory::new(8, true).unwrap();
+        {
+            let mut host = memory.lock(false).unwrap();
+            host.fill(0xaa);
+        }
+        memory.fill_zero().unwrap();
+        assert!(memory.lock_const().unwrap().iter().all(|value| *value == 0));
+        memory.dispose().unwrap();
+        assert_eq!(memory.lock_const().unwrap().len(), 8);
+    }
+
+    #[test]
+    fn resize_discards_contents() {
+        let memory = Memory::new(4, true).unwrap();
+        memory.lock(false).unwrap().fill(0x5a);
+        memory.resize(16).unwrap();
+        assert_eq!(memory.size().unwrap(), 16);
+        assert!(memory.lock_const().unwrap().iter().all(|value| *value == 0));
+    }
+
+    #[test]
+    fn clone_copies_host_contents() {
+        let memory = Memory::new(4, true).unwrap();
+        memory.lock(false).unwrap().copy_from(&[1, 2, 3, 4]);
+        let clone = memory.clone_memory().unwrap();
+        assert_eq!(&*clone.lock_const().unwrap(), &[1, 2, 3, 4]);
+        assert!(!clone.is_device_available());
+    }
+
+    #[test]
+    fn host_only_can_be_toggled_without_losing_contents() {
+        let memory = Memory::new(4, true).unwrap();
+        memory.lock(false).unwrap().copy_from(&[9, 8, 7, 6]);
+        memory.set_host_only(false).unwrap();
+        memory.set_host_only(true).unwrap();
+        assert_eq!(&*memory.lock_const().unwrap(), &[9, 8, 7, 6]);
+    }
+
+    #[test]
+    fn zero_sized_memory_is_supported() {
+        let memory = Memory::new(0, true).unwrap();
+        assert_eq!(memory.size().unwrap(), 0);
+        assert!(memory.lock(false).unwrap().is_empty());
+        memory.fill_zero().unwrap();
+        memory.resize(0).unwrap();
+    }
+
+    #[test]
+    fn device_access_is_explicit_when_unavailable() {
+        let memory = Memory::new(4, true).unwrap();
+        assert_eq!(
+            memory.lock_device(false).err(),
+            Some(MemoryError::DeviceUnavailable)
+        );
+        assert_eq!(
+            memory.lock_device_const().err(),
+            Some(MemoryError::DeviceUnavailable)
+        );
+    }
+}
