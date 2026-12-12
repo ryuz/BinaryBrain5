@@ -277,16 +277,20 @@ pub struct PyRealToBinary {
 #[pymethods]
 impl PyRealToBinary {
     #[new]
-    #[pyo3(signature = (threshold=0.0))]
-    fn new(threshold: f64) -> Self {
+    #[pyo3(signature = (threshold=0.0, frame_modulation_size=1))]
+    fn new(threshold: f64, frame_modulation_size: usize) -> Self {
         Self {
-            inner: RealToBinary::new(threshold),
+            inner: RealToBinary::with_frame_modulation(threshold, frame_modulation_size),
         }
     }
 
     #[getter]
     fn threshold(&self) -> f64 {
         self.inner.threshold()
+    }
+    #[getter]
+    fn frame_modulation_size(&self) -> usize {
+        self.inner.frame_modulation_size()
     }
 
     fn forward(&self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
@@ -321,10 +325,10 @@ pub struct PyBinaryToReal {
 #[pymethods]
 impl PyBinaryToReal {
     #[new]
-    #[pyo3(signature = (negative=0.0, positive=1.0))]
-    fn new(negative: f64, positive: f64) -> Self {
+    #[pyo3(signature = (negative=0.0, positive=1.0, frame_integration_size=1))]
+    fn new(negative: f64, positive: f64, frame_integration_size: usize) -> Self {
         Self {
-            inner: BinaryToReal::new(negative, positive),
+            inner: BinaryToReal::with_frame_integration(negative, positive, frame_integration_size),
         }
     }
 
@@ -336,6 +340,10 @@ impl PyBinaryToReal {
     #[getter]
     fn positive(&self) -> f64 {
         self.inner.positive()
+    }
+    #[getter]
+    fn frame_integration_size(&self) -> usize {
+        self.inner.frame_integration_size()
     }
 
     fn forward(&self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
@@ -383,16 +391,26 @@ pub struct PyOptimizerAdam {
 #[pymethods]
 impl PyDifferentiableLut {
     #[new]
-    #[pyo3(signature = (output_node_size, lut_input_size=4, input_threshold=0.5))]
-    fn new(output_node_size: usize, lut_input_size: usize, input_threshold: f64) -> PyResult<Self> {
-        Ok(Self {
-            inner: DifferentiableLut::with_threshold(
-                output_node_size,
-                lut_input_size,
-                input_threshold,
-            )
-            .map_err(convert_error)?,
-        })
+    #[pyo3(signature = (output_node_size, lut_input_size=4, input_threshold=0.5, connection="random", seed=1, binarize=true))]
+    fn new(
+        output_node_size: usize,
+        lut_input_size: usize,
+        input_threshold: f64,
+        connection: &str,
+        seed: u64,
+        binarize: bool,
+    ) -> PyResult<Self> {
+        if connection != "random" && connection != "serial" {
+            return Err(PyValueError::new_err(
+                "connection must be 'random' or 'serial'",
+            ));
+        }
+        let mut inner =
+            DifferentiableLut::with_threshold(output_node_size, lut_input_size, input_threshold)
+                .map_err(convert_error)?;
+        inner.set_connection(connection == "random", seed);
+        inner.set_binarize_output(binarize);
+        Ok(Self { inner })
     }
 
     #[getter]

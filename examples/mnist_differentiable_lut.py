@@ -105,9 +105,6 @@ def batches(
         selected = indices[start : start + batch_size]
         batch_images = images[selected].reshape(len(selected), -1)
         batch_labels = labels[selected]
-        if frame_modulation > 1:
-            batch_images = np.repeat(batch_images, frame_modulation, axis=0)
-            batch_labels = np.repeat(batch_labels, frame_modulation, axis=0)
         yield batch_images, batch_labels
 
 
@@ -115,16 +112,18 @@ class MnistLutNetwork:
     """The six LUT stages used by BinaryBrain4's MnistDifferentiableLutSimple."""
 
     def __init__(self) -> None:
-        self.real_to_binary = RealToBinary(threshold=0.1)
+        self.real_to_binary = RealToBinary(threshold=0.0, frame_modulation_size=15)
         self.luts = [
-            DifferentiableLut(6 * 6 * 64, lut_input_size=4),
-            DifferentiableLut(6 * 64, lut_input_size=4),
-            DifferentiableLut(64, lut_input_size=4),
-            DifferentiableLut(6 * 6 * 10, lut_input_size=4),
-            DifferentiableLut(6 * 10, lut_input_size=4),
-            DifferentiableLut(10, lut_input_size=4),
+            DifferentiableLut(6 * 6 * 64, lut_input_size=6, connection="random"),
+            DifferentiableLut(6 * 64, lut_input_size=6, connection="random"),
+            DifferentiableLut(64, lut_input_size=4, connection="random"),
+            DifferentiableLut(6 * 6 * 10, lut_input_size=6, connection="random"),
+            DifferentiableLut(6 * 10, lut_input_size=6, connection="random"),
+            DifferentiableLut(10, lut_input_size=6, connection="random"),
         ]
-        self.binary_to_real = BinaryToReal(negative=-1.0, positive=1.0)
+        self.binary_to_real = BinaryToReal(
+            negative=-1.0, positive=1.0, frame_integration_size=15
+        )
         self.states: list[FrameBuffer] = []
 
     def forward(self, inputs: FrameBuffer) -> FrameBuffer:
