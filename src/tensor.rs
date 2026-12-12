@@ -108,6 +108,22 @@ impl Tensor {
         })
     }
 
+    pub fn from_values(
+        shape: Vec<usize>,
+        values: Vec<f32>,
+        host_only: bool,
+    ) -> Result<Self, TensorError> {
+        let tensor = Self::new(shape, host_only)?;
+        if values.len() != tensor.size {
+            return Err(TensorError::InvalidShape);
+        }
+        {
+            let mut host = tensor.memory.lock(false)?;
+            as_f32_slice_mut(&mut host, tensor.size)?.copy_from_slice(&values);
+        }
+        Ok(tensor)
+    }
+
     pub fn shape(&self) -> &[usize] {
         &self.shape
     }
@@ -256,6 +272,24 @@ impl FrameBuffer {
             node_shape,
             node_size,
         })
+    }
+
+    pub fn from_values(
+        frame_size: usize,
+        node_shape: Vec<usize>,
+        values: Vec<f32>,
+        host_only: bool,
+    ) -> Result<Self, TensorError> {
+        let buffer = Self::new(frame_size, node_shape, host_only)?;
+        if values.len() != frame_size * buffer.node_size {
+            return Err(TensorError::InvalidShape);
+        }
+        for frame in 0..frame_size {
+            for node in 0..buffer.node_size {
+                buffer.set(frame, node, values[frame * buffer.node_size + node])?;
+            }
+        }
+        Ok(buffer)
     }
 
     pub fn frame_size(&self) -> usize {

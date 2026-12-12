@@ -7,6 +7,7 @@ name = "binarybrain5"
 version = "0.1.0"
 description = "Rust Tensor and FrameBuffer foundations for BinaryBrain5"
 requires-python = ">=3.9"
+dependencies = ["numpy>=1.24"]
 
 [tool.maturin]
 bindings = "pyo3"
