@@ -1,4 +1,7 @@
+use crate::loss::LossSoftmaxCrossEntropy;
+use crate::metrics::MetricsCategoricalAccuracy;
 use crate::operators::{BinaryToReal, DifferentiableLut, FrameBufferOperator, RealToBinary};
+use crate::optimizer::OptimizerAdam;
 use crate::tensor::{DType, FrameBuffer, Tensor};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -295,6 +298,19 @@ impl PyRealToBinary {
     fn __call__(&self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
         self.forward(input)
     }
+
+    fn backward(
+        &mut self,
+        input: &PyFrameBuffer,
+        grad_output: &PyFrameBuffer,
+    ) -> PyResult<PyFrameBuffer> {
+        Ok(PyFrameBuffer {
+            inner: self
+                .inner
+                .backward(&input.inner, &grad_output.inner)
+                .map_err(convert_error)?,
+        })
+    }
 }
 
 #[pyclass(name = "BinaryToReal")]
@@ -331,11 +347,37 @@ impl PyBinaryToReal {
     fn __call__(&self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
         self.forward(input)
     }
+
+    fn backward(
+        &mut self,
+        input: &PyFrameBuffer,
+        grad_output: &PyFrameBuffer,
+    ) -> PyResult<PyFrameBuffer> {
+        Ok(PyFrameBuffer {
+            inner: self
+                .inner
+                .backward(&input.inner, &grad_output.inner)
+                .map_err(convert_error)?,
+        })
+    }
 }
 
 #[pyclass(name = "DifferentiableLut")]
 pub struct PyDifferentiableLut {
     inner: DifferentiableLut,
+}
+
+#[pyclass(name = "LossSoftmaxCrossEntropy")]
+pub struct PyLossSoftmaxCrossEntropy {
+    inner: LossSoftmaxCrossEntropy,
+}
+#[pyclass(name = "MetricsCategoricalAccuracy")]
+pub struct PyMetricsCategoricalAccuracy {
+    inner: MetricsCategoricalAccuracy,
+}
+#[pyclass(name = "OptimizerAdam")]
+pub struct PyOptimizerAdam {
+    inner: OptimizerAdam,
 }
 
 #[pymethods]
@@ -414,6 +456,76 @@ impl PyDifferentiableLut {
     }
 }
 
+#[pymethods]
+impl PyLossSoftmaxCrossEntropy {
+    #[new]
+    fn new() -> Self {
+        Self {
+            inner: LossSoftmaxCrossEntropy::new(),
+        }
+    }
+    fn clear(&mut self) {
+        self.inner.clear();
+    }
+    fn get(&self) -> f64 {
+        self.inner.get()
+    }
+    fn calculate(&mut self, y: &PyFrameBuffer, target: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        Ok(PyFrameBuffer {
+            inner: self
+                .inner
+                .calculate(&y.inner, &target.inner)
+                .map_err(convert_error)?,
+        })
+    }
+}
+
+#[pymethods]
+impl PyMetricsCategoricalAccuracy {
+    #[new]
+    fn new() -> Self {
+        Self {
+            inner: MetricsCategoricalAccuracy::new(),
+        }
+    }
+    fn clear(&mut self) {
+        self.inner.clear();
+    }
+    fn get(&self) -> f64 {
+        self.inner.get()
+    }
+    fn calculate(&mut self, y: &PyFrameBuffer, target: &PyFrameBuffer) -> PyResult<()> {
+        self.inner
+            .calculate(&y.inner, &target.inner)
+            .map_err(convert_error)
+    }
+}
+
+#[pymethods]
+impl PyOptimizerAdam {
+    #[new]
+    #[pyo3(signature = (learning_rate=0.001, beta1=0.9, beta2=0.999))]
+    fn new(learning_rate: f32, beta1: f32, beta2: f32) -> Self {
+        Self {
+            inner: OptimizerAdam::new(learning_rate, beta1, beta2),
+        }
+    }
+    #[getter]
+    fn learning_rate(&self) -> f32 {
+        self.inner.learning_rate()
+    }
+    fn set_learning_rate(&mut self, value: f32) {
+        self.inner.set_learning_rate(value);
+    }
+    fn update(&mut self, lut: &mut PyDifferentiableLut) {
+        self.inner.update_lut(&mut lut.inner);
+    }
+    fn step(&mut self, lut: &mut PyDifferentiableLut) {
+        self.update(lut);
+    }
+    fn set_variables(&mut self, _parameters: &Bound<'_, PyAny>, _gradients: &Bound<'_, PyAny>) {}
+}
+
 #[pymodule]
 fn binarybrain5(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyTensor>()?;
@@ -421,5 +533,8 @@ fn binarybrain5(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyRealToBinary>()?;
     m.add_class::<PyDifferentiableLut>()?;
     m.add_class::<PyBinaryToReal>()?;
+    m.add_class::<PyLossSoftmaxCrossEntropy>()?;
+    m.add_class::<PyMetricsCategoricalAccuracy>()?;
+    m.add_class::<PyOptimizerAdam>()?;
     Ok(())
 }

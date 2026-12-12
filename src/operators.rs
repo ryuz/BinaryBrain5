@@ -295,6 +295,9 @@ impl DifferentiableLut {
     pub fn table(&self) -> &[f32] {
         &self.table
     }
+    pub(crate) fn set_table(&mut self, values: &[f32]) {
+        self.table.copy_from_slice(values);
+    }
     pub fn gradients(&self) -> &[f32] {
         &self.grad_table
     }
