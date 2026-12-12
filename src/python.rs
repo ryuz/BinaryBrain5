@@ -341,11 +341,15 @@ pub struct PyDifferentiableLut {
 #[pymethods]
 impl PyDifferentiableLut {
     #[new]
-    #[pyo3(signature = (output_node_size, lut_input_size=4))]
-    fn new(output_node_size: usize, lut_input_size: usize) -> PyResult<Self> {
+    #[pyo3(signature = (output_node_size, lut_input_size=4, input_threshold=0.5))]
+    fn new(output_node_size: usize, lut_input_size: usize, input_threshold: f64) -> PyResult<Self> {
         Ok(Self {
-            inner: DifferentiableLut::new(output_node_size, lut_input_size)
-                .map_err(convert_error)?,
+            inner: DifferentiableLut::with_threshold(
+                output_node_size,
+                lut_input_size,
+                input_threshold,
+            )
+            .map_err(convert_error)?,
         })
     }
 
@@ -357,6 +361,11 @@ impl PyDifferentiableLut {
     #[getter]
     fn lut_input_size(&self) -> usize {
         self.inner.lut_input_size()
+    }
+
+    #[getter]
+    fn input_threshold(&self) -> f64 {
+        self.inner.input_threshold()
     }
 
     fn set_table_value(&mut self, output_node: usize, index: usize, value: f32) -> PyResult<()> {

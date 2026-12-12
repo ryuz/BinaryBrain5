@@ -103,11 +103,6 @@ impl Default for BinaryToReal {
 
 impl FrameBufferOperator for BinaryToReal {
     fn forward(&self, input: &FrameBuffer) -> Result<FrameBuffer, OperatorError> {
-        if input.dtype() != DType::Bit && input.dtype() != DType::Binary {
-            return Err(OperatorError::InvalidParameter(
-                "BinaryToReal expects a bit or binary FrameBuffer".to_owned(),
-            ));
-        }
         let values = input
             .to_vec()?
             .into_iter()
@@ -133,11 +128,20 @@ impl FrameBufferOperator for BinaryToReal {
 pub struct DifferentiableLut {
     output_node_size: usize,
     lut_input_size: usize,
+    input_threshold: f64,
     table: Vec<f32>,
 }
 
 impl DifferentiableLut {
     pub fn new(output_node_size: usize, lut_input_size: usize) -> Result<Self, OperatorError> {
+        Self::with_threshold(output_node_size, lut_input_size, 0.5)
+    }
+
+    pub fn with_threshold(
+        output_node_size: usize,
+        lut_input_size: usize,
+        input_threshold: f64,
+    ) -> Result<Self, OperatorError> {
         if output_node_size == 0 || lut_input_size == 0 || lut_input_size > 16 {
             return Err(OperatorError::InvalidParameter(
                 "output_node_size must be nonzero and lut_input_size must be in 1..=16".to_owned(),
@@ -157,6 +161,7 @@ impl DifferentiableLut {
         Ok(Self {
             output_node_size,
             lut_input_size,
+            input_threshold,
             table,
         })
     }
@@ -167,6 +172,10 @@ impl DifferentiableLut {
 
     pub fn lut_input_size(&self) -> usize {
         self.lut_input_size
+    }
+
+    pub fn input_threshold(&self) -> f64 {
+        self.input_threshold
     }
 
     pub fn table(&self) -> &[f32] {
@@ -192,11 +201,6 @@ impl DifferentiableLut {
 
 impl FrameBufferOperator for DifferentiableLut {
     fn forward(&self, input: &FrameBuffer) -> Result<FrameBuffer, OperatorError> {
-        if input.dtype() != DType::Bit && input.dtype() != DType::Binary {
-            return Err(OperatorError::InvalidParameter(
-                "DifferentiableLut expects a bit or binary FrameBuffer".to_owned(),
-            ));
-        }
         if input.node_size() < self.lut_input_size {
             return Err(OperatorError::ShapeMismatch {
                 expected: vec![self.lut_input_size],
@@ -210,7 +214,7 @@ impl FrameBufferOperator for DifferentiableLut {
                 let mut index = 0usize;
                 for bit in 0..self.lut_input_size {
                     let node = (output_node * self.lut_input_size + bit) % input.node_size();
-                    if input.get(frame, node)? > 0.0 {
+                    if input.get(frame, node)? >= self.input_threshold {
                         index |= 1 << bit;
                     }
                 }
@@ -250,5 +254,31 @@ mod tests {
         assert!((output_values[1] - 1.0 / 3.0).abs() < 1e-6);
         let real = BinaryToReal::new(-1.0, 1.0).forward(&binary).unwrap();
         assert_eq!(real.to_vec().unwrap(), vec![-1.0, 1.0, 1.0, 1.0, -1.0, 1.0]);
+    }
+
+    #[test]
+    fn lut_outputs_can_feed_another_lut_and_binary_to_real() {
+        let input = FrameBuffer::from_values(
+            2,
+            vec![4],
+            DType::Bit,
+            vec![0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0],
+            true,
+        )
+        .unwrap();
+        let first = DifferentiableLut::new(2, 2).unwrap();
+        let first_output = first.forward(&input).unwrap();
+        assert_eq!(first_output.dtype(), DType::F32);
+
+        let second = DifferentiableLut::new(1, 2).unwrap();
+        let second_output = second.forward(&first_output).unwrap();
+        let second_values = second_output.to_vec().unwrap();
+        assert_eq!(second_values[0], 0.0);
+        assert!((second_values[1] - 2.0 / 3.0).abs() < 1e-6);
+
+        let real = BinaryToReal::new(-1.0, 1.0)
+            .forward(&second_output)
+            .unwrap();
+        assert_eq!(real.to_vec().unwrap(), vec![-1.0, 1.0]);
     }
 }
