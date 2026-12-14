@@ -1,6 +1,85 @@
 //! Basic trainable models used by the BinaryBrain5 CPU pipeline.
 
+#[cfg(feature = "cuda")]
+use crate::tensor::Tensor;
 use crate::tensor::{DType, FrameBuffer, TensorError};
+
+#[cfg(feature = "cuda")]
+mod cuda_ops {
+    #[link(name = "bb5_cuda_kernels", kind = "static")]
+    unsafe extern "C" {
+        pub fn bb5_dense_forward_f32(
+            input: *const f32,
+            input_stride: u64,
+            output: *mut f32,
+            output_stride: u64,
+            weights: *const f32,
+            bias: *const f32,
+            frames: u64,
+            input_size: u64,
+            output_size: u64,
+        ) -> i32;
+        pub fn bb5_dense_backward_f32(
+            input: *const f32,
+            input_stride: u64,
+            gradient: *const f32,
+            gradient_stride: u64,
+            input_gradient: *mut f32,
+            input_gradient_stride: u64,
+            grad_weights: *mut f32,
+            grad_bias: *mut f32,
+            weights: *const f32,
+            frames: u64,
+            input_size: u64,
+            output_size: u64,
+        ) -> i32;
+        pub fn bb5_conv2d_forward_f32(
+            input: *const f32,
+            input_stride: u64,
+            output: *mut f32,
+            output_stride: u64,
+            weights: *const f32,
+            bias: *const f32,
+            frames: u64,
+            input_channels: u64,
+            input_height: u64,
+            input_width: u64,
+            output_channels: u64,
+            output_height: u64,
+            output_width: u64,
+            filter_height: u64,
+            filter_width: u64,
+            stride_height: u64,
+            stride_width: u64,
+            pad_y: u64,
+            pad_x: u64,
+        ) -> i32;
+        pub fn bb5_conv2d_backward_f32(
+            input: *const f32,
+            input_stride: u64,
+            gradient: *const f32,
+            gradient_stride: u64,
+            input_gradient: *mut f32,
+            input_gradient_stride: u64,
+            grad_weights: *mut f32,
+            grad_bias: *mut f32,
+            weights: *const f32,
+            frames: u64,
+            input_channels: u64,
+            input_height: u64,
+            input_width: u64,
+            output_channels: u64,
+            output_height: u64,
+            output_width: u64,
+            filter_height: u64,
+            filter_width: u64,
+            stride_height: u64,
+            stride_width: u64,
+            pad_y: u64,
+            pad_x: u64,
+        ) -> i32;
+    }
+}
 
 #[derive(Debug)]
 pub enum ModelError {
@@ -168,6 +247,51 @@ impl DenseAffine {
         if input.node_size() != self.input_size {
             return Err(ModelError::ShapeMismatch);
         }
+        #[cfg(feature = "cuda")]
+        if input.is_device_available() {
+            let weights = Tensor::from_values(
+                vec![self.weights.len()],
+                DType::F32,
+                self.weights.iter().map(|&v| v as f64).collect(),
+                false,
+            )?;
+            let bias = Tensor::from_values(
+                vec![self.bias.len()],
+                DType::F32,
+                self.bias.iter().map(|&v| v as f64).collect(),
+                false,
+            )?;
+            let output = output_buffer(
+                input.frame_size(),
+                self.output_size,
+                vec![0.0; input.frame_size() * self.output_size],
+                true,
+            )?;
+            let code = input.with_f32_device_ptr(|input_ptr, input_stride| {
+                output.with_f32_device_mut_ptr(|output_ptr, output_stride| {
+                    weights.with_device_ptr(|weights_ptr| {
+                        bias.with_device_ptr(|bias_ptr| unsafe {
+                            Ok(cuda_ops::bb5_dense_forward_f32(
+                                input_ptr,
+                                input_stride as u64,
+                                output_ptr,
+                                output_stride as u64,
+                                weights_ptr.cast(),
+                                bias_ptr.cast(),
+                                input.frame_size() as u64,
+                                self.input_size as u64,
+                                self.output_size as u64,
+                            ))
+                        })
+                    })
+                })
+            })?;
+            if code != 0 {
+                return Err(ModelError::Tensor(TensorError::Cuda { code }));
+            }
+            self.cached_input = Some(input.deep_clone()?);
+            return Ok(output);
+        }
         let input_values = input.to_vec()?;
         let mut output = Vec::with_capacity(input.frame_size() * self.output_size);
         for frame in 0..input.frame_size() {
@@ -201,6 +325,62 @@ impl DenseAffine {
             .ok_or(ModelError::MissingForwardState)?;
         if gradient.frame_size() != input.frame_size() || gradient.node_size() != self.output_size {
             return Err(ModelError::ShapeMismatch);
+        }
+        #[cfg(feature = "cuda")]
+        if input.is_device_available() && gradient.is_device_available() {
+            let weights = Tensor::from_values(
+                vec![self.weights.len()],
+                DType::F32,
+                self.weights.iter().map(|&v| v as f64).collect(),
+                false,
+            )?;
+            let output_gradient = output_buffer(
+                input.frame_size(),
+                self.input_size,
+                vec![0.0; input.frame_size() * self.input_size],
+                true,
+            )?;
+            let grad_weights =
+                Tensor::with_dtype(vec![self.grad_weights.len()], DType::F32, false)?;
+            let grad_bias = Tensor::with_dtype(vec![self.grad_bias.len()], DType::F32, false)?;
+            let code = input.with_f32_device_ptr(|input_ptr, input_stride| {
+                gradient.with_f32_device_ptr(|gradient_ptr, gradient_stride| {
+                    output_gradient.with_f32_device_mut_ptr(
+                        |input_gradient_ptr, input_gradient_stride| {
+                            weights.with_device_ptr(|weights_ptr| {
+                                grad_weights.with_existing_device_mut_ptr(|grad_weights_ptr| {
+                                    grad_bias.with_existing_device_mut_ptr(|grad_bias_ptr| unsafe {
+                                        Ok(cuda_ops::bb5_dense_backward_f32(
+                                            input_ptr,
+                                            input_stride as u64,
+                                            gradient_ptr,
+                                            gradient_stride as u64,
+                                            input_gradient_ptr,
+                                            input_gradient_stride as u64,
+                                            grad_weights_ptr.cast(),
+                                            grad_bias_ptr.cast(),
+                                            weights_ptr.cast(),
+                                            input.frame_size() as u64,
+                                            self.input_size as u64,
+                                            self.output_size as u64,
+                                        ))
+                                    })
+                                })
+                            })
+                        },
+                    )
+                })
+            })?;
+            if code != 0 {
+                return Err(ModelError::Tensor(TensorError::Cuda { code }));
+            }
+            for (dst, value) in self.grad_weights.iter_mut().zip(grad_weights.to_vec()?) {
+                *dst += value as f32;
+            }
+            for (dst, value) in self.grad_bias.iter_mut().zip(grad_bias.to_vec()?) {
+                *dst += value as f32;
+            }
+            return Ok(output_gradient);
         }
         let input_values = input.to_vec()?;
         let gradient_values = gradient.to_vec()?;
@@ -327,8 +507,7 @@ impl Convolution2d {
             padding,
         )?;
         let mut state = seed.max(1);
-        let scale =
-            (2.0 / (input_channels * filter_height * filter_width) as f32).sqrt();
+        let scale = (2.0 / (input_channels * filter_height * filter_width) as f32).sqrt();
         for value in &mut layer.weights {
             state = state
                 .wrapping_mul(6364136223846793005)
@@ -437,6 +616,62 @@ impl Convolution2d {
             self.stride_width,
             output_width,
         );
+        #[cfg(feature = "cuda")]
+        if input.is_device_available() {
+            let weights = Tensor::from_values(
+                vec![self.weights.len()],
+                DType::F32,
+                self.weights.iter().map(|&v| v as f64).collect(),
+                false,
+            )?;
+            let bias = Tensor::from_values(
+                vec![self.bias.len()],
+                DType::F32,
+                self.bias.iter().map(|&v| v as f64).collect(),
+                false,
+            )?;
+            let output = output_buffer_with_shape(
+                input.frame_size(),
+                vec![self.output_channels, output_height, output_width],
+                vec![0.0; input.frame_size() * self.output_channels * output_height * output_width],
+                true,
+            )?;
+            let code = input.with_f32_device_ptr(|input_ptr, input_stride| {
+                output.with_f32_device_mut_ptr(|output_ptr, output_stride| {
+                    weights.with_device_ptr(|weights_ptr| {
+                        bias.with_device_ptr(|bias_ptr| unsafe {
+                            Ok(cuda_ops::bb5_conv2d_forward_f32(
+                                input_ptr,
+                                input_stride as u64,
+                                output_ptr,
+                                output_stride as u64,
+                                weights_ptr.cast(),
+                                bias_ptr.cast(),
+                                input.frame_size() as u64,
+                                self.input_channels as u64,
+                                input_shape[1] as u64,
+                                input_shape[2] as u64,
+                                self.output_channels as u64,
+                                output_height as u64,
+                                output_width as u64,
+                                self.filter_height as u64,
+                                self.filter_width as u64,
+                                self.stride_height as u64,
+                                self.stride_width as u64,
+                                pad_y as u64,
+                                pad_x as u64,
+                            ))
+                        })
+                    })
+                })
+            })?;
+            if code != 0 {
+                return Err(ModelError::Tensor(TensorError::Cuda { code }));
+            }
+            self.input_shape = Some(input_shape);
+            self.cached_input = Some(input.deep_clone()?);
+            return Ok(output);
+        }
         let input_values = input.to_vec()?;
         let mut output = Vec::with_capacity(
             input.frame_size() * self.output_channels * output_height * output_width,
@@ -512,6 +747,72 @@ impl Convolution2d {
             self.stride_width,
             output_width,
         );
+        #[cfg(feature = "cuda")]
+        if input.is_device_available() && gradient.is_device_available() {
+            let weights = Tensor::from_values(
+                vec![self.weights.len()],
+                DType::F32,
+                self.weights.iter().map(|&v| v as f64).collect(),
+                false,
+            )?;
+            let input_gradient = output_buffer_with_shape(
+                input.frame_size(),
+                input.node_shape().to_vec(),
+                vec![0.0; input.frame_size() * input.node_size()],
+                true,
+            )?;
+            let grad_weights =
+                Tensor::with_dtype(vec![self.grad_weights.len()], DType::F32, false)?;
+            let grad_bias = Tensor::with_dtype(vec![self.grad_bias.len()], DType::F32, false)?;
+            let code = input.with_f32_device_ptr(|input_ptr, input_stride| {
+                gradient.with_f32_device_ptr(|gradient_ptr, gradient_stride| {
+                    input_gradient.with_f32_device_mut_ptr(
+                        |input_gradient_ptr, input_gradient_stride| {
+                            weights.with_device_ptr(|weights_ptr| {
+                                grad_weights.with_existing_device_mut_ptr(|grad_weights_ptr| {
+                                    grad_bias.with_existing_device_mut_ptr(|grad_bias_ptr| unsafe {
+                                        Ok(cuda_ops::bb5_conv2d_backward_f32(
+                                            input_ptr,
+                                            input_stride as u64,
+                                            gradient_ptr,
+                                            gradient_stride as u64,
+                                            input_gradient_ptr,
+                                            input_gradient_stride as u64,
+                                            grad_weights_ptr.cast(),
+                                            grad_bias_ptr.cast(),
+                                            weights_ptr.cast(),
+                                            input.frame_size() as u64,
+                                            self.input_channels as u64,
+                                            input_shape[1] as u64,
+                                            input_shape[2] as u64,
+                                            self.output_channels as u64,
+                                            output_height as u64,
+                                            output_width as u64,
+                                            self.filter_height as u64,
+                                            self.filter_width as u64,
+                                            self.stride_height as u64,
+                                            self.stride_width as u64,
+                                            pad_y as u64,
+                                            pad_x as u64,
+                                        ))
+                                    })
+                                })
+                            })
+                        },
+                    )
+                })
+            })?;
+            if code != 0 {
+                return Err(ModelError::Tensor(TensorError::Cuda { code }));
+            }
+            for (dst, value) in self.grad_weights.iter_mut().zip(grad_weights.to_vec()?) {
+                *dst += value as f32;
+            }
+            for (dst, value) in self.grad_bias.iter_mut().zip(grad_bias.to_vec()?) {
+                *dst += value as f32;
+            }
+            return Ok(input_gradient);
+        }
         let input_values = input.to_vec()?;
         let gradient_values = gradient.to_vec()?;
         let mut input_gradient = vec![0.0; input.frame_size() * input.node_size()];
@@ -659,8 +960,7 @@ impl Sequential {
                 padding,
             )?,
         };
-        self.layers
-            .push(Layer::Convolution2d(layer));
+        self.layers.push(Layer::Convolution2d(layer));
         self.adam_states.push(None);
         Ok(())
     }

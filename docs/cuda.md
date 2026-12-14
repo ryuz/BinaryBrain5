@@ -8,7 +8,7 @@ CUDA 呼出しは Memory と演算子の backend に閉じ込め、CUDA が利�
 
 - FP32 Tensor / FrameBuffer 加算
 - FP32 DifferentiableLut forward/backward
+- FP32 DenseAffine and Convolution2d forward/backward
 - Host/Device 同期と明示的な device guard
 
-Vector、Matrix、Dense、Convolution、Pooling、Normalization、Loss の CUDA 対応は
-今後の段階で追加する。
+MaxPooling、Vector、Matrix、Normalization、Loss の CUDA 対応は今後の段階で追加する。
