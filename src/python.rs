@@ -263,7 +263,7 @@ impl PyFrameBuffer {
         host_only: bool,
     ) -> PyResult<Self> {
         let dtype = dtype_from_numpy(array, dtype)?;
-        let (shape, values) = numpy_values(array, dtype)?;
+        let shape = array.getattr("shape")?.extract::<Vec<usize>>()?;
         if shape.len() < 2 {
             return Err(PyValueError::new_err(
                 "FrameBuffer NumPy input must have shape (frames, nodes...)",
@@ -271,6 +271,15 @@ impl PyFrameBuffer {
         }
         let frame_size = shape[0];
         let node_shape = shape[1..].to_vec();
+        if dtype == DType::F32 {
+            let converted = array.call_method1("astype", ("float32",))?;
+            let bytes = converted.call_method0("tobytes")?.extract::<Vec<u8>>()?;
+            return Ok(Self {
+                inner: FrameBuffer::from_f32_bytes(frame_size, node_shape, bytes, host_only)
+                    .map_err(convert_error)?,
+            });
+        }
+        let (_, values) = numpy_values(array, dtype)?;
         Ok(Self {
             inner: FrameBuffer::from_values(frame_size, node_shape, dtype, values, host_only)
                 .map_err(convert_error)?,

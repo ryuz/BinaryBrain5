@@ -239,7 +239,8 @@ extern "C" int bb5_add_f32(
 }
 
 extern "C" __global__ void bb5_lut_forward_kernel(
-    const float* input, unsigned long long input_stride, unsigned long long input_nodes,
+    const float* input, unsigned long long input_stride,
+    const int* connection_indices,
     const float* table, unsigned long long table_size, unsigned long long lut_input_size,
     float* output, unsigned long long output_stride,
     unsigned long long frames, unsigned long long outputs, float threshold,
@@ -252,14 +253,8 @@ extern "C" __global__ void bb5_lut_forward_kernel(
     const unsigned long long out = index % outputs;
     unsigned long long lut_index = 0;
     for (unsigned long long bit = 0; bit < lut_input_size; ++bit) {
-        unsigned long long node = out * lut_input_size + bit;
-        if (random_connection) {
-            unsigned long long value = seed + out * 0x9e3779b97f4a7c15ULL + bit * 0xbf58476d1ce4e5b9ULL;
-            value ^= value >> 30; value *= 0xbf58476d1ce4e5b9ULL; value ^= value >> 27;
-            node = value % input_nodes;
-        } else {
-            node %= input_nodes;
-        }
+        const unsigned long long node =
+            static_cast<unsigned long long>(connection_indices[out * lut_input_size + bit]);
         if (input[node * input_stride + frame] >= threshold) lut_index |= 1ULL << bit;
     }
     float value = table[out * table_size + lut_index];
@@ -267,7 +262,8 @@ extern "C" __global__ void bb5_lut_forward_kernel(
 }
 
 extern "C" int bb5_lut_forward_f32(
-    const float* input, unsigned long long input_stride, unsigned long long input_nodes,
+    const float* input, unsigned long long input_stride,
+    const int* connection_indices,
     const float* table, unsigned long long table_size, unsigned long long lut_input_size,
     float* output, unsigned long long output_stride,
     unsigned long long frames, unsigned long long outputs, float threshold,
@@ -278,7 +274,7 @@ extern "C" int bb5_lut_forward_f32(
     const unsigned int grid_size =
         static_cast<unsigned int>((size + block_size - 1) / block_size);
     bb5_lut_forward_kernel<<<grid_size, block_size>>>(
-        input, input_stride, input_nodes, table, table_size, lut_input_size,
+        input, input_stride, connection_indices, table, table_size, lut_input_size,
         output, output_stride, frames, outputs, threshold, seed, random_connection, binarize);
     cudaError_t error = cudaGetLastError();
     if (error != cudaSuccess) return static_cast<int>(error);
@@ -294,7 +290,8 @@ extern "C" __global__ void bb5_zero_f32_kernel(
 }
 
 extern "C" __global__ void bb5_lut_backward_kernel(
-    const float* input, unsigned long long input_stride, unsigned long long input_nodes,
+    const float* input, unsigned long long input_stride,
+    const int* connection_indices,
     const float* grad_output, unsigned long long grad_stride,
     float* grad_table, unsigned long long table_size, unsigned long long lut_input_size,
     float* grad_input, unsigned long long grad_input_stride,
@@ -308,34 +305,24 @@ extern "C" __global__ void bb5_lut_backward_kernel(
     const unsigned long long out = index % outputs;
     unsigned long long lut_index = 0;
     for (unsigned long long bit = 0; bit < lut_input_size; ++bit) {
-        unsigned long long node = out * lut_input_size + bit;
-        if (random_connection) {
-            unsigned long long value = seed + out * 0x9e3779b97f4a7c15ULL + bit * 0xbf58476d1ce4e5b9ULL;
-            value ^= value >> 30; value *= 0xbf58476d1ce4e5b9ULL; value ^= value >> 27;
-            node = value % input_nodes;
-        } else {
-            node %= input_nodes;
-        }
+        const unsigned long long node =
+            static_cast<unsigned long long>(connection_indices[out * lut_input_size + bit]);
         if (input[node * input_stride + frame] >= threshold) lut_index |= 1ULL << bit;
     }
     atomicAdd(&grad_table[out * table_size + lut_index],
               grad_output[out * grad_stride + frame]);
     const float gradient = grad_output[out * grad_stride + frame];
     for (unsigned long long bit = 0; bit < lut_input_size; ++bit) {
-        unsigned long long node = out * lut_input_size + bit;
-        if (random_connection) {
-            unsigned long long value = seed + out * 0x9e3779b97f4a7c15ULL + bit * 0xbf58476d1ce4e5b9ULL;
-            value ^= value >> 30; value *= 0xbf58476d1ce4e5b9ULL; value ^= value >> 27;
-            node = value % input_nodes;
-        } else {
-            node %= input_nodes;
-        }
+        const unsigned long long node =
+            static_cast<unsigned long long>(connection_indices[out * lut_input_size + bit]);
         atomicAdd(&grad_input[node * grad_input_stride + frame], gradient);
     }
 }
 
 extern "C" int bb5_lut_backward_f32(
-    const float* input, unsigned long long input_stride, unsigned long long input_nodes,
+    const float* input, unsigned long long input_stride,
+    const int* connection_indices,
+    unsigned long long input_nodes,
     const float* grad_output, unsigned long long grad_stride,
     float* grad_table, unsigned long long table_size, unsigned long long lut_input_size,
     float* grad_input, unsigned long long grad_input_stride,
@@ -353,7 +340,7 @@ extern "C" int bb5_lut_backward_f32(
     cudaError_t error = cudaGetLastError();
     if (error != cudaSuccess) return static_cast<int>(error);
     bb5_lut_backward_kernel<<<grid_size, block_size>>>(
-        input, input_stride, input_nodes, grad_output, grad_stride,
+        input, input_stride, connection_indices, grad_output, grad_stride,
         grad_table, table_size, lut_input_size, grad_input, grad_input_stride,
         frames, outputs, threshold, seed, random_connection);
     error = cudaGetLastError();

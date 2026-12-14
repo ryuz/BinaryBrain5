@@ -492,6 +492,32 @@ impl FrameBuffer {
         Ok(buffer)
     }
 
+    pub fn from_f32_bytes(
+        frame_size: usize,
+        node_shape: Vec<usize>,
+        bytes: Vec<u8>,
+        host_only: bool,
+    ) -> Result<Self, TensorError> {
+        let buffer = Self::new(frame_size, node_shape, DType::F32, host_only)?;
+        let expected = frame_size
+            .checked_mul(buffer.node_size)
+            .and_then(|size| size.checked_mul(std::mem::size_of::<f32>()))
+            .ok_or(TensorError::InvalidDataLength)?;
+        if bytes.len() != expected {
+            return Err(TensorError::InvalidDataLength);
+        }
+        let mut storage = buffer.storage.to_bytes()?;
+        for frame in 0..frame_size {
+            for node in 0..buffer.node_size {
+                let source = (frame * buffer.node_size + node) * std::mem::size_of::<f32>();
+                let destination = buffer.value_offset(frame, node)?;
+                storage[destination..destination + 4].copy_from_slice(&bytes[source..source + 4]);
+            }
+        }
+        buffer.storage.write_bytes(&storage)?;
+        Ok(buffer)
+    }
+
     pub fn frame_size(&self) -> usize {
         self.frame_size
     }

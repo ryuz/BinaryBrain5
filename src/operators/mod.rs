@@ -2,6 +2,8 @@
 use crate::tensor::Tensor;
 use crate::tensor::{DType, FrameBuffer, TensorError};
 use std::fmt;
+#[cfg(feature = "cuda")]
+use std::sync::Mutex;
 
 #[cfg(feature = "cuda")]
 mod cuda_ops {
@@ -67,7 +69,7 @@ mod cuda_ops {
         fn bb5_lut_forward_f32(
             input: *const f32,
             input_stride: u64,
-            input_nodes: u64,
+            connection_indices: *const i32,
             table: *const f32,
             table_size: u64,
             lut_input_size: u64,
@@ -83,6 +85,7 @@ mod cuda_ops {
         fn bb5_lut_backward_f32(
             input: *const f32,
             input_stride: u64,
+            connection_indices: *const i32,
             input_nodes: u64,
             grad_output: *const f32,
             grad_stride: u64,
@@ -253,7 +256,7 @@ mod cuda_ops {
     pub fn forward(
         input: *const f32,
         input_stride: usize,
-        input_nodes: usize,
+        connection_indices: *const i32,
         table: *const f32,
         table_size: usize,
         lut_input_size: usize,
@@ -270,7 +273,7 @@ mod cuda_ops {
             bb5_lut_forward_f32(
                 input,
                 input_stride as u64,
-                input_nodes as u64,
+                connection_indices,
                 table,
                 table_size as u64,
                 lut_input_size as u64,
@@ -289,6 +292,7 @@ mod cuda_ops {
     pub fn backward(
         input: *const f32,
         input_stride: usize,
+        connection_indices: *const i32,
         input_nodes: usize,
         grad_output: *const f32,
         grad_stride: usize,
@@ -307,6 +311,7 @@ mod cuda_ops {
             bb5_lut_backward_f32(
                 input,
                 input_stride as u64,
+                connection_indices,
                 input_nodes as u64,
                 grad_output,
                 grad_stride as u64,
@@ -863,6 +868,8 @@ pub struct DifferentiableLut {
     grad_table_device: Tensor,
     #[cfg(feature = "cuda")]
     device_state_active: bool,
+    #[cfg(feature = "cuda")]
+    connection_index_device: Mutex<Option<(usize, bool, u64, Tensor)>>,
 }
 impl DifferentiableLut {
     pub fn new(output_node_size: usize, lut_input_size: usize) -> Result<Self, OperatorError> {
@@ -915,6 +922,8 @@ impl DifferentiableLut {
             grad_table_device,
             #[cfg(feature = "cuda")]
             device_state_active: false,
+            #[cfg(feature = "cuda")]
+            connection_index_device: Mutex::new(None),
         })
     }
     pub fn output_node_size(&self) -> usize {
@@ -929,6 +938,10 @@ impl DifferentiableLut {
     pub fn set_connection(&mut self, random: bool, seed: u64) {
         self.random_connection = random;
         self.connection_seed = seed;
+        #[cfg(feature = "cuda")]
+        if let Ok(mut cache) = self.connection_index_device.lock() {
+            *cache = None;
+        }
     }
     pub fn set_binarize_output(&mut self, value: bool) {
         self.binarize_output = value;
@@ -1078,6 +1091,41 @@ impl DifferentiableLut {
             (output * self.lut_input_size + bit) % input_size
         }
     }
+
+    #[cfg(feature = "cuda")]
+    fn connection_index_device(&self, input_nodes: usize) -> Result<Tensor, OperatorError> {
+        let mut cache = self
+            .connection_index_device
+            .lock()
+            .map_err(|_| OperatorError::InvalidParameter("connection cache is poisoned".into()))?;
+        if let Some((cached_nodes, random, seed, tensor)) = cache.as_ref() {
+            if *cached_nodes == input_nodes
+                && *random == self.random_connection
+                && *seed == self.connection_seed
+            {
+                return Ok(tensor.clone());
+            }
+        }
+        let indices = (0..self.output_node_size)
+            .flat_map(|output| {
+                (0..self.lut_input_size)
+                    .map(move |bit| self.connection_node(output, bit, input_nodes) as f64)
+            })
+            .collect();
+        let tensor = Tensor::from_values(
+            vec![self.output_node_size * self.lut_input_size],
+            DType::I32,
+            indices,
+            false,
+        )?;
+        *cache = Some((
+            input_nodes,
+            self.random_connection,
+            self.connection_seed,
+            tensor.clone(),
+        ));
+        Ok(tensor)
+    }
 }
 impl FrameBufferOperator for DifferentiableLut {
     fn forward(&self, input: &FrameBuffer) -> Result<FrameBuffer, OperatorError> {
@@ -1096,25 +1144,28 @@ impl FrameBufferOperator for DifferentiableLut {
                 DType::F32,
                 false,
             )?;
+            let connection_indices = self.connection_index_device(input.node_size())?;
             let code = input.with_f32_device_ptr(|ip, is| {
-                self.table_device.with_device_ptr(|tp| {
-                    output.with_f32_device_mut_ptr(|op, os| {
-                        Ok(cuda_ops::forward(
-                            ip,
-                            is,
-                            input.node_size(),
-                            tp.cast(),
-                            table_size,
-                            self.lut_input_size,
-                            op,
-                            os,
-                            input.frame_size(),
-                            self.output_node_size,
-                            self.input_threshold as f32,
-                            self.connection_seed,
-                            self.random_connection,
-                            self.binarize_output,
-                        ))
+                connection_indices.with_device_ptr(|cp| {
+                    self.table_device.with_device_ptr(|tp| {
+                        output.with_f32_device_mut_ptr(|op, os| {
+                            Ok(cuda_ops::forward(
+                                ip,
+                                is,
+                                cp.cast(),
+                                tp.cast(),
+                                table_size,
+                                self.lut_input_size,
+                                op,
+                                os,
+                                input.frame_size(),
+                                self.output_node_size,
+                                self.input_threshold as f32,
+                                self.connection_seed,
+                                self.random_connection,
+                                self.binarize_output,
+                            ))
+                        })
                     })
                 })
             })?;
@@ -1169,27 +1220,31 @@ impl FrameBufferOperator for DifferentiableLut {
                 DType::F32,
                 false,
             )?;
+            let connection_indices = self.connection_index_device(input.node_size())?;
             let code = input.with_f32_device_ptr(|ip, is| {
                 grad_output.with_f32_device_ptr(|gp, gs| {
-                    self.grad_table_device.with_existing_device_mut_ptr(|gt| {
-                        grad_input.with_f32_device_mut_ptr(|gi, gis| {
-                            Ok(cuda_ops::backward(
-                                ip,
-                                is,
-                                input.node_size(),
-                                gp,
-                                gs,
-                                gt.cast(),
-                                table_size,
-                                self.lut_input_size,
-                                gi,
-                                gis,
-                                input.frame_size(),
-                                self.output_node_size,
-                                self.input_threshold as f32,
-                                self.connection_seed,
-                                self.random_connection,
-                            ))
+                    connection_indices.with_device_ptr(|cp| {
+                        self.grad_table_device.with_existing_device_mut_ptr(|gt| {
+                            grad_input.with_f32_device_mut_ptr(|gi, gis| {
+                                Ok(cuda_ops::backward(
+                                    ip,
+                                    is,
+                                    cp.cast(),
+                                    input.node_size(),
+                                    gp,
+                                    gs,
+                                    gt.cast(),
+                                    table_size,
+                                    self.lut_input_size,
+                                    gi,
+                                    gis,
+                                    input.frame_size(),
+                                    self.output_node_size,
+                                    self.input_threshold as f32,
+                                    self.connection_seed,
+                                    self.random_connection,
+                                ))
+                            })
                         })
                     })
                 })
