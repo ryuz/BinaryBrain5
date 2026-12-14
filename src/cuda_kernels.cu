@@ -646,7 +646,7 @@ extern "C" __global__ void bb5_average_lut_forward_bit_kernel(
             const unsigned char packed = input[node * input_stride + frame / 8];
             sum += (packed & (1U << (frame % 8))) != 0;
         }
-        if (sum * 2 >= group_size) value |= static_cast<unsigned char>(1U << bit);
+        if (sum > 0) value |= static_cast<unsigned char>(1U << bit);
     }
     output[output_node * output_stride + byte_index] = value;
 }
