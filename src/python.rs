@@ -1,6 +1,6 @@
 use crate::loss::LossSoftmaxCrossEntropy;
 use crate::metrics::MetricsCategoricalAccuracy;
-use crate::models::{DenseAffine, ReLU};
+use crate::models::{DenseAffine, ReLU, Sigmoid, Softmax};
 use crate::operators::{BinaryToReal, DifferentiableLut, FrameBufferOperator, RealToBinary};
 use crate::optimizer::OptimizerAdam;
 use crate::tensor::{DType, FrameBuffer, Tensor};
@@ -435,6 +435,14 @@ pub struct PyDenseAffine {
 pub struct PyReLU {
     inner: ReLU,
 }
+#[pyclass(name = "Sigmoid")]
+pub struct PySigmoid {
+    inner: Sigmoid,
+}
+#[pyclass(name = "Softmax")]
+pub struct PySoftmax {
+    inner: Softmax,
+}
 
 #[pymethods]
 impl PyDifferentiableLut {
@@ -689,6 +697,64 @@ impl PyReLU {
     }
 }
 
+#[pymethods]
+impl PySigmoid {
+    #[new]
+    fn new() -> Self {
+        Self {
+            inner: Sigmoid::new(),
+        }
+    }
+
+    fn forward(&mut self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        Ok(PyFrameBuffer {
+            inner: self.inner.forward(&input.inner).map_err(convert_error)?,
+        })
+    }
+
+    fn __call__(&mut self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        self.forward(input)
+    }
+
+    fn backward(&self, gradient: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        Ok(PyFrameBuffer {
+            inner: self
+                .inner
+                .backward(&gradient.inner)
+                .map_err(convert_error)?,
+        })
+    }
+}
+
+#[pymethods]
+impl PySoftmax {
+    #[new]
+    fn new() -> Self {
+        Self {
+            inner: Softmax::new(),
+        }
+    }
+
+    fn forward(&mut self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        Ok(PyFrameBuffer {
+            inner: self.inner.forward(&input.inner).map_err(convert_error)?,
+        })
+    }
+
+    fn __call__(&mut self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        self.forward(input)
+    }
+
+    fn backward(&self, gradient: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        Ok(PyFrameBuffer {
+            inner: self
+                .inner
+                .backward(&gradient.inner)
+                .map_err(convert_error)?,
+        })
+    }
+}
+
 #[pymodule]
 fn binarybrain5(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyTensor>()?;
@@ -701,5 +767,7 @@ fn binarybrain5(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyOptimizerAdam>()?;
     m.add_class::<PyDenseAffine>()?;
     m.add_class::<PyReLU>()?;
+    m.add_class::<PySigmoid>()?;
+    m.add_class::<PySoftmax>()?;
     Ok(())
 }

@@ -266,6 +266,127 @@ impl ReLU {
     }
 }
 
+/// Element-wise sigmoid activation.
+#[derive(Default)]
+pub struct Sigmoid {
+    cached_output: Option<FrameBuffer>,
+}
+
+impl Sigmoid {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn forward(&mut self, input: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
+        require_f32(input)?;
+        let values = input
+            .to_vec()?
+            .into_iter()
+            .map(|value| 1.0 / (1.0 + (-value).exp()))
+            .collect();
+        let output = output_buffer(
+            input.frame_size(),
+            input.node_size(),
+            values,
+            input.is_device_available(),
+        )?;
+        self.cached_output = Some(output.deep_clone()?);
+        Ok(output)
+    }
+
+    pub fn backward(&self, gradient: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
+        require_f32(gradient)?;
+        let output = self
+            .cached_output
+            .as_ref()
+            .ok_or(ModelError::MissingForwardState)?;
+        if gradient.frame_size() != output.frame_size()
+            || gradient.node_size() != output.node_size()
+        {
+            return Err(ModelError::ShapeMismatch);
+        }
+        let values = output
+            .to_vec()?
+            .into_iter()
+            .zip(gradient.to_vec()?)
+            .map(|(value, gradient)| gradient * value * (1.0 - value))
+            .collect();
+        output_buffer(
+            output.frame_size(),
+            output.node_size(),
+            values,
+            output.is_device_available(),
+        )
+    }
+}
+
+/// Numerically stable softmax over nodes for each frame.
+#[derive(Default)]
+pub struct Softmax {
+    cached_output: Option<FrameBuffer>,
+}
+
+impl Softmax {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn forward(&mut self, input: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
+        require_f32(input)?;
+        let input_values = input.to_vec()?;
+        let mut values = Vec::with_capacity(input_values.len());
+        for frame in 0..input.frame_size() {
+            let offset = frame * input.node_size();
+            let row = &input_values[offset..offset + input.node_size()];
+            let max = row.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let exponentials: Vec<f64> = row.iter().map(|value| (value - max).exp()).collect();
+            let sum = exponentials.iter().sum::<f64>().max(f64::EPSILON);
+            values.extend(exponentials.into_iter().map(|value| value / sum));
+        }
+        let output = output_buffer(
+            input.frame_size(),
+            input.node_size(),
+            values,
+            input.is_device_available(),
+        )?;
+        self.cached_output = Some(output.deep_clone()?);
+        Ok(output)
+    }
+
+    pub fn backward(&self, gradient: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
+        require_f32(gradient)?;
+        let output = self
+            .cached_output
+            .as_ref()
+            .ok_or(ModelError::MissingForwardState)?;
+        if gradient.frame_size() != output.frame_size()
+            || gradient.node_size() != output.node_size()
+        {
+            return Err(ModelError::ShapeMismatch);
+        }
+        let probabilities = output.to_vec()?;
+        let gradients = gradient.to_vec()?;
+        let mut values = Vec::with_capacity(probabilities.len());
+        for frame in 0..output.frame_size() {
+            let offset = frame * output.node_size();
+            let dot = probabilities[offset..offset + output.node_size()]
+                .iter()
+                .zip(&gradients[offset..offset + output.node_size()])
+                .map(|(probability, gradient)| probability * gradient)
+                .sum::<f64>();
+            for node in 0..output.node_size() {
+                values.push(probabilities[offset + node] * (gradients[offset + node] - dot));
+            }
+        }
+        output_buffer(
+            output.frame_size(),
+            output.node_size(),
+            values,
+            output.is_device_available(),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,5 +430,38 @@ mod tests {
             relu.backward(&gradient).unwrap().to_vec().unwrap(),
             vec![0.0, 0.0, 6.0]
         );
+    }
+
+    #[test]
+    fn sigmoid_forward_and_backward_match_reference() {
+        let mut sigmoid = Sigmoid::new();
+        let input = FrameBuffer::from_values(1, vec![2], DType::F32, vec![0.0, 2.0], true).unwrap();
+        let output = sigmoid.forward(&input).unwrap();
+        let values = output.to_vec().unwrap();
+        assert!((values[0] - 0.5).abs() < 1.0e-6);
+        assert!((values[1] - 0.880797).abs() < 1.0e-5);
+
+        let gradient =
+            FrameBuffer::from_values(1, vec![2], DType::F32, vec![1.0, 1.0], true).unwrap();
+        let backward = sigmoid.backward(&gradient).unwrap().to_vec().unwrap();
+        assert!((backward[0] - 0.25).abs() < 1.0e-6);
+        assert!((backward[1] - 0.104994).abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn softmax_is_stable_and_backward_uses_jacobian() {
+        let mut softmax = Softmax::new();
+        let input =
+            FrameBuffer::from_values(1, vec![3], DType::F32, vec![1000.0, 1001.0, 1002.0], true)
+                .unwrap();
+        let output = softmax.forward(&input).unwrap();
+        let values = output.to_vec().unwrap();
+        assert!((values.iter().sum::<f64>() - 1.0).abs() < 1.0e-6);
+        assert!(values.iter().all(|value| value.is_finite()));
+
+        let gradient =
+            FrameBuffer::from_values(1, vec![3], DType::F32, vec![1.0, 0.0, 0.0], true).unwrap();
+        let backward = softmax.backward(&gradient).unwrap().to_vec().unwrap();
+        assert!(backward.iter().sum::<f64>().abs() < 1.0e-6);
     }
 }
