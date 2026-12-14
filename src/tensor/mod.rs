@@ -523,6 +523,32 @@ impl FrameBuffer {
         Ok(buffer)
     }
 
+    pub fn copy_f32_bytes(&self, bytes: &[u8]) -> Result<(), TensorError> {
+        if self.data_type != DType::F32 {
+            return Err(TensorError::UnsupportedDType(
+                self.data_type.name().to_owned(),
+            ));
+        }
+        let expected = self
+            .frame_size
+            .checked_mul(self.node_size)
+            .and_then(|size| size.checked_mul(std::mem::size_of::<f32>()))
+            .ok_or(TensorError::InvalidDataLength)?;
+        if bytes.len() != expected {
+            return Err(TensorError::InvalidDataLength);
+        }
+        let mut storage = self.storage.to_bytes()?;
+        for frame in 0..self.frame_size {
+            for node in 0..self.node_size {
+                let source = (frame * self.node_size + node) * std::mem::size_of::<f32>();
+                let destination = self.value_offset(frame, node)?;
+                storage[destination..destination + 4].copy_from_slice(&bytes[source..source + 4]);
+            }
+        }
+        self.storage.write_bytes(&storage)?;
+        Ok(())
+    }
+
     pub fn frame_size(&self) -> usize {
         self.frame_size
     }

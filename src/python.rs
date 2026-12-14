@@ -391,6 +391,31 @@ impl PyFrameBuffer {
     fn prefetch_device(&self) -> PyResult<()> {
         self.inner.prefetch_device().map_err(convert_error)
     }
+
+    fn copy_from_numpy(&self, array: &Bound<'_, PyAny>) -> PyResult<()> {
+        let shape = array.getattr("shape")?.extract::<Vec<usize>>()?;
+        if shape.len() < 2 {
+            return Err(PyValueError::new_err(
+                "FrameBuffer NumPy input must have shape (frames, nodes...)",
+            ));
+        }
+        let mut expected_shape = vec![self.inner.frame_size()];
+        expected_shape.extend_from_slice(self.inner.node_shape());
+        if shape != expected_shape {
+            return Err(PyValueError::new_err(format!(
+                "NumPy shape {:?} does not match FrameBuffer shape {:?}",
+                shape, expected_shape
+            )));
+        }
+        if self.inner.dtype() != DType::F32 {
+            return Err(PyValueError::new_err(
+                "copy_from_numpy currently supports only f32 FrameBuffers",
+            ));
+        }
+        let converted = array.call_method1("astype", ("float32",))?;
+        let bytes = converted.call_method0("tobytes")?.extract::<Vec<u8>>()?;
+        self.inner.copy_f32_bytes(&bytes).map_err(convert_error)
+    }
 }
 
 #[pyclass(name = "RealToBinary")]

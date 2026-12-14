@@ -119,25 +119,56 @@ def prefetched_batches(
     frame_modulation: int,
     limit: int | None,
 ) -> Iterator[tuple[FrameBuffer, FrameBuffer]]:
-    pending: tuple[FrameBuffer, FrameBuffer] | None = None
-    for batch_images, _, batch_targets in batches(
-        images,
-        labels,
-        targets,
-        batch_size,
-        shuffle,
-        frame_modulation,
-        limit,
-    ):
-        next_inputs = FrameBuffer.from_numpy(batch_images, host_only=False)
-        next_targets = FrameBuffer.from_numpy(batch_targets, host_only=False)
-        next_inputs.prefetch_device()
-        next_targets.prefetch_device()
-        if pending is not None:
-            yield pending
-        pending = next_inputs, next_targets
-    if pending is not None:
+    source = iter(
+        batches(
+            images,
+            labels,
+            targets,
+            batch_size,
+            shuffle,
+            frame_modulation,
+            limit,
+        )
+    )
+
+    def prepare(
+        existing: tuple[FrameBuffer, FrameBuffer] | None,
+        batch_images: np.ndarray,
+        batch_targets: np.ndarray,
+    ) -> tuple[FrameBuffer, FrameBuffer]:
+        if (
+            existing is not None
+            and existing[0].frame_size == len(batch_images)
+            and existing[1].frame_size == len(batch_targets)
+        ):
+            inputs, target_buffer = existing
+            inputs.copy_from_numpy(batch_images)
+            target_buffer.copy_from_numpy(batch_targets)
+        else:
+            inputs = FrameBuffer.from_numpy(batch_images, host_only=False)
+            target_buffer = FrameBuffer.from_numpy(batch_targets, host_only=False)
+        inputs.prefetch_device()
+        target_buffer.prefetch_device()
+        return inputs, target_buffer
+
+    try:
+        first_images, _, first_targets = next(source)
+    except StopIteration:
+        return
+    current = prepare(None, first_images, first_targets)
+    try:
+        next_images, _, next_targets = next(source)
+    except StopIteration:
+        yield current
+        return
+    pending = prepare(None, next_images, next_targets)
+    yield current
+
+    for batch_images, _, batch_targets in source:
+        current = prepare(current, batch_images, batch_targets)
         yield pending
+        current, pending = pending, current
+    yield pending
 
 
 class MnistLutNetwork:
