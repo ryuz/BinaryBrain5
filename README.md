@@ -92,3 +92,13 @@ python BinaryBrain5/examples/mnist_differentiable_lut.py \
 ```
 
 CUDA を必須にする場合は `--require-cuda` を指定します。
+
+torchvision と DataLoader を使うVer4風の独立サンプルもあります。
+
+```bash
+python BinaryBrain5/examples/mnist_differentiable_lut_torchvision.py \
+  --epochs 4 --batch-size 64 --workers 2 --require-cuda
+```
+
+このサンプルはPyTorchのCUDAメモリを使用せず、torchvisionをデータセット取得と
+DataLoaderにのみ使用します。
