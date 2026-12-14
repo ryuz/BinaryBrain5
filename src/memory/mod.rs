@@ -4,6 +4,8 @@ use std::ops::{Deref, DerefMut};
 #[cfg(feature = "cuda")]
 use std::ptr;
 use std::ptr::NonNull;
+#[cfg(feature = "cuda")]
+use std::sync::OnceLock;
 use std::sync::{Mutex, MutexGuard};
 
 const ALIGNMENT: usize = 32;
@@ -158,6 +160,12 @@ struct DeviceAllocation {
 unsafe impl Send for DeviceAllocation {}
 
 #[cfg(feature = "cuda")]
+fn device_pool() -> &'static Mutex<Vec<DeviceAllocation>> {
+    static POOL: OnceLock<Mutex<Vec<DeviceAllocation>>> = OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+#[cfg(feature = "cuda")]
 impl DeviceAllocation {
     fn new(len: usize) -> Result<Self, MemoryError> {
         if len == 0 {
@@ -165,6 +173,12 @@ impl DeviceAllocation {
                 ptr: NonNull::dangling(),
                 len,
             });
+        }
+
+        if let Ok(mut pool) = device_pool().lock() {
+            if let Some(index) = pool.iter().position(|allocation| allocation.len == len) {
+                return Ok(pool.swap_remove(index));
+            }
         }
 
         let mut raw = ptr::null_mut();
@@ -188,6 +202,16 @@ impl DeviceAllocation {
 impl Drop for DeviceAllocation {
     fn drop(&mut self) {
         if self.len != 0 {
+            if let Ok(mut pool) = device_pool().lock() {
+                if pool.len() < 64 {
+                    pool.push(DeviceAllocation {
+                        ptr: self.ptr,
+                        len: self.len,
+                    });
+                    self.len = 0;
+                    return;
+                }
+            }
             let code = unsafe { cuda::cudaFree(self.ptr.as_ptr().cast()) };
             debug_assert_eq!(code, cuda::SUCCESS, "cudaFree failed with code {code}");
         }
