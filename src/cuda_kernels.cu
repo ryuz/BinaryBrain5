@@ -330,11 +330,15 @@ extern "C" int bb5_lut_forward_f32(
 }
 
 extern "C" __global__ void bb5_zero_f32_kernel(
-    float* values, unsigned long long size)
+    float* values, unsigned long long stride,
+    unsigned long long frames, unsigned long long nodes)
 {
     unsigned long long index =
         static_cast<unsigned long long>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (index < size) values[index] = 0.0f;
+    if (index >= frames * nodes) return;
+    const unsigned long long node = index / frames;
+    const unsigned long long frame = index % frames;
+    values[node * stride + frame] = 0.0f;
 }
 
 extern "C" __global__ void bb5_lut_backward_kernel(
@@ -381,10 +385,10 @@ extern "C" int bb5_lut_backward_f32(
     const unsigned long long size = frames * outputs;
     const unsigned int grid_size =
         static_cast<unsigned int>((size + block_size - 1) / block_size);
-    const unsigned long long input_size = frames * input_nodes;
     const unsigned int input_grid_size =
-        static_cast<unsigned int>((input_size + block_size - 1) / block_size);
-    bb5_zero_f32_kernel<<<input_grid_size, block_size, 0, bb5_cuda_stream()>>>(grad_input, input_size);
+        static_cast<unsigned int>((frames * input_nodes + block_size - 1) / block_size);
+    bb5_zero_f32_kernel<<<input_grid_size, block_size, 0, bb5_cuda_stream()>>>(
+        grad_input, grad_input_stride, frames, input_nodes);
     cudaError_t error = cudaGetLastError();
     if (error != cudaSuccess) return static_cast<int>(error);
     bb5_lut_backward_kernel<<<grid_size, block_size, 0, bb5_cuda_stream()>>>(
@@ -761,11 +765,10 @@ extern "C" int bb5_lut_backward_bit(
     const unsigned long long size = frames * outputs;
     const unsigned int grid_size =
         static_cast<unsigned int>((size + block_size - 1) / block_size);
-    const unsigned long long input_size = frames * input_nodes;
     const unsigned int input_grid_size =
-        static_cast<unsigned int>((input_size + block_size - 1) / block_size);
+        static_cast<unsigned int>((frames * input_nodes + block_size - 1) / block_size);
     bb5_zero_f32_kernel<<<input_grid_size, block_size, 0, bb5_cuda_stream()>>>(
-        grad_input, input_size);
+        grad_input, grad_input_stride, frames, input_nodes);
     cudaError_t error = cudaGetLastError();
     if (error != cudaSuccess) return static_cast<int>(error);
     bb5_lut_backward_bit_kernel<<<grid_size, block_size, 0, bb5_cuda_stream()>>>(

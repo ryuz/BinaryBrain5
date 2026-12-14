@@ -597,12 +597,14 @@ impl From<TensorError> for OperatorError {
 pub struct RealToBinary {
     threshold: f64,
     frame_modulation_size: usize,
+    packed_output: bool,
 }
 impl RealToBinary {
     pub fn new(threshold: f64) -> Self {
         Self {
             threshold,
             frame_modulation_size: 1,
+            packed_output: false,
         }
     }
     pub fn with_frame_modulation(threshold: f64, frame_modulation_size: usize) -> Self {
@@ -610,6 +612,7 @@ impl RealToBinary {
         Self {
             threshold,
             frame_modulation_size,
+            packed_output: false,
         }
     }
     pub fn threshold(&self) -> f64 {
@@ -617,6 +620,12 @@ impl RealToBinary {
     }
     pub fn frame_modulation_size(&self) -> usize {
         self.frame_modulation_size
+    }
+    pub fn set_packed_output(&mut self, packed_output: bool) {
+        self.packed_output = packed_output;
+    }
+    pub fn packed_output(&self) -> bool {
+        self.packed_output
     }
 }
 impl Default for RealToBinary {
@@ -627,28 +636,45 @@ impl Default for RealToBinary {
 impl FrameBufferOperator for RealToBinary {
     fn forward(&self, input: &FrameBuffer) -> Result<FrameBuffer, OperatorError> {
         #[cfg(feature = "cuda")]
-        if (input.dtype() == DType::F32 || input.dtype() == DType::Bit)
-            && input.is_device_available()
-        {
+        if input.dtype() == DType::F32 && input.is_device_available() {
             let output = FrameBuffer::new(
                 input.frame_size() * self.frame_modulation_size,
                 input.node_shape().to_vec(),
-                DType::Bit,
+                if self.packed_output {
+                    DType::Bit
+                } else {
+                    DType::F32
+                },
                 false,
             )?;
             let code = input.with_f32_device_ptr(|input_ptr, input_stride| {
-                output.with_device_mut_ptr(|output_ptr, output_stride| {
-                    Ok(cuda_ops::real_to_binary_forward_bit(
-                        input_ptr,
-                        input_stride,
-                        output_ptr,
-                        output_stride,
-                        input.frame_size(),
-                        input.node_size(),
-                        self.frame_modulation_size,
-                        self.threshold as f32,
-                    ))
-                })
+                if self.packed_output {
+                    output.with_device_mut_ptr(|output_ptr, output_stride| {
+                        Ok(cuda_ops::real_to_binary_forward_bit(
+                            input_ptr,
+                            input_stride,
+                            output_ptr,
+                            output_stride,
+                            input.frame_size(),
+                            input.node_size(),
+                            self.frame_modulation_size,
+                            self.threshold as f32,
+                        ))
+                    })
+                } else {
+                    output.with_f32_device_mut_ptr(|output_ptr, output_stride| {
+                        Ok(cuda_ops::real_to_binary_forward(
+                            input_ptr,
+                            input_stride,
+                            output_ptr,
+                            output_stride,
+                            input.frame_size(),
+                            input.node_size(),
+                            self.frame_modulation_size,
+                            self.threshold as f32,
+                        ))
+                    })
+                }
             })?;
             if code != 0 {
                 return Err(OperatorError::Tensor(TensorError::Cuda { code }));

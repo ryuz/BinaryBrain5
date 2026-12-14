@@ -401,11 +401,11 @@ pub struct PyRealToBinary {
 #[pymethods]
 impl PyRealToBinary {
     #[new]
-    #[pyo3(signature = (threshold=0.0, frame_modulation_size=1))]
-    fn new(threshold: f64, frame_modulation_size: usize) -> Self {
-        Self {
-            inner: RealToBinary::with_frame_modulation(threshold, frame_modulation_size),
-        }
+    #[pyo3(signature = (threshold=0.0, frame_modulation_size=1, packed=false))]
+    fn new(threshold: f64, frame_modulation_size: usize, packed: bool) -> Self {
+        let mut inner = RealToBinary::with_frame_modulation(threshold, frame_modulation_size);
+        inner.set_packed_output(packed);
+        Self { inner }
     }
 
     #[getter]
@@ -415,6 +415,11 @@ impl PyRealToBinary {
     #[getter]
     fn frame_modulation_size(&self) -> usize {
         self.inner.frame_modulation_size()
+    }
+
+    #[getter]
+    fn packed(&self) -> bool {
+        self.inner.packed_output()
     }
 
     fn forward(&self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
