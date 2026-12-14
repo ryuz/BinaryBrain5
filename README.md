@@ -102,3 +102,13 @@ python BinaryBrain5/examples/mnist_differentiable_lut_torchvision.py \
 
 このサンプルはPyTorchのCUDAメモリを使用せず、torchvisionをデータセット取得と
 DataLoaderにのみ使用します。
+
+## MNIST CNN 学習
+
+`Convolution2d`、ReLU、MaxPooling、Reshape、Dense を組み合わせた CUDA 対応の
+CNN サンプルです。
+
+```bash
+python BinaryBrain5/examples/mnist_differentiable_lut_cnn.py \
+  --epochs 1 --batch-size 64 --workers 2 --require-cuda
+```

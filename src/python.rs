@@ -1073,7 +1073,7 @@ impl PyUpSampling {
 #[pymethods]
 impl PyConvolution2d {
     #[new]
-    #[pyo3(signature = (input_channels, output_channels, filter_height, filter_width, stride_height=1, stride_width=1, padding="valid"))]
+    #[pyo3(signature = (input_channels, output_channels, filter_height, filter_width, stride_height=1, stride_width=1, padding="valid", seed=None))]
     fn new(
         input_channels: usize,
         output_channels: usize,
@@ -1082,9 +1082,10 @@ impl PyConvolution2d {
         stride_height: usize,
         stride_width: usize,
         padding: &str,
+        seed: Option<u64>,
     ) -> PyResult<Self> {
-        Ok(Self {
-            inner: Convolution2d::with_stride(
+        let inner = match seed {
+            Some(seed) => Convolution2d::with_seed(
                 input_channels,
                 output_channels,
                 filter_height,
@@ -1092,8 +1093,21 @@ impl PyConvolution2d {
                 stride_height,
                 stride_width,
                 padding,
-            )
-            .map_err(convert_error)?,
+                seed,
+            ),
+            None => Convolution2d::with_stride(
+                input_channels,
+                output_channels,
+                filter_height,
+                filter_width,
+                stride_height,
+                stride_width,
+                padding,
+            ),
+        }
+        .map_err(convert_error)?;
+        Ok(Self {
+            inner,
         })
     }
 
@@ -1173,7 +1187,7 @@ impl PySequential {
             .map_err(convert_error)
     }
 
-    #[pyo3(signature = (input_channels, output_channels, filter_height, filter_width, stride_height=1, stride_width=1, padding="valid"))]
+    #[pyo3(signature = (input_channels, output_channels, filter_height, filter_width, stride_height=1, stride_width=1, padding="valid", seed=None))]
     fn add_convolution(
         &mut self,
         input_channels: usize,
@@ -1183,6 +1197,7 @@ impl PySequential {
         stride_height: usize,
         stride_width: usize,
         padding: &str,
+        seed: Option<u64>,
     ) -> PyResult<()> {
         self.inner
             .add_convolution(
@@ -1193,6 +1208,7 @@ impl PySequential {
                 stride_height,
                 stride_width,
                 padding,
+                seed,
             )
             .map_err(convert_error)
     }

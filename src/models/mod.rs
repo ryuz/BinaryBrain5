@@ -307,6 +307,38 @@ impl Convolution2d {
         })
     }
 
+    pub fn with_seed(
+        input_channels: usize,
+        output_channels: usize,
+        filter_height: usize,
+        filter_width: usize,
+        stride_height: usize,
+        stride_width: usize,
+        padding: &str,
+        seed: u64,
+    ) -> Result<Self, ModelError> {
+        let mut layer = Self::with_stride(
+            input_channels,
+            output_channels,
+            filter_height,
+            filter_width,
+            stride_height,
+            stride_width,
+            padding,
+        )?;
+        let mut state = seed.max(1);
+        let scale =
+            (2.0 / (input_channels * filter_height * filter_width) as f32).sqrt();
+        for value in &mut layer.weights {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let unit = ((state >> 40) as f32) / ((1u64 << 24) - 1) as f32;
+            *value = (unit * 2.0 - 1.0) * scale;
+        }
+        Ok(layer)
+    }
+
     pub fn output_shape(&self) -> Option<Vec<usize>> {
         self.input_shape.map(|[_, height, width]| {
             let (output_height, output_width) = self.output_dimensions(height, width);
@@ -604,9 +636,10 @@ impl Sequential {
         stride_height: usize,
         stride_width: usize,
         padding: &str,
+        seed: Option<u64>,
     ) -> Result<(), ModelError> {
-        self.layers
-            .push(Layer::Convolution2d(Convolution2d::with_stride(
+        let layer = match seed {
+            Some(seed) => Convolution2d::with_seed(
                 input_channels,
                 output_channels,
                 filter_height,
@@ -614,7 +647,20 @@ impl Sequential {
                 stride_height,
                 stride_width,
                 padding,
-            )?));
+                seed,
+            )?,
+            None => Convolution2d::with_stride(
+                input_channels,
+                output_channels,
+                filter_height,
+                filter_width,
+                stride_height,
+                stride_width,
+                padding,
+            )?,
+        };
+        self.layers
+            .push(Layer::Convolution2d(layer));
         self.adam_states.push(None);
         Ok(())
     }
@@ -853,9 +899,9 @@ impl ReLU {
             .map(|value| value.max(0.0))
             .collect();
         self.cached_input = Some(input.deep_clone()?);
-        output_buffer(
+        output_buffer_with_shape(
             input.frame_size(),
-            input.node_size(),
+            input.node_shape().to_vec(),
             values,
             input.is_device_available(),
         )
@@ -878,9 +924,9 @@ impl ReLU {
             .zip(gradient_values)
             .map(|(value, gradient)| if value > 0.0 { gradient } else { 0.0 })
             .collect();
-        output_buffer(
+        output_buffer_with_shape(
             input.frame_size(),
-            input.node_size(),
+            input.node_shape().to_vec(),
             values,
             input.is_device_available(),
         )
