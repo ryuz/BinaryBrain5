@@ -19,6 +19,16 @@ mod cuda_ops {
             modulation_size: u64,
             threshold: f32,
         ) -> i32;
+        fn bb5_real_to_binary_forward_bit(
+            input: *const f32,
+            input_stride: u64,
+            output: *mut u8,
+            output_stride: u64,
+            frames: u64,
+            nodes: u64,
+            modulation_size: u64,
+            threshold: f32,
+        ) -> i32;
         fn bb5_real_to_binary_backward_f32(
             grad_output: *const f32,
             grad_output_stride: u64,
@@ -30,6 +40,17 @@ mod cuda_ops {
         ) -> i32;
         fn bb5_binary_to_real_forward_f32(
             input: *const f32,
+            input_stride: u64,
+            output: *mut f32,
+            output_stride: u64,
+            frames: u64,
+            nodes: u64,
+            integration_size: u64,
+            negative: f32,
+            positive: f32,
+        ) -> i32;
+        fn bb5_binary_to_real_forward_bit(
+            input: *const u8,
             input_stride: u64,
             output: *mut f32,
             output_stride: u64,
@@ -52,6 +73,15 @@ mod cuda_ops {
             input: *const f32,
             input_stride: u64,
             output: *mut f32,
+            output_stride: u64,
+            frames: u64,
+            input_nodes: u64,
+            output_nodes: u64,
+        ) -> i32;
+        fn bb5_average_lut_forward_bit(
+            input: *const u8,
+            input_stride: u64,
+            output: *mut u8,
             output_stride: u64,
             frames: u64,
             input_nodes: u64,
@@ -82,6 +112,20 @@ mod cuda_ops {
             random_connection: i32,
             binarize: i32,
         ) -> i32;
+        fn bb5_lut_forward_bit(
+            input: *const u8,
+            input_stride: u64,
+            connection_indices: *const i32,
+            table: *const f32,
+            table_size: u64,
+            lut_input_size: u64,
+            output: *mut u8,
+            output_stride: u64,
+            frames: u64,
+            outputs: u64,
+            threshold: f32,
+            binarize: i32,
+        ) -> i32;
         fn bb5_lut_backward_f32(
             input: *const f32,
             input_stride: u64,
@@ -99,6 +143,21 @@ mod cuda_ops {
             threshold: f32,
             seed: u64,
             random_connection: i32,
+        ) -> i32;
+        fn bb5_lut_backward_bit(
+            input: *const u8,
+            input_stride: u64,
+            connection_indices: *const i32,
+            input_nodes: u64,
+            grad_output: *const f32,
+            grad_stride: u64,
+            grad_table: *mut f32,
+            table_size: u64,
+            lut_input_size: u64,
+            grad_input: *mut f32,
+            grad_input_stride: u64,
+            frames: u64,
+            outputs: u64,
         ) -> i32;
         fn bb5_adam_update_f32(
             table: *mut f32,
@@ -127,6 +186,30 @@ mod cuda_ops {
     ) -> i32 {
         unsafe {
             bb5_real_to_binary_forward_f32(
+                input,
+                input_stride as u64,
+                output,
+                output_stride as u64,
+                frames as u64,
+                nodes as u64,
+                modulation_size as u64,
+                threshold,
+            )
+        }
+    }
+
+    pub fn real_to_binary_forward_bit(
+        input: *const f32,
+        input_stride: usize,
+        output: *mut u8,
+        output_stride: usize,
+        frames: usize,
+        nodes: usize,
+        modulation_size: usize,
+        threshold: f32,
+    ) -> i32 {
+        unsafe {
+            bb5_real_to_binary_forward_bit(
                 input,
                 input_stride as u64,
                 output,
@@ -187,6 +270,32 @@ mod cuda_ops {
         }
     }
 
+    pub fn binary_to_real_forward_bit(
+        input: *const u8,
+        input_stride: usize,
+        output: *mut f32,
+        output_stride: usize,
+        frames: usize,
+        nodes: usize,
+        integration_size: usize,
+        negative: f32,
+        positive: f32,
+    ) -> i32 {
+        unsafe {
+            bb5_binary_to_real_forward_bit(
+                input,
+                input_stride as u64,
+                output,
+                output_stride as u64,
+                frames as u64,
+                nodes as u64,
+                integration_size as u64,
+                negative,
+                positive,
+            )
+        }
+    }
+
     pub fn binary_to_real_backward(
         grad_output: *const f32,
         grad_output_stride: usize,
@@ -220,6 +329,28 @@ mod cuda_ops {
     ) -> i32 {
         unsafe {
             bb5_average_lut_forward_f32(
+                input,
+                input_stride as u64,
+                output,
+                output_stride as u64,
+                frames as u64,
+                input_nodes as u64,
+                output_nodes as u64,
+            )
+        }
+    }
+
+    pub fn average_lut_forward_bit(
+        input: *const u8,
+        input_stride: usize,
+        output: *mut u8,
+        output_stride: usize,
+        frames: usize,
+        input_nodes: usize,
+        output_nodes: usize,
+    ) -> i32 {
+        unsafe {
+            bb5_average_lut_forward_bit(
                 input,
                 input_stride as u64,
                 output,
@@ -289,6 +420,38 @@ mod cuda_ops {
         }
     }
 
+    pub fn forward_bit(
+        input: *const u8,
+        input_stride: usize,
+        connection_indices: *const i32,
+        table: *const f32,
+        table_size: usize,
+        lut_input_size: usize,
+        output: *mut u8,
+        output_stride: usize,
+        frames: usize,
+        outputs: usize,
+        threshold: f32,
+        binarize: bool,
+    ) -> i32 {
+        unsafe {
+            bb5_lut_forward_bit(
+                input,
+                input_stride as u64,
+                connection_indices,
+                table,
+                table_size as u64,
+                lut_input_size as u64,
+                output,
+                output_stride as u64,
+                frames as u64,
+                outputs as u64,
+                threshold,
+                binarize as i32,
+            )
+        }
+    }
+
     pub fn backward(
         input: *const f32,
         input_stride: usize,
@@ -325,6 +488,40 @@ mod cuda_ops {
                 threshold,
                 seed,
                 random_connection as i32,
+            )
+        }
+    }
+
+    pub fn backward_bit(
+        input: *const u8,
+        input_stride: usize,
+        connection_indices: *const i32,
+        input_nodes: usize,
+        grad_output: *const f32,
+        grad_stride: usize,
+        grad_table: *mut f32,
+        table_size: usize,
+        lut_input_size: usize,
+        grad_input: *mut f32,
+        grad_input_stride: usize,
+        frames: usize,
+        outputs: usize,
+    ) -> i32 {
+        unsafe {
+            bb5_lut_backward_bit(
+                input,
+                input_stride as u64,
+                connection_indices,
+                input_nodes as u64,
+                grad_output,
+                grad_stride as u64,
+                grad_table,
+                table_size as u64,
+                lut_input_size as u64,
+                grad_input,
+                grad_input_stride as u64,
+                frames as u64,
+                outputs as u64,
             )
         }
     }
@@ -430,16 +627,18 @@ impl Default for RealToBinary {
 impl FrameBufferOperator for RealToBinary {
     fn forward(&self, input: &FrameBuffer) -> Result<FrameBuffer, OperatorError> {
         #[cfg(feature = "cuda")]
-        if input.dtype() == DType::F32 && input.is_device_available() {
+        if (input.dtype() == DType::F32 || input.dtype() == DType::Bit)
+            && input.is_device_available()
+        {
             let output = FrameBuffer::new(
                 input.frame_size() * self.frame_modulation_size,
                 input.node_shape().to_vec(),
-                DType::F32,
+                DType::Bit,
                 false,
             )?;
             let code = input.with_f32_device_ptr(|input_ptr, input_stride| {
-                output.with_f32_device_mut_ptr(|output_ptr, output_stride| {
-                    Ok(cuda_ops::real_to_binary_forward(
+                output.with_device_mut_ptr(|output_ptr, output_stride| {
+                    Ok(cuda_ops::real_to_binary_forward_bit(
                         input_ptr,
                         input_stride,
                         output_ptr,
@@ -495,7 +694,7 @@ impl FrameBufferOperator for RealToBinary {
         }
         let input_frames = grad_output.frame_size() / self.frame_modulation_size;
         #[cfg(feature = "cuda")]
-        if input.dtype() == DType::F32
+        if (input.dtype() == DType::F32 || input.dtype() == DType::Bit)
             && input.is_device_available()
             && grad_output.is_device_available()
         {
@@ -597,21 +796,39 @@ impl FrameBufferOperator for BinaryToReal {
                 DType::F32,
                 false,
             )?;
-            let code = input.with_f32_device_ptr(|input_ptr, input_stride| {
-                output.with_f32_device_mut_ptr(|output_ptr, output_stride| {
-                    Ok(cuda_ops::binary_to_real_forward(
-                        input_ptr,
-                        input_stride,
-                        output_ptr,
-                        output_stride,
-                        output_frames,
-                        input.node_size(),
-                        self.frame_integration_size,
-                        self.negative as f32,
-                        self.positive as f32,
-                    ))
-                })
-            })?;
+            let code = if input.dtype() == DType::Bit {
+                input.with_device_ptr(|input_ptr, input_stride| {
+                    output.with_f32_device_mut_ptr(|output_ptr, output_stride| {
+                        Ok(cuda_ops::binary_to_real_forward_bit(
+                            input_ptr,
+                            input_stride,
+                            output_ptr,
+                            output_stride,
+                            output_frames,
+                            input.node_size(),
+                            self.frame_integration_size,
+                            self.negative as f32,
+                            self.positive as f32,
+                        ))
+                    })
+                })?
+            } else {
+                input.with_f32_device_ptr(|input_ptr, input_stride| {
+                    output.with_f32_device_mut_ptr(|output_ptr, output_stride| {
+                        Ok(cuda_ops::binary_to_real_forward(
+                            input_ptr,
+                            input_stride,
+                            output_ptr,
+                            output_stride,
+                            output_frames,
+                            input.node_size(),
+                            self.frame_integration_size,
+                            self.negative as f32,
+                            self.positive as f32,
+                        ))
+                    })
+                })?
+            };
             if code != 0 {
                 return Err(OperatorError::Tensor(TensorError::Cuda { code }));
             }
@@ -742,26 +959,48 @@ impl FrameBufferOperator for AverageLut {
         }
         let group_size = input.node_size() / self.output_node_size;
         #[cfg(feature = "cuda")]
-        if input.dtype() == DType::F32 && input.is_device_available() {
+        if (input.dtype() == DType::F32 || input.dtype() == DType::Bit)
+            && input.is_device_available()
+        {
             let output = FrameBuffer::new(
                 input.frame_size(),
                 vec![self.output_node_size],
-                DType::F32,
+                if input.dtype() == DType::Bit {
+                    DType::Bit
+                } else {
+                    DType::F32
+                },
                 false,
             )?;
-            let code = input.with_f32_device_ptr(|input_ptr, input_stride| {
-                output.with_f32_device_mut_ptr(|output_ptr, output_stride| {
-                    Ok(cuda_ops::average_lut_forward(
-                        input_ptr,
-                        input_stride,
-                        output_ptr,
-                        output_stride,
-                        input.frame_size(),
-                        input.node_size(),
-                        self.output_node_size,
-                    ))
-                })
-            })?;
+            let code = if input.dtype() == DType::Bit {
+                input.with_device_ptr(|input_ptr, input_stride| {
+                    output.with_device_mut_ptr(|output_ptr, output_stride| {
+                        Ok(cuda_ops::average_lut_forward_bit(
+                            input_ptr,
+                            input_stride,
+                            output_ptr,
+                            output_stride,
+                            input.frame_size(),
+                            input.node_size(),
+                            self.output_node_size,
+                        ))
+                    })
+                })?
+            } else {
+                input.with_f32_device_ptr(|input_ptr, input_stride| {
+                    output.with_f32_device_mut_ptr(|output_ptr, output_stride| {
+                        Ok(cuda_ops::average_lut_forward(
+                            input_ptr,
+                            input_stride,
+                            output_ptr,
+                            output_stride,
+                            input.frame_size(),
+                            input.node_size(),
+                            self.output_node_size,
+                        ))
+                    })
+                })?
+            };
             if code != 0 {
                 return Err(OperatorError::Tensor(TensorError::Cuda { code }));
             }
@@ -804,10 +1043,7 @@ impl FrameBufferOperator for AverageLut {
         }
         let group_size = input.node_size() / self.output_node_size;
         #[cfg(feature = "cuda")]
-        if input.dtype() == DType::F32
-            && input.is_device_available()
-            && grad_output.is_device_available()
-        {
+        if input.is_device_available() && grad_output.is_device_available() {
             let grad_input = FrameBuffer::new(
                 input.frame_size(),
                 input.node_shape().to_vec(),
@@ -1137,38 +1373,74 @@ impl FrameBufferOperator for DifferentiableLut {
         }
         let table_size = 1usize << self.lut_input_size;
         #[cfg(feature = "cuda")]
-        if input.dtype() == DType::F32 && input.is_device_available() {
+        if (input.dtype() == DType::F32 || input.dtype() == DType::Bit)
+            && input.is_device_available()
+        {
+            if input.dtype() == DType::Bit && !self.binarize_output {
+                return Err(OperatorError::InvalidParameter(
+                    "bit-packed LUT output must be binarized".into(),
+                ));
+            }
             let output = FrameBuffer::new(
                 input.frame_size(),
                 vec![self.output_node_size],
-                DType::F32,
+                if input.dtype() == DType::Bit {
+                    DType::Bit
+                } else {
+                    DType::F32
+                },
                 false,
             )?;
             let connection_indices = self.connection_index_device(input.node_size())?;
-            let code = input.with_f32_device_ptr(|ip, is| {
-                connection_indices.with_device_ptr(|cp| {
-                    self.table_device.with_device_ptr(|tp| {
-                        output.with_f32_device_mut_ptr(|op, os| {
-                            Ok(cuda_ops::forward(
-                                ip,
-                                is,
-                                cp.cast(),
-                                tp.cast(),
-                                table_size,
-                                self.lut_input_size,
-                                op,
-                                os,
-                                input.frame_size(),
-                                self.output_node_size,
-                                self.input_threshold as f32,
-                                self.connection_seed,
-                                self.random_connection,
-                                self.binarize_output,
-                            ))
+            let code = if input.dtype() == DType::Bit {
+                input.with_device_ptr(|ip, is| {
+                    connection_indices.with_device_ptr(|cp| {
+                        self.table_device.with_device_ptr(|tp| {
+                            output.with_device_mut_ptr(|op, os| {
+                                Ok(cuda_ops::forward_bit(
+                                    ip,
+                                    is,
+                                    cp.cast(),
+                                    tp.cast(),
+                                    table_size,
+                                    self.lut_input_size,
+                                    op,
+                                    os,
+                                    input.frame_size(),
+                                    self.output_node_size,
+                                    self.input_threshold as f32,
+                                    true,
+                                ))
+                            })
                         })
                     })
-                })
-            })?;
+                })?
+            } else {
+                input.with_f32_device_ptr(|ip, is| {
+                    connection_indices.with_device_ptr(|cp| {
+                        self.table_device.with_device_ptr(|tp| {
+                            output.with_f32_device_mut_ptr(|op, os| {
+                                Ok(cuda_ops::forward(
+                                    ip,
+                                    is,
+                                    cp.cast(),
+                                    tp.cast(),
+                                    table_size,
+                                    self.lut_input_size,
+                                    op,
+                                    os,
+                                    input.frame_size(),
+                                    self.output_node_size,
+                                    self.input_threshold as f32,
+                                    self.connection_seed,
+                                    self.random_connection,
+                                    self.binarize_output,
+                                ))
+                            })
+                        })
+                    })
+                })?
+            };
             if code != 0 {
                 return Err(OperatorError::Tensor(TensorError::Cuda { code }));
             }
@@ -1210,7 +1482,7 @@ impl FrameBufferOperator for DifferentiableLut {
         }
         let table_size = 1usize << self.lut_input_size;
         #[cfg(feature = "cuda")]
-        if input.dtype() == DType::F32
+        if (input.dtype() == DType::F32 || input.dtype() == DType::Bit)
             && input.is_device_available()
             && grad_output.is_device_available()
         {
@@ -1221,34 +1493,62 @@ impl FrameBufferOperator for DifferentiableLut {
                 false,
             )?;
             let connection_indices = self.connection_index_device(input.node_size())?;
-            let code = input.with_f32_device_ptr(|ip, is| {
-                grad_output.with_f32_device_ptr(|gp, gs| {
-                    connection_indices.with_device_ptr(|cp| {
-                        self.grad_table_device.with_existing_device_mut_ptr(|gt| {
-                            grad_input.with_f32_device_mut_ptr(|gi, gis| {
-                                Ok(cuda_ops::backward(
-                                    ip,
-                                    is,
-                                    cp.cast(),
-                                    input.node_size(),
-                                    gp,
-                                    gs,
-                                    gt.cast(),
-                                    table_size,
-                                    self.lut_input_size,
-                                    gi,
-                                    gis,
-                                    input.frame_size(),
-                                    self.output_node_size,
-                                    self.input_threshold as f32,
-                                    self.connection_seed,
-                                    self.random_connection,
-                                ))
+            let code = if input.dtype() == DType::Bit {
+                input.with_device_ptr(|ip, is| {
+                    grad_output.with_f32_device_ptr(|gp, gs| {
+                        connection_indices.with_device_ptr(|cp| {
+                            self.grad_table_device.with_existing_device_mut_ptr(|gt| {
+                                grad_input.with_f32_device_mut_ptr(|gi, gis| {
+                                    Ok(cuda_ops::backward_bit(
+                                        ip,
+                                        is,
+                                        cp.cast(),
+                                        input.node_size(),
+                                        gp,
+                                        gs,
+                                        gt.cast(),
+                                        table_size,
+                                        self.lut_input_size,
+                                        gi,
+                                        gis,
+                                        input.frame_size(),
+                                        self.output_node_size,
+                                    ))
+                                })
                             })
                         })
                     })
-                })
-            })?;
+                })?
+            } else {
+                input.with_f32_device_ptr(|ip, is| {
+                    grad_output.with_f32_device_ptr(|gp, gs| {
+                        connection_indices.with_device_ptr(|cp| {
+                            self.grad_table_device.with_existing_device_mut_ptr(|gt| {
+                                grad_input.with_f32_device_mut_ptr(|gi, gis| {
+                                    Ok(cuda_ops::backward(
+                                        ip,
+                                        is,
+                                        cp.cast(),
+                                        input.node_size(),
+                                        gp,
+                                        gs,
+                                        gt.cast(),
+                                        table_size,
+                                        self.lut_input_size,
+                                        gi,
+                                        gis,
+                                        input.frame_size(),
+                                        self.output_node_size,
+                                        self.input_threshold as f32,
+                                        self.connection_seed,
+                                        self.random_connection,
+                                    ))
+                                })
+                            })
+                        })
+                    })
+                })?
+            };
             if code != 0 {
                 return Err(OperatorError::Tensor(TensorError::Cuda { code }));
             }
