@@ -533,6 +533,307 @@ impl Convolution2d {
     }
 }
 
+enum Layer {
+    DenseAffine(DenseAffine),
+    Convolution2d(Convolution2d),
+    ReLU(ReLU),
+    Sigmoid(Sigmoid),
+    Softmax(Softmax),
+    MaxPooling2d(MaxPooling2d),
+    AveragePooling2d(AveragePooling2d),
+    Reshape(Reshape),
+    UpSampling2d(UpSampling2d),
+}
+
+struct AdamState {
+    first_moment: Vec<f32>,
+    second_moment: Vec<f32>,
+}
+
+/// Ordered model pipeline with reverse-order backpropagation.
+pub struct Sequential {
+    layers: Vec<Layer>,
+    adam_step: usize,
+    adam_states: Vec<Option<AdamState>>,
+}
+
+impl Default for Sequential {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Sequential {
+    pub fn new() -> Self {
+        Self {
+            layers: Vec::new(),
+            adam_step: 0,
+            adam_states: Vec::new(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.layers.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.layers.is_empty()
+    }
+
+    pub fn add_dense(
+        &mut self,
+        input_size: usize,
+        output_size: usize,
+        seed: Option<u64>,
+    ) -> Result<(), ModelError> {
+        let layer = match seed {
+            Some(seed) => DenseAffine::with_seed(input_size, output_size, seed)?,
+            None => DenseAffine::new(input_size, output_size)?,
+        };
+        self.layers.push(Layer::DenseAffine(layer));
+        self.adam_states.push(None);
+        Ok(())
+    }
+
+    pub fn add_convolution(
+        &mut self,
+        input_channels: usize,
+        output_channels: usize,
+        filter_height: usize,
+        filter_width: usize,
+        stride_height: usize,
+        stride_width: usize,
+        padding: &str,
+    ) -> Result<(), ModelError> {
+        self.layers
+            .push(Layer::Convolution2d(Convolution2d::with_stride(
+                input_channels,
+                output_channels,
+                filter_height,
+                filter_width,
+                stride_height,
+                stride_width,
+                padding,
+            )?));
+        self.adam_states.push(None);
+        Ok(())
+    }
+
+    pub fn add_relu(&mut self) {
+        self.layers.push(Layer::ReLU(ReLU::new()));
+        self.adam_states.push(None);
+    }
+
+    pub fn add_sigmoid(&mut self) {
+        self.layers.push(Layer::Sigmoid(Sigmoid::new()));
+        self.adam_states.push(None);
+    }
+
+    pub fn add_softmax(&mut self) {
+        self.layers.push(Layer::Softmax(Softmax::new()));
+        self.adam_states.push(None);
+    }
+
+    pub fn add_max_pooling(
+        &mut self,
+        filter_height: usize,
+        filter_width: usize,
+    ) -> Result<(), ModelError> {
+        self.layers.push(Layer::MaxPooling2d(MaxPooling2d::new(
+            filter_height,
+            filter_width,
+        )?));
+        self.adam_states.push(None);
+        Ok(())
+    }
+
+    pub fn add_average_pooling(
+        &mut self,
+        filter_height: usize,
+        filter_width: usize,
+    ) -> Result<(), ModelError> {
+        self.layers
+            .push(Layer::AveragePooling2d(AveragePooling2d::new(
+                filter_height,
+                filter_width,
+            )?));
+        self.adam_states.push(None);
+        Ok(())
+    }
+
+    pub fn add_reshape(&mut self, target_shape: Vec<usize>) -> Result<(), ModelError> {
+        self.layers
+            .push(Layer::Reshape(Reshape::new(target_shape)?));
+        self.adam_states.push(None);
+        Ok(())
+    }
+
+    pub fn add_upsampling(
+        &mut self,
+        scale_height: usize,
+        scale_width: usize,
+    ) -> Result<(), ModelError> {
+        self.layers.push(Layer::UpSampling2d(UpSampling2d::new(
+            scale_height,
+            scale_width,
+        )?));
+        self.adam_states.push(None);
+        Ok(())
+    }
+
+    pub fn forward(&mut self, input: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
+        let mut value = input.deep_clone()?;
+        for layer in &mut self.layers {
+            value = match layer {
+                Layer::DenseAffine(layer) => layer.forward(&value)?,
+                Layer::Convolution2d(layer) => layer.forward(&value)?,
+                Layer::ReLU(layer) => layer.forward(&value)?,
+                Layer::Sigmoid(layer) => layer.forward(&value)?,
+                Layer::Softmax(layer) => layer.forward(&value)?,
+                Layer::MaxPooling2d(layer) => layer.forward(&value)?,
+                Layer::AveragePooling2d(layer) => layer.forward(&value)?,
+                Layer::Reshape(layer) => layer.forward(&value)?,
+                Layer::UpSampling2d(layer) => layer.forward(&value)?,
+            };
+        }
+        Ok(value)
+    }
+
+    pub fn backward(&mut self, gradient: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
+        let mut value = gradient.deep_clone()?;
+        for layer in self.layers.iter_mut().rev() {
+            value = match layer {
+                Layer::DenseAffine(layer) => layer.backward(&value)?,
+                Layer::Convolution2d(layer) => layer.backward(&value)?,
+                Layer::ReLU(layer) => layer.backward(&value)?,
+                Layer::Sigmoid(layer) => layer.backward(&value)?,
+                Layer::Softmax(layer) => layer.backward(&value)?,
+                Layer::MaxPooling2d(layer) => layer.backward(&value)?,
+                Layer::AveragePooling2d(layer) => layer.backward(&value)?,
+                Layer::Reshape(layer) => layer.backward(&value)?,
+                Layer::UpSampling2d(layer) => layer.backward(&value)?,
+            };
+        }
+        Ok(value)
+    }
+
+    pub fn zero_grad(&mut self) {
+        for layer in &mut self.layers {
+            match layer {
+                Layer::DenseAffine(layer) => layer.zero_grad(),
+                Layer::Convolution2d(layer) => layer.zero_grad(),
+                Layer::ReLU(_)
+                | Layer::Sigmoid(_)
+                | Layer::Softmax(_)
+                | Layer::MaxPooling2d(_)
+                | Layer::AveragePooling2d(_)
+                | Layer::Reshape(_)
+                | Layer::UpSampling2d(_) => {}
+            }
+        }
+    }
+
+    pub fn step(&mut self, learning_rate: f32) {
+        for layer in &mut self.layers {
+            match layer {
+                Layer::DenseAffine(layer) => layer.step(learning_rate),
+                Layer::Convolution2d(layer) => layer.step(learning_rate),
+                Layer::ReLU(_)
+                | Layer::Sigmoid(_)
+                | Layer::Softmax(_)
+                | Layer::MaxPooling2d(_)
+                | Layer::AveragePooling2d(_)
+                | Layer::Reshape(_)
+                | Layer::UpSampling2d(_) => {}
+            }
+        }
+    }
+
+    pub fn step_adam(
+        &mut self,
+        learning_rate: f32,
+        beta1: f32,
+        beta2: f32,
+    ) -> Result<(), ModelError> {
+        if !(0.0..1.0).contains(&beta1) || !(0.0..1.0).contains(&beta2) {
+            return Err(ModelError::InvalidParameter(
+                "Adam beta values must be between 0 and 1",
+            ));
+        }
+        if self.adam_states.len() != self.layers.len() {
+            self.adam_states.resize_with(self.layers.len(), || None);
+        }
+        self.adam_step = self.adam_step.saturating_add(1);
+        let correction1 = 1.0 - beta1.powi(self.adam_step as i32);
+        let correction2 = 1.0 - beta2.powi(self.adam_step as i32);
+        let epsilon = 1.0e-7;
+
+        for index in 0..self.layers.len() {
+            let (parameters, gradients) = match &self.layers[index] {
+                Layer::DenseAffine(layer) => {
+                    let (weights, bias) = layer.gradients();
+                    (
+                        layer
+                            .weights()
+                            .iter()
+                            .chain(layer.bias())
+                            .copied()
+                            .collect::<Vec<_>>(),
+                        weights.iter().chain(bias).copied().collect::<Vec<_>>(),
+                    )
+                }
+                Layer::Convolution2d(layer) => {
+                    let (weights, bias) = layer.gradients();
+                    (
+                        layer
+                            .weights()
+                            .iter()
+                            .chain(layer.bias())
+                            .copied()
+                            .collect::<Vec<_>>(),
+                        weights.iter().chain(bias).copied().collect::<Vec<_>>(),
+                    )
+                }
+                _ => continue,
+            };
+            let state = self.adam_states[index].get_or_insert_with(|| AdamState {
+                first_moment: vec![0.0; parameters.len()],
+                second_moment: vec![0.0; parameters.len()],
+            });
+            if state.first_moment.len() != parameters.len() {
+                state.first_moment = vec![0.0; parameters.len()];
+                state.second_moment = vec![0.0; parameters.len()];
+            }
+            let mut updated = parameters;
+            for parameter_index in 0..updated.len() {
+                let gradient = gradients[parameter_index];
+                state.first_moment[parameter_index] =
+                    beta1 * state.first_moment[parameter_index] + (1.0 - beta1) * gradient;
+                state.second_moment[parameter_index] = beta2 * state.second_moment[parameter_index]
+                    + (1.0 - beta2) * gradient * gradient;
+                let first = state.first_moment[parameter_index] / correction1;
+                let second = (state.second_moment[parameter_index] / correction2).sqrt();
+                updated[parameter_index] -= learning_rate * first / (second + epsilon);
+            }
+            let split = match &self.layers[index] {
+                Layer::DenseAffine(layer) => layer.weights().len(),
+                Layer::Convolution2d(layer) => layer.weights().len(),
+                _ => unreachable!(),
+            };
+            match &mut self.layers[index] {
+                Layer::DenseAffine(layer) => {
+                    layer.set_parameters(updated[..split].to_vec(), updated[split..].to_vec())?
+                }
+                Layer::Convolution2d(layer) => {
+                    layer.set_parameters(updated[..split].to_vec(), updated[split..].to_vec())?
+                }
+                _ => unreachable!(),
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Rectified linear activation with a straight derivative at positive inputs.
 #[derive(Default)]
 pub struct ReLU {
@@ -1352,5 +1653,32 @@ mod tests {
             upsampling.backward(&gradient).unwrap().to_vec().unwrap(),
             vec![4.0, 4.0, 4.0, 4.0]
         );
+    }
+
+    #[test]
+    fn sequential_chains_forward_and_reverse_backward() {
+        let mut model = Sequential::new();
+        model.add_dense(2, 3, Some(7)).unwrap();
+        model.add_relu();
+        model.add_dense(3, 1, Some(11)).unwrap();
+        assert_eq!(model.len(), 3);
+
+        let input =
+            FrameBuffer::from_values(2, vec![2], DType::F32, vec![1.0, -1.0, 2.0, 0.5], true)
+                .unwrap();
+        let output = model.forward(&input).unwrap();
+        assert_eq!(output.frame_size(), 2);
+        assert_eq!(output.node_shape(), &[1]);
+
+        let gradient =
+            FrameBuffer::from_values(2, vec![1], DType::F32, vec![1.0, 1.0], true).unwrap();
+        let input_gradient = model.backward(&gradient).unwrap();
+        assert_eq!(input_gradient.frame_size(), 2);
+        assert_eq!(input_gradient.node_shape(), &[2]);
+
+        model.zero_grad();
+        model.step(0.01);
+        model.step_adam(0.001, 0.9, 0.999).unwrap();
+        assert!(model.step_adam(0.001, 1.0, 0.999).is_err());
     }
 }

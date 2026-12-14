@@ -1,10 +1,13 @@
+use crate::data::MnistDataset;
 use crate::loss::LossSoftmaxCrossEntropy;
 use crate::metrics::MetricsCategoricalAccuracy;
 use crate::models::{
-    AveragePooling2d, Convolution2d, DenseAffine, MaxPooling2d, ReLU, Reshape, Sigmoid, Softmax,
-    UpSampling2d,
+    AveragePooling2d, Convolution2d, DenseAffine, MaxPooling2d, ReLU, Reshape, Sequential, Sigmoid,
+    Softmax, UpSampling2d,
 };
-use crate::operators::{BinaryToReal, DifferentiableLut, FrameBufferOperator, RealToBinary};
+use crate::operators::{
+    AverageLut, BinaryToReal, DifferentiableLut, FrameBufferOperator, RealToBinary,
+};
 use crate::optimizer::OptimizerAdam;
 use crate::tensor::{DType, FrameBuffer, Tensor};
 use pyo3::exceptions::PyValueError;
@@ -57,6 +60,67 @@ fn values_to_numpy<'py>(
 #[pyclass(name = "Tensor")]
 pub struct PyTensor {
     inner: Tensor,
+}
+
+#[pyclass(name = "MnistDataset")]
+pub struct PyMnistDataset {
+    inner: MnistDataset,
+}
+
+#[pymethods]
+impl PyMnistDataset {
+    #[new]
+    fn new(images_path: &str, labels_path: &str) -> PyResult<Self> {
+        let compressed = images_path.ends_with(".gz") || labels_path.ends_with(".gz");
+        let inner = if compressed {
+            MnistDataset::from_gzip_idx(images_path, labels_path)
+        } else {
+            MnistDataset::from_idx(images_path, labels_path)
+        }
+        .map_err(convert_error)?;
+        Ok(Self { inner })
+    }
+
+    #[getter]
+    fn len(&self) -> usize {
+        self.inner.len()
+    }
+
+    #[getter]
+    fn rows(&self) -> usize {
+        self.inner.rows()
+    }
+
+    #[getter]
+    fn columns(&self) -> usize {
+        self.inner.columns()
+    }
+
+    fn image<'py>(&self, py: Python<'py>, index: usize) -> PyResult<Bound<'py, PyAny>> {
+        values_to_numpy(
+            py,
+            self.inner
+                .image(index)
+                .map_err(convert_error)?
+                .iter()
+                .map(|value| f64::from(*value))
+                .collect(),
+            &[self.inner.rows(), self.inner.columns()],
+            DType::F32,
+        )
+    }
+
+    fn label(&self, index: usize) -> PyResult<u8> {
+        self.inner.label(index).map_err(convert_error)
+    }
+
+    fn batch(&self, indices: Vec<usize>) -> PyResult<(PyFrameBuffer, Vec<u32>)> {
+        let (inner, labels) = self.inner.batch(&indices).map_err(convert_error)?;
+        Ok((
+            PyFrameBuffer { inner },
+            labels.into_iter().map(u32::from).collect(),
+        ))
+    }
 }
 
 #[pymethods]
@@ -364,6 +428,10 @@ impl PyRealToBinary {
 pub struct PyBinaryToReal {
     inner: BinaryToReal,
 }
+#[pyclass(name = "AverageLut")]
+pub struct PyAverageLut {
+    inner: AverageLut,
+}
 
 #[pymethods]
 impl PyBinaryToReal {
@@ -387,6 +455,44 @@ impl PyBinaryToReal {
     #[getter]
     fn frame_integration_size(&self) -> usize {
         self.inner.frame_integration_size()
+    }
+
+    fn forward(&self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        Ok(PyFrameBuffer {
+            inner: self.inner.forward(&input.inner).map_err(convert_error)?,
+        })
+    }
+
+    fn __call__(&self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        self.forward(input)
+    }
+
+    fn backward(
+        &mut self,
+        input: &PyFrameBuffer,
+        grad_output: &PyFrameBuffer,
+    ) -> PyResult<PyFrameBuffer> {
+        Ok(PyFrameBuffer {
+            inner: self
+                .inner
+                .backward(&input.inner, &grad_output.inner)
+                .map_err(convert_error)?,
+        })
+    }
+}
+
+#[pymethods]
+impl PyAverageLut {
+    #[new]
+    fn new(output_node_size: usize) -> PyResult<Self> {
+        Ok(Self {
+            inner: AverageLut::new(output_node_size).map_err(convert_error)?,
+        })
+    }
+
+    #[getter]
+    fn output_node_size(&self) -> usize {
+        self.inner.output_node_size()
     }
 
     fn forward(&self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
@@ -466,6 +572,10 @@ pub struct PyUpSampling {
 pub struct PyConvolution2d {
     inner: Convolution2d,
 }
+#[pyclass(name = "Sequential")]
+pub struct PySequential {
+    inner: Sequential,
+}
 
 #[pymethods]
 impl PyDifferentiableLut {
@@ -513,20 +623,22 @@ impl PyDifferentiableLut {
             .map_err(convert_error)
     }
 
-    fn table(&self) -> Vec<f32> {
-        self.inner.table().to_vec()
+    fn table(&mut self) -> PyResult<Vec<f32>> {
+        self.inner.sync_host_state().map_err(convert_error)?;
+        Ok(self.inner.table().to_vec())
     }
 
-    fn gradients(&self) -> Vec<f32> {
-        self.inner.gradients().to_vec()
+    fn gradients(&mut self) -> PyResult<Vec<f32>> {
+        self.inner.sync_host_state().map_err(convert_error)?;
+        Ok(self.inner.gradients().to_vec())
     }
 
     fn zero_grad(&mut self) {
         self.inner.zero_grad();
     }
 
-    fn step(&mut self, learning_rate: f32) {
-        self.inner.step(learning_rate);
+    fn step(&mut self, learning_rate: f32) -> PyResult<()> {
+        self.inner.step(learning_rate).map_err(convert_error)
     }
 
     fn forward(&self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
@@ -614,11 +726,11 @@ impl PyOptimizerAdam {
     fn set_learning_rate(&mut self, value: f32) {
         self.inner.set_learning_rate(value);
     }
-    fn update(&mut self, lut: &mut PyDifferentiableLut) {
-        self.inner.update_lut(&mut lut.inner);
+    fn update(&mut self, lut: &mut PyDifferentiableLut) -> PyResult<()> {
+        self.inner.update_lut(&mut lut.inner).map_err(convert_error)
     }
-    fn step(&mut self, lut: &mut PyDifferentiableLut) {
-        self.update(lut);
+    fn step(&mut self, lut: &mut PyDifferentiableLut) -> PyResult<()> {
+        self.update(lut)
     }
     fn set_variables(&mut self, _parameters: &Bound<'_, PyAny>, _gradients: &Bound<'_, PyAny>) {}
 }
@@ -989,13 +1101,133 @@ impl PyConvolution2d {
     }
 }
 
+#[pymethods]
+impl PySequential {
+    #[new]
+    fn new() -> Self {
+        Self {
+            inner: Sequential::new(),
+        }
+    }
+
+    #[getter]
+    fn len(&self) -> usize {
+        self.inner.len()
+    }
+
+    fn add_dense(
+        &mut self,
+        input_size: usize,
+        output_size: usize,
+        seed: Option<u64>,
+    ) -> PyResult<()> {
+        self.inner
+            .add_dense(input_size, output_size, seed)
+            .map_err(convert_error)
+    }
+
+    #[pyo3(signature = (input_channels, output_channels, filter_height, filter_width, stride_height=1, stride_width=1, padding="valid"))]
+    fn add_convolution(
+        &mut self,
+        input_channels: usize,
+        output_channels: usize,
+        filter_height: usize,
+        filter_width: usize,
+        stride_height: usize,
+        stride_width: usize,
+        padding: &str,
+    ) -> PyResult<()> {
+        self.inner
+            .add_convolution(
+                input_channels,
+                output_channels,
+                filter_height,
+                filter_width,
+                stride_height,
+                stride_width,
+                padding,
+            )
+            .map_err(convert_error)
+    }
+
+    fn add_relu(&mut self) {
+        self.inner.add_relu();
+    }
+
+    fn add_sigmoid(&mut self) {
+        self.inner.add_sigmoid();
+    }
+
+    fn add_softmax(&mut self) {
+        self.inner.add_softmax();
+    }
+
+    fn add_max_pooling(&mut self, filter_height: usize, filter_width: usize) -> PyResult<()> {
+        self.inner
+            .add_max_pooling(filter_height, filter_width)
+            .map_err(convert_error)
+    }
+
+    fn add_average_pooling(&mut self, filter_height: usize, filter_width: usize) -> PyResult<()> {
+        self.inner
+            .add_average_pooling(filter_height, filter_width)
+            .map_err(convert_error)
+    }
+
+    fn add_reshape(&mut self, target_shape: Vec<usize>) -> PyResult<()> {
+        self.inner.add_reshape(target_shape).map_err(convert_error)
+    }
+
+    fn add_upsampling(&mut self, scale_height: usize, scale_width: usize) -> PyResult<()> {
+        self.inner
+            .add_upsampling(scale_height, scale_width)
+            .map_err(convert_error)
+    }
+
+    fn forward(&mut self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        Ok(PyFrameBuffer {
+            inner: self.inner.forward(&input.inner).map_err(convert_error)?,
+        })
+    }
+
+    fn __call__(&mut self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        self.forward(input)
+    }
+
+    fn backward(&mut self, gradient: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        Ok(PyFrameBuffer {
+            inner: self
+                .inner
+                .backward(&gradient.inner)
+                .map_err(convert_error)?,
+        })
+    }
+
+    fn zero_grad(&mut self) {
+        self.inner.zero_grad();
+    }
+
+    fn step(&mut self, learning_rate: f32) {
+        self.inner.step(learning_rate);
+    }
+
+    #[pyo3(signature = (learning_rate, beta1=0.9, beta2=0.999))]
+    fn step_adam(&mut self, learning_rate: f32, beta1: f32, beta2: f32) -> PyResult<()> {
+        self.inner
+            .step_adam(learning_rate, beta1, beta2)
+            .map_err(convert_error)
+    }
+}
+
 #[pymodule]
 fn binarybrain5(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyTensor>()?;
+    m.add_class::<PyMnistDataset>()?;
     m.add_class::<PyFrameBuffer>()?;
     m.add_class::<PyRealToBinary>()?;
     m.add_class::<PyDifferentiableLut>()?;
     m.add_class::<PyBinaryToReal>()?;
+    m.add_class::<PyAverageLut>()?;
     m.add_class::<PyLossSoftmaxCrossEntropy>()?;
     m.add_class::<PyMetricsCategoricalAccuracy>()?;
     m.add_class::<PyOptimizerAdam>()?;
@@ -1008,5 +1240,6 @@ fn binarybrain5(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyReshape>()?;
     m.add_class::<PyUpSampling>()?;
     m.add_class::<PyConvolution2d>()?;
+    m.add_class::<PySequential>()?;
     Ok(())
 }

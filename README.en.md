@@ -10,7 +10,8 @@ BinaryBrain5 rebuilds selected BinaryBrain4 concepts in Rust and exposes them to
 - BIT, BINARY, FP16/32/64, and signed/unsigned integer dtypes
 - Python bindings and NumPy conversion
 - `RealToBinary`, `DifferentiableLut`, and `BinaryToReal`
-- Rust/Python `DenseAffine`, `Convolution2d`, activation, 2D pooling, Reshape, and UpSampling model APIs
+- Rust/Python `Sequential`, `DenseAffine`, `Convolution2d`, activation, 2D pooling, Reshape, and UpSampling model APIs
+- Uncompressed MNIST IDX loader with FrameBuffer batch conversion
 - Loss, categorical accuracy, Adam updates, LUT gradients, and straight-through learning
 - Optional CUDA FP32 Tensor / FrameBuffer operations and LUT forward/backward kernels
 
@@ -73,12 +74,20 @@ NumPy examples:
 python BinaryBrain5/examples/numpy_operations.py
 ```
 
-## MNIST LUT training
+CPU MNIST dense training:
 
-A CUDA build and a CUDA device are required. The example prefers torchvision and
-falls back to downloading and caching the MNIST IDX files.
+```bash
+python BinaryBrain5/examples/mnist_dense.py --epochs 1 --train-limit 512 --test-limit 256
+```
+
+## BinaryBrain4-compatible MNIST Differentiable LUT training
+
+The example implements the six-stage LUT topology, `AverageLut`, frame
+modulation, and `BinaryToReal` from `MnistDifferentiableLutSimple.py`. It
+supports CPU smoke tests and CUDA execution when a CUDA-capable wheel and
+device are available.
 
 ```bash
 python BinaryBrain5/examples/mnist_differentiable_lut.py \
-  --epochs 4 --batch-size 64 --smoke-samples 128 --smoke
+  --epochs 1 --batch-size 64 --smoke --smoke-samples 128
 ```

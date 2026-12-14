@@ -1,10 +1,9 @@
-"""GPU MNIST training example using BinaryBrain5's FrameBuffer operators.
+"""MNIST training example equivalent to BinaryBrain4's MnistDifferentiableLutSimple.
 
-The preferred data source is torchvision.  If torchvision is unavailable, the
+The preferred data source is torchvision. If torchvision is unavailable, the
 same IDX files are downloaded into ``--data-path/MNIST/raw`` and parsed with
-the Python standard library.  This example intentionally refuses to run with
-the CPU-only extension: build/install BinaryBrain5 with ``--features cuda``
-and use a CUDA-capable machine.
+the Python standard library. It runs on CPU for smoke tests and uses CUDA when
+the extension is built with ``--features cuda`` on a CUDA-capable machine.
 """
 
 from __future__ import annotations
@@ -12,6 +11,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import struct
+import time
 import urllib.request
 from pathlib import Path
 from typing import Iterator
@@ -22,6 +22,7 @@ from binarybrain5 import (
     BinaryToReal,
     DifferentiableLut,
     FrameBuffer,
+    AverageLut,
     LossSoftmaxCrossEntropy,
     MetricsCategoricalAccuracy,
     OptimizerAdam,
@@ -111,18 +112,22 @@ def batches(
 class MnistLutNetwork:
     """The six LUT stages used by BinaryBrain4's MnistDifferentiableLutSimple."""
 
-    def __init__(self) -> None:
-        self.real_to_binary = RealToBinary(threshold=0.0, frame_modulation_size=15)
+    def __init__(self, frame_modulation_size: int) -> None:
+        self.real_to_binary = RealToBinary(
+            threshold=0.0, frame_modulation_size=frame_modulation_size
+        )
         self.luts = [
-            DifferentiableLut(6 * 6 * 64, lut_input_size=6, connection="random"),
-            DifferentiableLut(6 * 64, lut_input_size=6, connection="random"),
-            DifferentiableLut(64, lut_input_size=4, connection="random"),
-            DifferentiableLut(6 * 6 * 10, lut_input_size=6, connection="random"),
-            DifferentiableLut(6 * 10, lut_input_size=6, connection="random"),
-            DifferentiableLut(10, lut_input_size=6, connection="random"),
+            DifferentiableLut(64 * 4 * 2, lut_input_size=4, connection="random"),
+            DifferentiableLut(64 * 4, lut_input_size=4, connection="serial"),
+            DifferentiableLut(64, lut_input_size=4, connection="serial"),
+            DifferentiableLut(10 * 4 * 4, lut_input_size=4, connection="random"),
+            DifferentiableLut(10 * 4, lut_input_size=4, connection="serial"),
         ]
+        self.average_lut = AverageLut(10)
         self.binary_to_real = BinaryToReal(
-            negative=-1.0, positive=1.0, frame_integration_size=15
+            negative=-1.0,
+            positive=1.0,
+            frame_integration_size=frame_modulation_size,
         )
         self.states: list[FrameBuffer] = []
 
@@ -132,12 +137,15 @@ class MnistLutNetwork:
         for lut in self.luts:
             value = lut(value)
             self.states.append(value)
+        value = self.average_lut(value)
+        self.states.append(value)
         value = self.binary_to_real(value)
         self.states.append(value)
         return value
 
     def backward(self, gradient: FrameBuffer) -> None:
         gradient = self.binary_to_real.backward(self.states[-2], gradient)
+        gradient = self.average_lut.backward(self.states[-3], gradient)
         for index in range(len(self.luts) - 1, -1, -1):
             self.luts[index].zero_grad()
             gradient = self.luts[index].backward(self.states[index + 1], gradient)
@@ -146,7 +154,8 @@ class MnistLutNetwork:
 
 def train(args: argparse.Namespace) -> None:
     probe = FrameBuffer.from_numpy(np.zeros((1, 784), dtype=np.float32), host_only=False)
-    if not probe.device_available:
+    print(f"BinaryBrain5 device_available={probe.device_available}")
+    if args.require_cuda and not probe.device_available:
         raise RuntimeError(
             "CUDA is required: no CUDA device is available. "
             "Build BinaryBrain5 with `maturin develop --features cuda` "
@@ -161,12 +170,18 @@ def train(args: argparse.Namespace) -> None:
     else:
         train_limit = test_limit = None
 
-    network = MnistLutNetwork()
+    network = MnistLutNetwork(args.frame_modulation)
     optimizers = [OptimizerAdam(learning_rate=args.learning_rate) for _ in network.luts]
     loss = LossSoftmaxCrossEntropy()
     metrics = MetricsCategoricalAccuracy()
 
     for epoch in range(args.epochs):
+        started = time.perf_counter()
+        print(
+            f"epoch {epoch + 1}: training {train_limit or len(train_images)} samples "
+            f"(batch={args.batch_size}, frame_modulation={args.frame_modulation})",
+            flush=True,
+        )
         loss.clear()
         metrics.clear()
         for images, labels in batches(
@@ -181,7 +196,11 @@ def train(args: argparse.Namespace) -> None:
             for optimizer, lut in zip(optimizers, network.luts):
                 optimizer.update(lut)
             metrics.calculate(output, target_buffer)
-        print(f"epoch {epoch + 1}: train loss={loss.get():.5f} accuracy={metrics.get():.4f}")
+        elapsed = time.perf_counter() - started
+        print(
+            f"epoch {epoch + 1}: train loss={loss.get():.5f} "
+            f"accuracy={metrics.get():.4f} elapsed={elapsed:.1f}s"
+        )
 
         loss.clear()
         metrics.clear()
@@ -201,8 +220,9 @@ def main() -> None:
     parser.add_argument("--data-path", type=Path, default=Path("./data"))
     parser.add_argument("--epochs", type=int, default=4)
     parser.add_argument("--batch-size", type=int, default=64)
-    parser.add_argument("--frame-modulation", type=int, default=1)
+    parser.add_argument("--frame-modulation", type=int, default=31)
     parser.add_argument("--learning-rate", type=float, default=0.001)
+    parser.add_argument("--require-cuda", action="store_true")
     parser.add_argument("--smoke", action="store_true", help="train/evaluate a small real-data subset")
     parser.add_argument("--smoke-samples", type=int, default=128)
     args = parser.parse_args()

@@ -282,6 +282,18 @@ impl Tensor {
     }
 
     #[cfg(feature = "cuda")]
+    pub(crate) fn write_f32_values(&self, values: &[f32]) -> Result<(), TensorError> {
+        if self.dtype != DType::F32 || values.len() != self.size {
+            return Err(TensorError::InvalidDataLength);
+        }
+        let mut bytes = vec![0; values.len() * std::mem::size_of::<f32>()];
+        for (index, value) in values.iter().copied().enumerate() {
+            encode_value(DType::F32, &mut bytes, index, value as f64);
+        }
+        self.write_bytes(&bytes)
+    }
+
+    #[cfg(feature = "cuda")]
     pub(crate) fn with_device_ptr<R>(
         &self,
         f: impl FnOnce(*const u8) -> Result<R, TensorError>,
@@ -460,9 +472,23 @@ impl FrameBuffer {
         if values.len() != frame_size * buffer.node_size {
             return Err(TensorError::InvalidDataLength);
         }
+        let mut bytes = buffer.storage.to_bytes()?;
         for (index, value) in values.into_iter().enumerate() {
-            buffer.set(index / buffer.node_size, index % buffer.node_size, value)?;
+            let frame = index / buffer.node_size;
+            let node = index % buffer.node_size;
+            let offset = buffer.value_offset(frame, node)?;
+            if data_type == DType::Bit {
+                let mask = 1u8 << (frame % 8);
+                if value > 0.0 {
+                    bytes[offset] |= mask;
+                } else {
+                    bytes[offset] &= !mask;
+                }
+            } else {
+                encode_value(data_type, &mut bytes[offset..], 0, value);
+            }
         }
+        buffer.storage.write_bytes(&bytes)?;
         Ok(buffer)
     }
 
@@ -529,10 +555,20 @@ impl FrameBuffer {
     }
 
     pub fn to_vec(&self) -> Result<Vec<f64>, TensorError> {
+        let bytes = self.storage.to_bytes()?;
         let mut values = Vec::with_capacity(self.frame_size * self.node_size);
         for frame in 0..self.frame_size {
             for node in 0..self.node_size {
-                values.push(self.get(frame, node)?);
+                let offset = self.value_offset(frame, node)?;
+                if self.data_type == DType::Bit {
+                    values.push(if bytes[offset] & (1 << (frame % 8)) != 0 {
+                        1.0
+                    } else {
+                        0.0
+                    });
+                } else {
+                    values.push(decode_value(self.data_type, &bytes[offset..], 0));
+                }
             }
         }
         Ok(values)

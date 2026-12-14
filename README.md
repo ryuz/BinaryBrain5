@@ -10,7 +10,8 @@ BinaryBrain5 は BinaryBrain4 の設計を Rust と PyO3 を使って再構築�
 - BIT、BINARY、FP16/32/64、符号付き/符号なし整数データ型
 - PyO3 / maturin による Python バインディングと NumPy 変換
 - `RealToBinary`、`DifferentiableLut`、`BinaryToReal`
-- `DenseAffine`、Convolution2d、活性化、2D pooling、Reshape、UpSampling の Rust/Python モデル API
+- `Sequential`、DenseAffine、Convolution2d、活性化、2D pooling、Reshape、UpSampling の Rust/Python モデル API
+- 非圧縮 MNIST IDX データローダと FrameBuffer batch 変換
 - 損失、正解率、Adam 更新、LUT 勾配と straight-through 学習
 - CUDA feature による FP32 Tensor / FrameBuffer 加算と LUT forward/backward
 
@@ -73,12 +74,21 @@ NumPy 操作の完全な例:
 python BinaryBrain5/examples/numpy_operations.py
 ```
 
-## MNIST LUT 学習
+CPU MNIST Dense 学習:
 
-CUDA 拡張と CUDA デバイスが必要です。torchvision が利用できる場合はそれを優先し、
-利用できない場合は IDX ファイルのダウンロード・キャッシュへフォールバックします。
+```bash
+python BinaryBrain5/examples/mnist_dense.py --epochs 1 --train-limit 512 --test-limit 256
+```
+
+## BinaryBrain4 相当 MNIST Differentiable LUT 学習
+
+`MnistDifferentiableLutSimple.py` 相当の 6-bit LUT 構成、AverageLut、
+frame modulation、BinaryToReal を実装しています。CPU で smoke test を実行でき、
+CUDA 対応 wheel と GPU がある場合は同じコードで GPU 実行できます。
 
 ```bash
 python BinaryBrain5/examples/mnist_differentiable_lut.py \
-  --epochs 4 --batch-size 64 --smoke-samples 128 --smoke
+  --epochs 1 --batch-size 64 --smoke --smoke-samples 128
 ```
+
+CUDA を必須にする場合は `--require-cuda` を指定します。
