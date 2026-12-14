@@ -13,12 +13,22 @@ BinaryBrain5 rebuilds selected BinaryBrain4 concepts in Rust and exposes them to
 - Loss, categorical accuracy, Adam updates, LUT gradients, and straight-through learning
 - Optional CUDA FP32 Tensor / FrameBuffer operations and LUT forward/backward kernels
 
+Native Rust usage, design, compatibility, CUDA, samples, and known limitations are
+documented under `docs/`.
+
 ## Build
 
 CPU tests:
 
 ```bash
 cargo test --manifest-path BinaryBrain5/Cargo.toml
+```
+
+Native Rust examples:
+
+```bash
+cargo run --manifest-path BinaryBrain5/Cargo.toml --example native_tensor
+cargo run --manifest-path BinaryBrain5/Cargo.toml --example native_lut
 ```
 
 CUDA build check:

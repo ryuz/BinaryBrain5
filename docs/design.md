@@ -1,0 +1,35 @@
+# BinaryBrain5 設計
+
+## レイヤ構成
+
+```text
+Python API / examples
+        ↓
+models / operators / losses / metrics / optimizers
+        ↓
+FrameBuffer / Tensor / dtype
+        ↓
+Memory synchronization / CUDA backend
+        ↓
+Host allocation / CUDA Runtime
+```
+
+`Memory` は host/device の同期と guard を担当し、Tensor や演算子から CUDA
+Runtime API を直接呼び出さない。`FrameBuffer` は Tensor の storage を利用し、
+CHWN 相当の論理アクセス、frame stride、BIT/BINARY packing を一元管理する。
+
+現在の Rust モジュールは責務ごとのディレクトリに整理している。
+
+- `src/memory/`: CPU/GPU メモリと同期
+- `src/tensor/`: Tensor、FrameBuffer、dtype storage
+- `src/operators/`: FrameBuffer 演算子
+- `src/losses/`: 損失（互換の `loss` モジュールも維持）
+- `src/metrics/`: 評価指標
+- `src/optimizers/`: 最適化（互換の `optimizer` モジュールも維持）
+- `src/python.rs`: PyO3 の薄い adapter
+
+## 互換性
+
+決定的な CPU 演算は BinaryBrain4 と一致させる。乱数初期化、GPU の並列
+reduction、浮動小数点演算順序には許容差を定義する。未実装機能は成功形の
+ダミーを返さず、明示的なエラーとして追加する。

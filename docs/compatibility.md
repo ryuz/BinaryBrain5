@@ -1,0 +1,15 @@
+# BinaryBrain4 / BinaryBrain5 対応状況
+
+| 領域 | 状態 |
+|---|---|
+| Memory、Tensor、FrameBuffer | 基盤実装済み。view/offset と全互換試験は未完了 |
+| DataType | BIT/BINARY、浮動小数、整数を実装 |
+| RealToBinary / DifferentiableLut / BinaryToReal | MNIST 用の最小 forward/backward を実装 |
+| Loss / Metrics / Adam | Softmax Cross Entropy、Categorical Accuracy、LUT 更新を実装 |
+| CUDA | FP32 加算と LUT forward/backward を実装 |
+| Python / NumPy | PyO3/maturin と NumPy 変換を実装 |
+| Dense、Convolution、Pooling、Normalization | 未実装 |
+| 保存、Verilog/HLS、PyTorch/DLPack | 未実装 |
+
+数値一致が必要な機能は、BinaryBrain4 の CPU 結果を fixture として Rust テスト
+に追加する。GPU の並列演算と乱数については許容差を明示する。

@@ -13,12 +13,22 @@ BinaryBrain5 は BinaryBrain4 の設計を Rust と PyO3 を使って再構築�
 - 損失、正解率、Adam 更新、LUT 勾配と straight-through 学習
 - CUDA feature による FP32 Tensor / FrameBuffer 加算と LUT forward/backward
 
+Rust native の利用例、設計、互換性、CUDA、サンプル、既知の制約は
+`docs/` にまとめています。
+
 ## ビルド
 
 CPU ビルドとテスト:
 
 ```bash
 cargo test --manifest-path BinaryBrain5/Cargo.toml
+```
+
+Rust native の例:
+
+```bash
+cargo run --manifest-path BinaryBrain5/Cargo.toml --example native_tensor
+cargo run --manifest-path BinaryBrain5/Cargo.toml --example native_lut
 ```
 
 CUDA ビルド確認:

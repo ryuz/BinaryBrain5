@@ -1,11 +1,22 @@
 //! BinaryBrain5 core library.
 
+pub mod dtype;
+#[path = "losses/mod.rs"]
 pub mod loss;
 pub mod memory;
 pub mod metrics;
 pub mod operators;
+#[path = "optimizers/mod.rs"]
 pub mod optimizer;
 pub mod tensor;
+
+pub mod losses {
+    pub use crate::loss::*;
+}
+
+pub mod optimizers {
+    pub use crate::optimizer::*;
+}
 
 pub use loss::LossSoftmaxCrossEntropy;
 pub use memory::{DeviceConstGuard, DeviceGuard, HostConstGuard, HostGuard, Memory, MemoryError};
