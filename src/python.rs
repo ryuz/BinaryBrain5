@@ -127,6 +127,18 @@ impl PyTensor {
         })
     }
 
+    fn reshape(&self, shape: Vec<usize>) -> PyResult<Self> {
+        Ok(Self {
+            inner: self.inner.clone().reshape(shape).map_err(convert_error)?,
+        })
+    }
+
+    fn transpose(&self, axes: Vec<usize>) -> PyResult<Self> {
+        Ok(Self {
+            inner: self.inner.transpose(axes).map_err(convert_error)?,
+        })
+    }
+
     fn __add__(&self, rhs: &PyTensor) -> PyResult<Self> {
         self.add(rhs)
     }
@@ -242,6 +254,33 @@ impl PyFrameBuffer {
     fn add(&self, rhs: &PyFrameBuffer) -> PyResult<Self> {
         Ok(Self {
             inner: self.inner.add(&rhs.inner).map_err(convert_error)?,
+        })
+    }
+
+    fn clone_buffer(&self) -> PyResult<Self> {
+        Ok(Self {
+            inner: self.inner.deep_clone().map_err(convert_error)?,
+        })
+    }
+
+    fn frame_range(&self, offset: usize, size: usize) -> PyResult<Self> {
+        Ok(Self {
+            inner: self
+                .inner
+                .frame_range(offset, size)
+                .map_err(convert_error)?,
+        })
+    }
+
+    fn node_range(&self, offset: usize, size: usize) -> PyResult<Self> {
+        Ok(Self {
+            inner: self.inner.node_range(offset, size).map_err(convert_error)?,
+        })
+    }
+
+    fn concatenate(&self, rhs: &PyFrameBuffer) -> PyResult<Self> {
+        Ok(Self {
+            inner: self.inner.concatenate(&rhs.inner).map_err(convert_error)?,
         })
     }
 

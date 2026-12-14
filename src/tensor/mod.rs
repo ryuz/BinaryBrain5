@@ -268,6 +268,15 @@ impl Tensor {
             .collect())
     }
 
+    pub fn deep_clone(&self) -> Result<Self, TensorError> {
+        Self::from_bytes(
+            self.shape.clone(),
+            self.dtype,
+            self.to_bytes()?,
+            self.is_host_only()?,
+        )
+    }
+
     pub fn to_bytes(&self) -> Result<Vec<u8>, TensorError> {
         Ok(self.memory.lock_const()?.to_vec())
     }
@@ -327,6 +336,46 @@ impl Tensor {
     pub fn device_sync(&self) -> Result<(), TensorError> {
         let _host = self.memory.lock_const()?;
         Ok(())
+    }
+
+    pub fn reshape(mut self, shape: Vec<usize>) -> Result<Self, TensorError> {
+        let (size, strides) = calculate_shape(&shape)?;
+        if size != self.size {
+            return Err(TensorError::InvalidShape);
+        }
+        self.shape = shape;
+        self.strides = strides;
+        Ok(self)
+    }
+
+    pub fn transpose(&self, axes: Vec<usize>) -> Result<Self, TensorError> {
+        if axes.len() != self.shape.len() {
+            return Err(TensorError::InvalidShape);
+        }
+        let mut seen = vec![false; axes.len()];
+        for &axis in &axes {
+            if axis >= axes.len() || seen[axis] {
+                return Err(TensorError::InvalidShape);
+            }
+            seen[axis] = true;
+        }
+
+        let output_shape: Vec<usize> = axes.iter().map(|&axis| self.shape[axis]).collect();
+        let output_strides = calculate_shape(&output_shape)?.1;
+        let source = self.to_bytes()?;
+        let mut output = vec![0; self.dtype.storage_size(self.size)];
+        for output_index in 0..self.size {
+            let mut remainder = output_index;
+            let mut source_index = 0;
+            for (output_axis, &source_axis) in axes.iter().enumerate() {
+                let coordinate = remainder / output_strides[output_axis];
+                remainder %= output_strides[output_axis];
+                source_index += coordinate * self.strides[source_axis];
+            }
+            let value = decode_value(self.dtype, &source, source_index);
+            encode_value(self.dtype, &mut output, output_index, value);
+        }
+        Self::from_bytes(output_shape, self.dtype, output, self.is_host_only()?)
     }
 
     fn write_bytes(&self, bytes: &[u8]) -> Result<(), TensorError> {
@@ -487,6 +536,81 @@ impl FrameBuffer {
             }
         }
         Ok(values)
+    }
+
+    pub fn deep_clone(&self) -> Result<Self, TensorError> {
+        Self::from_values(
+            self.frame_size,
+            self.node_shape.clone(),
+            self.data_type,
+            self.to_vec()?,
+            !self.is_device_available(),
+        )
+    }
+
+    pub fn frame_range(&self, offset: usize, size: usize) -> Result<Self, TensorError> {
+        let end = offset.checked_add(size).ok_or(TensorError::InvalidShape)?;
+        if size == 0 || end > self.frame_size {
+            return Err(TensorError::InvalidShape);
+        }
+        let mut values = Vec::with_capacity(size * self.node_size);
+        for frame in offset..end {
+            for node in 0..self.node_size {
+                values.push(self.get(frame, node)?);
+            }
+        }
+        Self::from_values(
+            size,
+            self.node_shape.clone(),
+            self.data_type,
+            values,
+            !self.is_device_available(),
+        )
+    }
+
+    pub fn node_range(&self, offset: usize, size: usize) -> Result<Self, TensorError> {
+        let end = offset.checked_add(size).ok_or(TensorError::InvalidShape)?;
+        if size == 0 || end > self.node_size {
+            return Err(TensorError::InvalidShape);
+        }
+        let mut values = Vec::with_capacity(self.frame_size * size);
+        for frame in 0..self.frame_size {
+            for node in offset..end {
+                values.push(self.get(frame, node)?);
+            }
+        }
+        Self::from_values(
+            self.frame_size,
+            vec![size],
+            self.data_type,
+            values,
+            !self.is_device_available(),
+        )
+    }
+
+    pub fn concatenate(&self, rhs: &Self) -> Result<Self, TensorError> {
+        if self.frame_size != rhs.frame_size || self.data_type != rhs.data_type {
+            return Err(TensorError::ShapeMismatch {
+                lhs: self.node_shape.clone(),
+                rhs: rhs.node_shape.clone(),
+            });
+        }
+        let mut values = Vec::with_capacity(self.frame_size * (self.node_size + rhs.node_size));
+        for frame in 0..self.frame_size {
+            for node in 0..self.node_size {
+                values.push(self.get(frame, node)?);
+            }
+            for node in 0..rhs.node_size {
+                values.push(rhs.get(frame, node)?);
+            }
+        }
+        Self::from_values(
+            self.frame_size,
+            vec![self.node_size + rhs.node_size],
+            self.data_type,
+            values,
+            !(self.is_device_available() || rhs.is_device_available()),
+        )
     }
 
     pub fn to_bytes(&self) -> Result<Vec<u8>, TensorError> {
@@ -835,6 +959,26 @@ mod tests {
     }
 
     #[test]
+    fn tensor_reshape_and_transpose_preserve_logical_values() {
+        let tensor = Tensor::from_values(
+            vec![2, 3],
+            DType::F32,
+            vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+            true,
+        )
+        .unwrap();
+        let reshaped = tensor.clone().reshape(vec![3, 2]).unwrap();
+        assert_eq!(reshaped.get(&[2, 1]).unwrap(), 6.0);
+
+        let transposed = tensor.transpose(vec![1, 0]).unwrap();
+        assert_eq!(transposed.shape(), &[3, 2]);
+        assert_eq!(
+            transposed.to_vec().unwrap(),
+            vec![1.0, 4.0, 2.0, 5.0, 3.0, 6.0]
+        );
+    }
+
+    #[test]
     fn tensor_adds_values() {
         let lhs = Tensor::new(vec![2], true).unwrap();
         let rhs = Tensor::new(vec![2], true).unwrap();
@@ -858,6 +1002,36 @@ mod tests {
             result.to_bytes().unwrap(),
             (18_446_744_073_709_551_007u64).to_ne_bytes()
         );
+    }
+
+    #[test]
+    fn framebuffer_ranges_concatenate_and_clone() {
+        let buffer = FrameBuffer::from_values(
+            3,
+            vec![2],
+            DType::I32,
+            vec![0.0, 1.0, 10.0, 11.0, 20.0, 21.0],
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            buffer.frame_range(1, 2).unwrap().to_vec().unwrap(),
+            vec![10.0, 11.0, 20.0, 21.0]
+        );
+        assert_eq!(
+            buffer.node_range(1, 1).unwrap().to_vec().unwrap(),
+            vec![1.0, 11.0, 21.0]
+        );
+
+        let left = buffer.node_range(0, 1).unwrap();
+        let right = buffer.node_range(1, 1).unwrap();
+        let joined = left.concatenate(&right).unwrap();
+        assert_eq!(joined.node_shape(), &[2]);
+        assert_eq!(joined.to_vec().unwrap(), buffer.to_vec().unwrap());
+
+        let cloned = buffer.deep_clone().unwrap();
+        buffer.set(0, 0, 99.0).unwrap();
+        assert_eq!(cloned.get(0, 0).unwrap(), 0.0);
     }
 
     #[cfg(feature = "cuda")]
