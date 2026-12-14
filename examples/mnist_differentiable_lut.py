@@ -92,11 +92,12 @@ def load_mnist(data_path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.
 def batches(
     images: np.ndarray,
     labels: np.ndarray,
+    targets: np.ndarray,
     batch_size: int,
     shuffle: bool,
     frame_modulation: int,
     limit: int | None,
-) -> Iterator[tuple[np.ndarray, np.ndarray]]:
+) -> Iterator[tuple[np.ndarray, np.ndarray, np.ndarray]]:
     indices = np.arange(len(images))
     if shuffle:
         np.random.shuffle(indices)
@@ -106,7 +107,7 @@ def batches(
         selected = indices[start : start + batch_size]
         batch_images = images[selected].reshape(len(selected), -1)
         batch_labels = labels[selected]
-        yield batch_images, batch_labels
+        yield batch_images, batch_labels, targets[selected]
 
 
 class MnistLutNetwork:
@@ -163,6 +164,10 @@ def train(args: argparse.Namespace) -> None:
         )
 
     train_images, train_labels, test_images, test_labels = load_mnist(args.data_path)
+    train_images = np.ascontiguousarray(train_images.reshape(len(train_images), -1), dtype=np.float32)
+    test_images = np.ascontiguousarray(test_images.reshape(len(test_images), -1), dtype=np.float32)
+    train_targets = np.eye(10, dtype=np.float32)[train_labels]
+    test_targets = np.eye(10, dtype=np.float32)[test_labels]
     if args.smoke:
         args.epochs = min(args.epochs, 1)
         train_limit = min(args.smoke_samples, len(train_images))
@@ -184,11 +189,16 @@ def train(args: argparse.Namespace) -> None:
         )
         loss.clear()
         metrics.clear()
-        for images, labels in batches(
-            train_images, train_labels, args.batch_size, True, args.frame_modulation, train_limit
+        for images, labels, targets in batches(
+            train_images,
+            train_labels,
+            train_targets,
+            args.batch_size,
+            True,
+            args.frame_modulation,
+            train_limit,
         ):
-            inputs = FrameBuffer.from_numpy(images.astype(np.float32), host_only=False)
-            targets = np.eye(10, dtype=np.float32)[labels]
+            inputs = FrameBuffer.from_numpy(images, host_only=False)
             target_buffer = FrameBuffer.from_numpy(targets, host_only=False)
             output = network.forward(inputs)
             gradient = loss.calculate(output, target_buffer)
@@ -204,11 +214,17 @@ def train(args: argparse.Namespace) -> None:
 
         loss.clear()
         metrics.clear()
-        for images, labels in batches(
-            test_images, test_labels, args.batch_size, False, args.frame_modulation, test_limit
+        for images, labels, targets in batches(
+            test_images,
+            test_labels,
+            test_targets,
+            args.batch_size,
+            False,
+            args.frame_modulation,
+            test_limit,
         ):
-            inputs = FrameBuffer.from_numpy(images.astype(np.float32), host_only=False)
-            target_buffer = FrameBuffer.from_numpy(np.eye(10, dtype=np.float32)[labels], host_only=False)
+            inputs = FrameBuffer.from_numpy(images, host_only=False)
+            target_buffer = FrameBuffer.from_numpy(targets, host_only=False)
             output = network.forward(inputs)
             loss.calculate(output, target_buffer)
             metrics.calculate(output, target_buffer)
