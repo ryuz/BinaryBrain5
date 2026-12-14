@@ -1,6 +1,8 @@
 use crate::loss::LossSoftmaxCrossEntropy;
 use crate::metrics::MetricsCategoricalAccuracy;
-use crate::models::{AveragePooling2d, DenseAffine, MaxPooling2d, ReLU, Sigmoid, Softmax};
+use crate::models::{
+    AveragePooling2d, DenseAffine, MaxPooling2d, ReLU, Reshape, Sigmoid, Softmax, UpSampling2d,
+};
 use crate::operators::{BinaryToReal, DifferentiableLut, FrameBufferOperator, RealToBinary};
 use crate::optimizer::OptimizerAdam;
 use crate::tensor::{DType, FrameBuffer, Tensor};
@@ -451,6 +453,14 @@ pub struct PyMaxPooling {
 pub struct PyAveragePooling {
     inner: AveragePooling2d,
 }
+#[pyclass(name = "Reshape")]
+pub struct PyReshape {
+    inner: Reshape,
+}
+#[pyclass(name = "UpSampling")]
+pub struct PyUpSampling {
+    inner: UpSampling2d,
+}
 
 #[pymethods]
 impl PyDifferentiableLut {
@@ -829,6 +839,73 @@ impl PyAveragePooling {
     }
 }
 
+#[pymethods]
+impl PyReshape {
+    #[new]
+    fn new(target_shape: Vec<usize>) -> PyResult<Self> {
+        Ok(Self {
+            inner: Reshape::new(target_shape).map_err(convert_error)?,
+        })
+    }
+
+    #[getter]
+    fn target_shape(&self) -> Vec<usize> {
+        self.inner.target_shape().to_vec()
+    }
+
+    fn forward(&mut self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        Ok(PyFrameBuffer {
+            inner: self.inner.forward(&input.inner).map_err(convert_error)?,
+        })
+    }
+
+    fn __call__(&mut self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        self.forward(input)
+    }
+
+    fn backward(&self, gradient: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        Ok(PyFrameBuffer {
+            inner: self
+                .inner
+                .backward(&gradient.inner)
+                .map_err(convert_error)?,
+        })
+    }
+}
+
+#[pymethods]
+impl PyUpSampling {
+    #[new]
+    fn new(scale_height: usize, scale_width: usize) -> PyResult<Self> {
+        Ok(Self {
+            inner: UpSampling2d::new(scale_height, scale_width).map_err(convert_error)?,
+        })
+    }
+
+    fn output_shape(&self) -> Option<Vec<usize>> {
+        self.inner.output_shape()
+    }
+
+    fn forward(&mut self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        Ok(PyFrameBuffer {
+            inner: self.inner.forward(&input.inner).map_err(convert_error)?,
+        })
+    }
+
+    fn __call__(&mut self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        self.forward(input)
+    }
+
+    fn backward(&self, gradient: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        Ok(PyFrameBuffer {
+            inner: self
+                .inner
+                .backward(&gradient.inner)
+                .map_err(convert_error)?,
+        })
+    }
+}
+
 #[pymodule]
 fn binarybrain5(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyTensor>()?;
@@ -845,5 +922,7 @@ fn binarybrain5(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySoftmax>()?;
     m.add_class::<PyMaxPooling>()?;
     m.add_class::<PyAveragePooling>()?;
+    m.add_class::<PyReshape>()?;
+    m.add_class::<PyUpSampling>()?;
     Ok(())
 }

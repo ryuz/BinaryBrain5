@@ -679,6 +679,188 @@ impl AveragePooling2d {
     }
 }
 
+/// Changes only the logical node shape while preserving flattened values.
+pub struct Reshape {
+    target_shape: Vec<usize>,
+    input_shape: Option<Vec<usize>>,
+    cached_input: Option<FrameBuffer>,
+}
+
+impl Reshape {
+    pub fn new(target_shape: Vec<usize>) -> Result<Self, ModelError> {
+        if target_shape.is_empty() || target_shape.iter().any(|size| *size == 0) {
+            return Err(ModelError::InvalidParameter(
+                "reshape target dimensions must be nonzero",
+            ));
+        }
+        Ok(Self {
+            target_shape,
+            input_shape: None,
+            cached_input: None,
+        })
+    }
+
+    pub fn target_shape(&self) -> &[usize] {
+        &self.target_shape
+    }
+
+    pub fn forward(&mut self, input: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
+        let target_size = self
+            .target_shape
+            .iter()
+            .try_fold(1usize, |size, value| size.checked_mul(*value))
+            .ok_or(ModelError::InvalidParameter("reshape size overflow"))?;
+        if target_size != input.node_size() {
+            return Err(ModelError::ShapeMismatch);
+        }
+        let output = FrameBuffer::from_values(
+            input.frame_size(),
+            self.target_shape.clone(),
+            input.dtype(),
+            input.to_vec()?,
+            !input.is_device_available(),
+        )?;
+        self.input_shape = Some(input.node_shape().to_vec());
+        self.cached_input = Some(input.deep_clone()?);
+        Ok(output)
+    }
+
+    pub fn backward(&self, gradient: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
+        let input = self
+            .cached_input
+            .as_ref()
+            .ok_or(ModelError::MissingForwardState)?;
+        if gradient.frame_size() != input.frame_size()
+            || gradient.node_size() != input.node_size()
+            || gradient.dtype() != input.dtype()
+        {
+            return Err(ModelError::ShapeMismatch);
+        }
+        FrameBuffer::from_values(
+            gradient.frame_size(),
+            self.input_shape
+                .as_ref()
+                .ok_or(ModelError::MissingForwardState)?
+                .clone(),
+            gradient.dtype(),
+            gradient.to_vec()?,
+            !input.is_device_available(),
+        )
+        .map_err(ModelError::from)
+    }
+}
+
+/// Nearest-neighbor upsampling for `[channels, height, width]` node shapes.
+pub struct UpSampling2d {
+    scale_height: usize,
+    scale_width: usize,
+    input_shape: Option<[usize; 3]>,
+    cached_input: Option<FrameBuffer>,
+}
+
+impl UpSampling2d {
+    pub fn new(scale_height: usize, scale_width: usize) -> Result<Self, ModelError> {
+        if scale_height == 0 || scale_width == 0 {
+            return Err(ModelError::InvalidParameter(
+                "upsampling scales must be nonzero",
+            ));
+        }
+        Ok(Self {
+            scale_height,
+            scale_width,
+            input_shape: None,
+            cached_input: None,
+        })
+    }
+
+    pub fn output_shape(&self) -> Option<Vec<usize>> {
+        self.input_shape.map(|[channels, height, width]| {
+            vec![
+                channels,
+                height * self.scale_height,
+                width * self.scale_width,
+            ]
+        })
+    }
+
+    pub fn forward(&mut self, input: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
+        require_f32(input)?;
+        let shape = input.node_shape();
+        if shape.len() != 3 {
+            return Err(ModelError::InvalidParameter(
+                "UpSampling2d requires node shape [channels, height, width]",
+            ));
+        }
+        let input_shape = [shape[0], shape[1], shape[2]];
+        let output_height = input_shape[1] * self.scale_height;
+        let output_width = input_shape[2] * self.scale_width;
+        let input_values = input.to_vec()?;
+        let mut output =
+            Vec::with_capacity(input.frame_size() * input_shape[0] * output_height * output_width);
+        for frame in 0..input.frame_size() {
+            for channel in 0..input_shape[0] {
+                for output_y in 0..output_height {
+                    let input_y = output_y / self.scale_height;
+                    for output_x in 0..output_width {
+                        let input_x = output_x / self.scale_width;
+                        let input_node =
+                            (channel * input_shape[1] + input_y) * input_shape[2] + input_x;
+                        output.push(input_values[frame * input.node_size() + input_node]);
+                    }
+                }
+            }
+        }
+        self.input_shape = Some(input_shape);
+        self.cached_input = Some(input.deep_clone()?);
+        output_buffer_with_shape(
+            input.frame_size(),
+            vec![input_shape[0], output_height, output_width],
+            output,
+            input.is_device_available(),
+        )
+    }
+
+    pub fn backward(&self, gradient: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
+        require_f32(gradient)?;
+        let input = self
+            .cached_input
+            .as_ref()
+            .ok_or(ModelError::MissingForwardState)?;
+        let input_shape = self.input_shape.ok_or(ModelError::MissingForwardState)?;
+        let output_height = input_shape[1] * self.scale_height;
+        let output_width = input_shape[2] * self.scale_width;
+        if gradient.frame_size() != input.frame_size()
+            || gradient.node_shape() != [input_shape[0], output_height, output_width]
+        {
+            return Err(ModelError::ShapeMismatch);
+        }
+        let gradient_values = gradient.to_vec()?;
+        let mut values = vec![0.0; input.frame_size() * input.node_size()];
+        for frame in 0..gradient.frame_size() {
+            for channel in 0..input_shape[0] {
+                for output_y in 0..output_height {
+                    let input_y = output_y / self.scale_height;
+                    for output_x in 0..output_width {
+                        let input_x = output_x / self.scale_width;
+                        let input_node =
+                            (channel * input_shape[1] + input_y) * input_shape[2] + input_x;
+                        let output_node =
+                            (channel * output_height + output_y) * output_width + output_x;
+                        values[frame * input.node_size() + input_node] +=
+                            gradient_values[frame * gradient.node_size() + output_node];
+                    }
+                }
+            }
+        }
+        output_buffer_with_shape(
+            input.frame_size(),
+            input.node_shape().to_vec(),
+            values,
+            input.is_device_available(),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -788,6 +970,36 @@ mod tests {
                 .to_vec()
                 .unwrap(),
             vec![2.5, 2.5, 5.0, 5.0, 2.5, 2.5, 5.0, 5.0]
+        );
+    }
+
+    #[test]
+    fn reshape_and_upsampling_restore_expected_shapes_and_gradients() {
+        let input =
+            FrameBuffer::from_values(1, vec![1, 2, 2], DType::F32, vec![1.0, 2.0, 3.0, 4.0], true)
+                .unwrap();
+        let mut reshape = Reshape::new(vec![4]).unwrap();
+        let reshaped = reshape.forward(&input).unwrap();
+        assert_eq!(reshaped.node_shape(), &[4]);
+        assert_eq!(
+            reshape.backward(&reshaped).unwrap().node_shape(),
+            &[1, 2, 2]
+        );
+
+        let mut upsampling = UpSampling2d::new(2, 2).unwrap();
+        let upsampled = upsampling.forward(&input).unwrap();
+        assert_eq!(upsampled.node_shape(), &[1, 4, 4]);
+        assert_eq!(
+            upsampled.to_vec().unwrap(),
+            vec![
+                1.0, 1.0, 2.0, 2.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 3.0, 3.0, 4.0, 4.0
+            ]
+        );
+        let gradient =
+            FrameBuffer::from_values(1, vec![1, 4, 4], DType::F32, vec![1.0; 16], true).unwrap();
+        assert_eq!(
+            upsampling.backward(&gradient).unwrap().to_vec().unwrap(),
+            vec![4.0, 4.0, 4.0, 4.0]
         );
     }
 }

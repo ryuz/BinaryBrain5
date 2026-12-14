@@ -10,7 +10,7 @@ BinaryBrain5 rebuilds selected BinaryBrain4 concepts in Rust and exposes them to
 - BIT, BINARY, FP16/32/64, and signed/unsigned integer dtypes
 - Python bindings and NumPy conversion
 - `RealToBinary`, `DifferentiableLut`, and `BinaryToReal`
-- Rust/Python `DenseAffine`, `ReLU`, `Sigmoid`, `Softmax`, and 2D pooling model APIs
+- Rust/Python `DenseAffine`, activation, 2D pooling, Reshape, and UpSampling model APIs
 - Loss, categorical accuracy, Adam updates, LUT gradients, and straight-through learning
 - Optional CUDA FP32 Tensor / FrameBuffer operations and LUT forward/backward kernels
 
