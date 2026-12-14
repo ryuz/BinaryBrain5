@@ -5,6 +5,7 @@
 | Memory、Tensor、FrameBuffer | 基盤実装済み。view/offset と全互換試験は未完了 |
 | DataType | BIT/BINARY、浮動小数、整数を実装 |
 | RealToBinary / DifferentiableLut / BinaryToReal | MNIST 用の最小 forward/backward を実装 |
+| DenseAffine / ReLU | Rust/Python の CPU forward/backward を実装 |
 | Loss / Metrics / Adam | Softmax Cross Entropy、Categorical Accuracy、LUT 更新を実装 |
 | CUDA | FP32 加算と LUT forward/backward を実装 |
 | Python / NumPy | PyO3/maturin と NumPy 変換を実装 |

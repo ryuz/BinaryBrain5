@@ -10,6 +10,7 @@ BinaryBrain5 は BinaryBrain4 の設計を Rust と PyO3 を使って再構築�
 - BIT、BINARY、FP16/32/64、符号付き/符号なし整数データ型
 - PyO3 / maturin による Python バインディングと NumPy 変換
 - `RealToBinary`、`DifferentiableLut`、`BinaryToReal`
+- `DenseAffine`、`ReLU` の Rust/Python モデル API
 - 損失、正解率、Adam 更新、LUT 勾配と straight-through 学習
 - CUDA feature による FP32 Tensor / FrameBuffer 加算と LUT forward/backward
 

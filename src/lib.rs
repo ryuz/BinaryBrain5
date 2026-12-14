@@ -5,6 +5,7 @@ pub mod dtype;
 pub mod loss;
 pub mod memory;
 pub mod metrics;
+pub mod models;
 pub mod operators;
 #[path = "optimizers/mod.rs"]
 pub mod optimizer;
@@ -21,6 +22,7 @@ pub mod optimizers {
 pub use loss::LossSoftmaxCrossEntropy;
 pub use memory::{DeviceConstGuard, DeviceGuard, HostConstGuard, HostGuard, Memory, MemoryError};
 pub use metrics::MetricsCategoricalAccuracy;
+pub use models::{DenseAffine, ModelError, ReLU};
 pub use operators::{
     BinaryToReal, DifferentiableLut, FrameBufferOperator, OperatorError, RealToBinary,
 };

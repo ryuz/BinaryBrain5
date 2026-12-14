@@ -1,5 +1,6 @@
 use crate::loss::LossSoftmaxCrossEntropy;
 use crate::metrics::MetricsCategoricalAccuracy;
+use crate::models::{DenseAffine, ReLU};
 use crate::operators::{BinaryToReal, DifferentiableLut, FrameBufferOperator, RealToBinary};
 use crate::optimizer::OptimizerAdam;
 use crate::tensor::{DType, FrameBuffer, Tensor};
@@ -426,6 +427,14 @@ pub struct PyMetricsCategoricalAccuracy {
 pub struct PyOptimizerAdam {
     inner: OptimizerAdam,
 }
+#[pyclass(name = "DenseAffine")]
+pub struct PyDenseAffine {
+    inner: DenseAffine,
+}
+#[pyclass(name = "ReLU")]
+pub struct PyReLU {
+    inner: ReLU,
+}
 
 #[pymethods]
 impl PyDifferentiableLut {
@@ -583,6 +592,103 @@ impl PyOptimizerAdam {
     fn set_variables(&mut self, _parameters: &Bound<'_, PyAny>, _gradients: &Bound<'_, PyAny>) {}
 }
 
+#[pymethods]
+impl PyDenseAffine {
+    #[new]
+    #[pyo3(signature = (input_size, output_size, seed=None))]
+    fn new(input_size: usize, output_size: usize, seed: Option<u64>) -> PyResult<Self> {
+        let inner = match seed {
+            Some(seed) => DenseAffine::with_seed(input_size, output_size, seed),
+            None => DenseAffine::new(input_size, output_size),
+        }
+        .map_err(convert_error)?;
+        Ok(Self { inner })
+    }
+
+    #[getter]
+    fn input_size(&self) -> usize {
+        self.inner.input_size()
+    }
+
+    #[getter]
+    fn output_size(&self) -> usize {
+        self.inner.output_size()
+    }
+
+    fn weights(&self) -> Vec<f32> {
+        self.inner.weights().to_vec()
+    }
+
+    fn bias(&self) -> Vec<f32> {
+        self.inner.bias().to_vec()
+    }
+
+    fn set_parameters(&mut self, weights: Vec<f32>, bias: Vec<f32>) -> PyResult<()> {
+        self.inner
+            .set_parameters(weights, bias)
+            .map_err(convert_error)
+    }
+
+    fn gradients(&self) -> (Vec<f32>, Vec<f32>) {
+        let (weights, bias) = self.inner.gradients();
+        (weights.to_vec(), bias.to_vec())
+    }
+
+    fn zero_grad(&mut self) {
+        self.inner.zero_grad();
+    }
+
+    fn step(&mut self, learning_rate: f32) {
+        self.inner.step(learning_rate);
+    }
+
+    fn forward(&mut self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        Ok(PyFrameBuffer {
+            inner: self.inner.forward(&input.inner).map_err(convert_error)?,
+        })
+    }
+
+    fn __call__(&mut self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        self.forward(input)
+    }
+
+    fn backward(&mut self, gradient: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        Ok(PyFrameBuffer {
+            inner: self
+                .inner
+                .backward(&gradient.inner)
+                .map_err(convert_error)?,
+        })
+    }
+}
+
+#[pymethods]
+impl PyReLU {
+    #[new]
+    fn new() -> Self {
+        Self { inner: ReLU::new() }
+    }
+
+    fn forward(&mut self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        Ok(PyFrameBuffer {
+            inner: self.inner.forward(&input.inner).map_err(convert_error)?,
+        })
+    }
+
+    fn __call__(&mut self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        self.forward(input)
+    }
+
+    fn backward(&self, gradient: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        Ok(PyFrameBuffer {
+            inner: self
+                .inner
+                .backward(&gradient.inner)
+                .map_err(convert_error)?,
+        })
+    }
+}
+
 #[pymodule]
 fn binarybrain5(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyTensor>()?;
@@ -593,5 +699,7 @@ fn binarybrain5(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyLossSoftmaxCrossEntropy>()?;
     m.add_class::<PyMetricsCategoricalAccuracy>()?;
     m.add_class::<PyOptimizerAdam>()?;
+    m.add_class::<PyDenseAffine>()?;
+    m.add_class::<PyReLU>()?;
     Ok(())
 }

@@ -23,6 +23,7 @@ CHWN 相当の論理アクセス、frame stride、BIT/BINARY packing を一元�
 - `src/memory/`: CPU/GPU メモリと同期
 - `src/tensor/`: Tensor、FrameBuffer、dtype storage
 - `src/operators/`: FrameBuffer 演算子
+- `src/models/`: DenseAffine、ReLU などの学習モデル
 - `src/losses/`: 損失（互換の `loss` モジュールも維持）
 - `src/metrics/`: 評価指標
 - `src/optimizers/`: 最適化（互換の `optimizer` モジュールも維持）
