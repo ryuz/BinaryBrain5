@@ -227,6 +227,10 @@ impl PyTensor {
     fn synchronize(&self) -> PyResult<()> {
         self.inner.device_sync().map_err(convert_error)
     }
+
+    fn prefetch_device(&self) -> PyResult<()> {
+        self.inner.prefetch_device().map_err(convert_error)
+    }
 }
 
 #[pyclass(name = "FrameBuffer")]
@@ -382,6 +386,10 @@ impl PyFrameBuffer {
 
     fn synchronize(&self) -> PyResult<()> {
         self.inner.device_sync().map_err(convert_error)
+    }
+
+    fn prefetch_device(&self) -> PyResult<()> {
+        self.inner.prefetch_device().map_err(convert_error)
     }
 }
 

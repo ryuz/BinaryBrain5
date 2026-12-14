@@ -110,6 +110,36 @@ def batches(
         yield batch_images, batch_labels, targets[selected]
 
 
+def prefetched_batches(
+    images: np.ndarray,
+    labels: np.ndarray,
+    targets: np.ndarray,
+    batch_size: int,
+    shuffle: bool,
+    frame_modulation: int,
+    limit: int | None,
+) -> Iterator[tuple[FrameBuffer, FrameBuffer]]:
+    pending: tuple[FrameBuffer, FrameBuffer] | None = None
+    for batch_images, _, batch_targets in batches(
+        images,
+        labels,
+        targets,
+        batch_size,
+        shuffle,
+        frame_modulation,
+        limit,
+    ):
+        next_inputs = FrameBuffer.from_numpy(batch_images, host_only=False)
+        next_targets = FrameBuffer.from_numpy(batch_targets, host_only=False)
+        next_inputs.prefetch_device()
+        next_targets.prefetch_device()
+        if pending is not None:
+            yield pending
+        pending = next_inputs, next_targets
+    if pending is not None:
+        yield pending
+
+
 class MnistLutNetwork:
     """The six LUT stages used by BinaryBrain4's MnistDifferentiableLutSimple."""
 
@@ -189,7 +219,7 @@ def train(args: argparse.Namespace) -> None:
         )
         loss.clear()
         metrics.clear()
-        for images, labels, targets in batches(
+        for inputs, target_buffer in prefetched_batches(
             train_images,
             train_labels,
             train_targets,
@@ -198,8 +228,6 @@ def train(args: argparse.Namespace) -> None:
             args.frame_modulation,
             train_limit,
         ):
-            inputs = FrameBuffer.from_numpy(images, host_only=False)
-            target_buffer = FrameBuffer.from_numpy(targets, host_only=False)
             output = network.forward(inputs)
             gradient = loss.calculate(output, target_buffer)
             network.backward(gradient)
@@ -214,7 +242,7 @@ def train(args: argparse.Namespace) -> None:
 
         loss.clear()
         metrics.clear()
-        for images, labels, targets in batches(
+        for inputs, target_buffer in prefetched_batches(
             test_images,
             test_labels,
             test_targets,
@@ -223,8 +251,6 @@ def train(args: argparse.Namespace) -> None:
             args.frame_modulation,
             test_limit,
         ):
-            inputs = FrameBuffer.from_numpy(images, host_only=False)
-            target_buffer = FrameBuffer.from_numpy(targets, host_only=False)
             output = network.forward(inputs)
             loss.calculate(output, target_buffer)
             metrics.calculate(output, target_buffer)

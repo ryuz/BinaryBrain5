@@ -350,6 +350,11 @@ impl Tensor {
         Ok(())
     }
 
+    pub fn prefetch_device(&self) -> Result<(), TensorError> {
+        self.memory.prefetch_device()?;
+        Ok(())
+    }
+
     pub fn reshape(mut self, shape: Vec<usize>) -> Result<Self, TensorError> {
         let (size, strides) = calculate_shape(&shape)?;
         if size != self.size {
@@ -718,6 +723,10 @@ impl FrameBuffer {
 
     pub fn device_sync(&self) -> Result<(), TensorError> {
         self.storage.device_sync()
+    }
+
+    pub fn prefetch_device(&self) -> Result<(), TensorError> {
+        self.storage.prefetch_device()
     }
 
     #[cfg(feature = "cuda")]

@@ -11,6 +11,35 @@ static cudaStream_t bb5_cuda_stream()
     return stream;
 }
 
+static cudaStream_t bb5_cuda_copy_stream()
+{
+    static cudaStream_t stream = [] {
+        cudaStream_t value = nullptr;
+        if (cudaStreamCreateWithFlags(&value, cudaStreamNonBlocking) != cudaSuccess)
+            return static_cast<cudaStream_t>(nullptr);
+        return value;
+    }();
+    return stream;
+}
+
+extern "C" int bb5_cuda_prefetch_h2d(
+    void* destination, const void* source, unsigned long long size)
+{
+    const cudaStream_t stream = bb5_cuda_copy_stream();
+    if (stream == nullptr)
+        return static_cast<int>(cudaErrorInitializationError);
+    return static_cast<int>(cudaMemcpyAsync(
+        destination, source, size, cudaMemcpyHostToDevice, stream));
+}
+
+extern "C" int bb5_cuda_synchronize_copy()
+{
+    const cudaStream_t stream = bb5_cuda_copy_stream();
+    return stream == nullptr
+        ? static_cast<int>(cudaErrorInitializationError)
+        : static_cast<int>(cudaStreamSynchronize(stream));
+}
+
 extern "C" int bb5_cuda_synchronize()
 {
     const cudaStream_t stream = bb5_cuda_stream();

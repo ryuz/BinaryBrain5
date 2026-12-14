@@ -142,6 +142,12 @@ mod cuda {
             kind: i32,
         ) -> i32;
         pub fn cudaMemset(destination: *mut c_void, value: i32, size: usize) -> i32;
+        pub fn bb5_cuda_prefetch_h2d(
+            destination: *mut c_void,
+            source: *const c_void,
+            size: u64,
+        ) -> i32;
+        pub fn bb5_cuda_synchronize_copy() -> i32;
         pub fn bb5_cuda_synchronize() -> i32;
     }
 
@@ -226,12 +232,15 @@ struct MemoryState {
     freshness: Freshness,
     #[cfg(feature = "cuda")]
     device: Option<DeviceAllocation>,
+    #[cfg(feature = "cuda")]
+    device_copy_pending: bool,
 }
 
 impl MemoryState {
     fn sync_device_to_host(&mut self) -> Result<(), MemoryError> {
         #[cfg(feature = "cuda")]
         if self.freshness.device_is_newer() {
+            self.ensure_device_copy_complete()?;
             let sync_code = unsafe { cuda::bb5_cuda_synchronize() };
             if sync_code != cuda::SUCCESS {
                 return Err(MemoryError::Cuda {
@@ -259,6 +268,22 @@ impl MemoryState {
             }
             self.freshness = Freshness::Both;
         }
+        Ok(())
+    }
+
+    #[cfg(feature = "cuda")]
+    fn ensure_device_copy_complete(&mut self) -> Result<(), MemoryError> {
+        if !self.device_copy_pending {
+            return Ok(());
+        }
+        let code = unsafe { cuda::bb5_cuda_synchronize_copy() };
+        if code != cuda::SUCCESS {
+            return Err(MemoryError::Cuda {
+                code,
+                operation: "cudaStreamSynchronize(copy)",
+            });
+        }
+        self.device_copy_pending = false;
         Ok(())
     }
 
@@ -313,6 +338,8 @@ impl Memory {
             },
             #[cfg(feature = "cuda")]
             device: None,
+            #[cfg(feature = "cuda")]
+            device_copy_pending: false,
         };
 
         Ok(Self {
@@ -363,6 +390,7 @@ impl Memory {
         let state = self.lock_state()?;
         #[cfg(feature = "cuda")]
         {
+            state.ensure_device_copy_complete()?;
             if new_buffer {
                 state.freshness = Freshness::None;
             } else {
@@ -402,6 +430,7 @@ impl Memory {
         let state = self.lock_state()?;
         #[cfg(feature = "cuda")]
         {
+            state.ensure_device_copy_complete()?;
             if state.device.is_none() {
                 state.device = Some(DeviceAllocation::new(state.size)?);
             }
@@ -448,6 +477,45 @@ impl Memory {
         Ok(())
     }
 
+    pub fn prefetch_device(&self) -> Result<(), MemoryError> {
+        if !self.device_available {
+            return Err(MemoryError::DeviceUnavailable);
+        }
+
+        #[cfg(feature = "cuda")]
+        {
+            let mut state = self.lock_state()?;
+            if state.device.is_none() {
+                state.device = Some(DeviceAllocation::new(state.size)?);
+            }
+            if state.freshness.host_is_newer() {
+                let device = state
+                    .device
+                    .as_ref()
+                    .ok_or(MemoryError::InvalidDevicePointer)?;
+                let code = unsafe {
+                    cuda::bb5_cuda_prefetch_h2d(
+                        device.as_raw().cast(),
+                        state.host.ptr.as_ptr().cast(),
+                        state.size as u64,
+                    )
+                };
+                if code != cuda::SUCCESS {
+                    return Err(MemoryError::Cuda {
+                        code,
+                        operation: "cudaMemcpyAsync(host-to-device)",
+                    });
+                }
+                state.freshness = Freshness::Both;
+                state.device_copy_pending = true;
+            }
+            return Ok(());
+        }
+
+        #[cfg(not(feature = "cuda"))]
+        Err(MemoryError::DeviceUnavailable)
+    }
+
     pub fn dispose(&self) -> Result<(), MemoryError> {
         let mut state = self.lock_state()?;
         state.freshness = Freshness::None;
@@ -466,6 +534,7 @@ impl Memory {
         #[cfg(feature = "cuda")]
         {
             state.device = None;
+            state.device_copy_pending = false;
         }
         Ok(())
     }
@@ -481,6 +550,7 @@ impl Memory {
             #[cfg(feature = "cuda")]
             {
                 state.device = None;
+                state.device_copy_pending = false;
             }
         }
         state.host_only = host_only;
