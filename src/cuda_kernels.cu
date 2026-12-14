@@ -284,6 +284,102 @@ extern "C" int bb5_conv2d_backward_f32(
     return static_cast<int>(cudaGetLastError());
 }
 
+extern "C" __global__ void bb5_max_pooling2d_forward_kernel(
+    const float* input, unsigned long long input_stride, float* output,
+    unsigned long long output_stride, float* argmax, unsigned long long frames,
+    unsigned long long channels, unsigned long long input_height,
+    unsigned long long input_width, unsigned long long output_height,
+    unsigned long long output_width, unsigned long long filter_height,
+    unsigned long long filter_width)
+{
+    const unsigned long long index =
+        static_cast<unsigned long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const auto output_nodes = channels * output_height * output_width;
+    if (index >= frames * output_nodes) return;
+    const auto frame = index / output_nodes;
+    const auto node = index % output_nodes;
+    const auto channel = node / (output_height * output_width);
+    const auto position = node % (output_height * output_width);
+    const auto output_y = position / output_width;
+    const auto output_x = position % output_width;
+    const auto y_start = output_y * filter_height;
+    const auto x_start = output_x * filter_width;
+    float best = -INFINITY;
+    unsigned long long best_node = 0;
+    for (unsigned long long filter_y = 0; filter_y < filter_height; ++filter_y) {
+        const auto y = y_start + filter_y;
+        if (y >= input_height) continue;
+        for (unsigned long long filter_x = 0; filter_x < filter_width; ++filter_x) {
+            const auto x = x_start + filter_x;
+            if (x >= input_width) continue;
+            const auto input_node = (channel * input_height + y) * input_width + x;
+            const auto value = input[input_node * input_stride + frame];
+            if (value > best) {
+                best = value;
+                best_node = input_node;
+            }
+        }
+    }
+    output[node * output_stride + frame] = best;
+    argmax[index] = static_cast<float>(best_node);
+}
+
+extern "C" int bb5_max_pooling2d_forward_f32(
+    const float* input, unsigned long long input_stride, float* output,
+    unsigned long long output_stride, float* argmax, unsigned long long frames,
+    unsigned long long channels, unsigned long long input_height,
+    unsigned long long input_width, unsigned long long output_height,
+    unsigned long long output_width, unsigned long long filter_height,
+    unsigned long long filter_width)
+{
+    const unsigned int block_size = 256;
+    const auto size = frames * channels * output_height * output_width;
+    bb5_max_pooling2d_forward_kernel<<<static_cast<unsigned int>(
+        (size + block_size - 1) / block_size), block_size, 0, bb5_cuda_stream()>>>(
+        input, input_stride, output, output_stride, argmax, frames, channels, input_height,
+        input_width, output_height, output_width, filter_height, filter_width);
+    return static_cast<int>(cudaGetLastError());
+}
+
+extern "C" __global__ void bb5_max_pooling2d_backward_kernel(
+    const float* gradient, unsigned long long gradient_stride, float* input_gradient,
+    unsigned long long input_gradient_stride, const float* argmax,
+    unsigned long long frames, unsigned long long channels,
+    unsigned long long input_height, unsigned long long input_width,
+    unsigned long long output_height, unsigned long long output_width)
+{
+    const unsigned long long index =
+        static_cast<unsigned long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const auto input_nodes = channels * input_height * input_width;
+    if (index >= frames * input_nodes) return;
+    const auto frame = index / input_nodes;
+    const auto input_node = index % input_nodes;
+    const auto output_nodes = channels * output_height * output_width;
+    float value = 0.0f;
+    for (unsigned long long output_node = 0; output_node < output_nodes; ++output_node) {
+        const auto argmax_index = frame * output_nodes + output_node;
+        if (static_cast<unsigned long long>(argmax[argmax_index]) == input_node)
+            value += gradient[output_node * gradient_stride + frame];
+    }
+    input_gradient[input_node * input_gradient_stride + frame] = value;
+}
+
+extern "C" int bb5_max_pooling2d_backward_f32(
+    const float* gradient, unsigned long long gradient_stride,
+    float* input_gradient, unsigned long long input_gradient_stride,
+    const float* argmax, unsigned long long frames, unsigned long long channels,
+    unsigned long long input_height, unsigned long long input_width,
+    unsigned long long output_height, unsigned long long output_width)
+{
+    const unsigned int block_size = 256;
+    const auto size = frames * channels * input_height * input_width;
+    bb5_max_pooling2d_backward_kernel<<<static_cast<unsigned int>(
+        (size + block_size - 1) / block_size), block_size, 0, bb5_cuda_stream()>>>(
+        gradient, gradient_stride, input_gradient, input_gradient_stride, argmax, frames,
+        channels, input_height, input_width, output_height, output_width);
+    return static_cast<int>(cudaGetLastError());
+}
+
 extern "C" int bb5_cuda_prefetch_h2d(
     void* destination, const void* source, unsigned long long size)
 {

@@ -78,6 +78,34 @@ mod cuda_ops {
             pad_y: u64,
             pad_x: u64,
         ) -> i32;
+        pub fn bb5_max_pooling2d_forward_f32(
+            input: *const f32,
+            input_stride: u64,
+            output: *mut f32,
+            output_stride: u64,
+            argmax: *mut f32,
+            frames: u64,
+            channels: u64,
+            input_height: u64,
+            input_width: u64,
+            output_height: u64,
+            output_width: u64,
+            filter_height: u64,
+            filter_width: u64,
+        ) -> i32;
+        pub fn bb5_max_pooling2d_backward_f32(
+            gradient: *const f32,
+            gradient_stride: u64,
+            input_gradient: *mut f32,
+            input_gradient_stride: u64,
+            argmax: *const f32,
+            frames: u64,
+            channels: u64,
+            input_height: u64,
+            input_width: u64,
+            output_height: u64,
+            output_width: u64,
+        ) -> i32;
     }
 }
 
@@ -1361,6 +1389,8 @@ pub struct MaxPooling2d {
     input_shape: Option<[usize; 3]>,
     cached_input: Option<FrameBuffer>,
     argmax: Option<Vec<usize>>,
+    #[cfg(feature = "cuda")]
+    argmax_device: Option<Tensor>,
 }
 
 impl MaxPooling2d {
@@ -1376,6 +1406,8 @@ impl MaxPooling2d {
             input_shape: None,
             cached_input: None,
             argmax: None,
+            #[cfg(feature = "cuda")]
+            argmax_device: None,
         })
     }
 
@@ -1400,6 +1432,47 @@ impl MaxPooling2d {
         let input_shape = [shape[0], shape[1], shape[2]];
         let output_height = input_shape[1].div_ceil(self.filter_height);
         let output_width = input_shape[2].div_ceil(self.filter_width);
+        #[cfg(feature = "cuda")]
+        if input.is_device_available() {
+            let output_nodes = input_shape[0] * output_height * output_width;
+            let output = output_buffer_with_shape(
+                input.frame_size(),
+                vec![input_shape[0], output_height, output_width],
+                vec![0.0; input.frame_size() * output_nodes],
+                true,
+            )?;
+            let argmax_device =
+                Tensor::with_dtype(vec![input.frame_size() * output_nodes], DType::F32, false)?;
+            let code = input.with_f32_device_ptr(|input_ptr, input_stride| {
+                output.with_f32_device_mut_ptr(|output_ptr, output_stride| {
+                    argmax_device.with_existing_device_mut_ptr(|argmax_ptr| unsafe {
+                        Ok(cuda_ops::bb5_max_pooling2d_forward_f32(
+                            input_ptr,
+                            input_stride as u64,
+                            output_ptr,
+                            output_stride as u64,
+                            argmax_ptr.cast(),
+                            input.frame_size() as u64,
+                            input_shape[0] as u64,
+                            input_shape[1] as u64,
+                            input_shape[2] as u64,
+                            output_height as u64,
+                            output_width as u64,
+                            self.filter_height as u64,
+                            self.filter_width as u64,
+                        ))
+                    })
+                })
+            })?;
+            if code != 0 {
+                return Err(ModelError::Tensor(TensorError::Cuda { code }));
+            }
+            self.input_shape = Some(input_shape);
+            self.cached_input = Some(input.deep_clone()?);
+            self.argmax = None;
+            self.argmax_device = Some(argmax_device);
+            return Ok(output);
+        }
         let values = input.to_vec()?;
         let mut output =
             Vec::with_capacity(input.frame_size() * input_shape[0] * output_height * output_width);
@@ -1439,6 +1512,10 @@ impl MaxPooling2d {
         self.input_shape = Some(input_shape);
         self.cached_input = Some(input.deep_clone()?);
         self.argmax = Some(argmax);
+        #[cfg(feature = "cuda")]
+        {
+            self.argmax_device = None;
+        }
         output_buffer_with_shape(
             input.frame_size(),
             vec![input_shape[0], output_height, output_width],
@@ -1460,6 +1537,44 @@ impl MaxPooling2d {
             || gradient.node_shape() != [input_shape[0], output_height, output_width]
         {
             return Err(ModelError::ShapeMismatch);
+        }
+        #[cfg(feature = "cuda")]
+        if input.is_device_available() && gradient.is_device_available() {
+            let argmax_device = self
+                .argmax_device
+                .as_ref()
+                .ok_or(ModelError::MissingForwardState)?;
+            let input_gradient = output_buffer_with_shape(
+                input.frame_size(),
+                input.node_shape().to_vec(),
+                vec![0.0; input.frame_size() * input.node_size()],
+                true,
+            )?;
+            let code = gradient.with_f32_device_ptr(|gradient_ptr, gradient_stride| {
+                input_gradient.with_f32_device_mut_ptr(
+                    |input_gradient_ptr, input_gradient_stride| {
+                        argmax_device.with_device_ptr(|argmax_ptr| unsafe {
+                            Ok(cuda_ops::bb5_max_pooling2d_backward_f32(
+                                gradient_ptr,
+                                gradient_stride as u64,
+                                input_gradient_ptr,
+                                input_gradient_stride as u64,
+                                argmax_ptr.cast(),
+                                input.frame_size() as u64,
+                                input_shape[0] as u64,
+                                input_shape[1] as u64,
+                                input_shape[2] as u64,
+                                output_height as u64,
+                                output_width as u64,
+                            ))
+                        })
+                    },
+                )
+            })?;
+            if code != 0 {
+                return Err(ModelError::Tensor(TensorError::Cuda { code }));
+            }
+            return Ok(input_gradient);
         }
         let argmax = self
             .argmax
@@ -1969,6 +2084,61 @@ mod tests {
                 .unwrap(),
             vec![2.5, 2.5, 5.0, 5.0, 2.5, 2.5, 5.0, 5.0]
         );
+    }
+
+    #[cfg(feature = "cuda")]
+    #[test]
+    fn max_pooling_cuda_smoke_matches_cpu_for_ceil_boundaries() {
+        let values = vec![
+            -1.0, 2.0, 3.0, 0.0, 5.0, 6.0, 1.0, 8.0, 4.0, 9.0, 7.0, 2.0, 3.0, 10.0, 0.5,
+        ];
+        let input = FrameBuffer::from_values(1, vec![1, 3, 5], DType::F32, values, false).unwrap();
+        if !input.is_device_available() {
+            return;
+        }
+        let mut cpu_pool = MaxPooling2d::new(2, 2).unwrap();
+        let cpu_input =
+            FrameBuffer::from_values(1, vec![1, 3, 5], DType::F32, input.to_vec().unwrap(), true)
+                .unwrap();
+        let cpu_output = cpu_pool.forward(&cpu_input).unwrap();
+        let gradient = FrameBuffer::from_values(
+            1,
+            vec![1, 2, 3],
+            DType::F32,
+            vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+            true,
+        )
+        .unwrap();
+        let cpu_input_gradient = cpu_pool.backward(&gradient).unwrap();
+
+        let mut cuda_pool = MaxPooling2d::new(2, 2).unwrap();
+        let cuda_output = cuda_pool.forward(&input).unwrap();
+        let cuda_gradient = FrameBuffer::from_values(
+            1,
+            vec![1, 2, 3],
+            DType::F32,
+            gradient.to_vec().unwrap(),
+            false,
+        )
+        .unwrap();
+        let cuda_input_gradient = cuda_pool.backward(&cuda_gradient).unwrap();
+        assert_eq!(cuda_output.node_shape(), &[1, 2, 3]);
+        for (actual, expected) in cuda_output
+            .to_vec()
+            .unwrap()
+            .into_iter()
+            .zip(cpu_output.to_vec().unwrap())
+        {
+            assert!((actual - expected).abs() < 1.0e-6);
+        }
+        for (actual, expected) in cuda_input_gradient
+            .to_vec()
+            .unwrap()
+            .into_iter()
+            .zip(cpu_input_gradient.to_vec().unwrap())
+        {
+            assert!((actual - expected).abs() < 1.0e-6);
+        }
     }
 
     #[test]
