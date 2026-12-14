@@ -142,6 +142,7 @@ mod cuda {
             kind: i32,
         ) -> i32;
         pub fn cudaMemset(destination: *mut c_void, value: i32, size: usize) -> i32;
+        pub fn bb5_cuda_synchronize() -> i32;
     }
 
     pub fn available() -> bool {
@@ -231,6 +232,13 @@ impl MemoryState {
     fn sync_device_to_host(&mut self) -> Result<(), MemoryError> {
         #[cfg(feature = "cuda")]
         if self.freshness.device_is_newer() {
+            let sync_code = unsafe { cuda::bb5_cuda_synchronize() };
+            if sync_code != cuda::SUCCESS {
+                return Err(MemoryError::Cuda {
+                    code: sync_code,
+                    operation: "cudaStreamSynchronize",
+                });
+            }
             let device = self
                 .device
                 .as_ref()
