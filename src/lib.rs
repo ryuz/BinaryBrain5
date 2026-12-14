@@ -22,7 +22,7 @@ pub mod optimizers {
 pub use loss::LossSoftmaxCrossEntropy;
 pub use memory::{DeviceConstGuard, DeviceGuard, HostConstGuard, HostGuard, Memory, MemoryError};
 pub use metrics::MetricsCategoricalAccuracy;
-pub use models::{DenseAffine, ModelError, ReLU, Sigmoid, Softmax};
+pub use models::{AveragePooling2d, DenseAffine, MaxPooling2d, ModelError, ReLU, Sigmoid, Softmax};
 pub use operators::{
     BinaryToReal, DifferentiableLut, FrameBufferOperator, OperatorError, RealToBinary,
 };

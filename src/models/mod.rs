@@ -59,6 +59,21 @@ fn output_buffer(
     )?)
 }
 
+fn output_buffer_with_shape(
+    frame_size: usize,
+    node_shape: Vec<usize>,
+    values: Vec<f64>,
+    device_available: bool,
+) -> Result<FrameBuffer, ModelError> {
+    Ok(FrameBuffer::from_values(
+        frame_size,
+        node_shape,
+        DType::F32,
+        values,
+        !device_available,
+    )?)
+}
+
 /// Fully connected affine layer: `y = x W^T + b`.
 pub struct DenseAffine {
     input_size: usize,
@@ -77,6 +92,7 @@ impl DenseAffine {
                 "DenseAffine dimensions must be nonzero",
             ));
         }
+
         Ok(Self {
             input_size,
             output_size,
@@ -387,6 +403,282 @@ impl Softmax {
     }
 }
 
+/// 2D max pooling over a `[channels, height, width]` node shape.
+pub struct MaxPooling2d {
+    filter_height: usize,
+    filter_width: usize,
+    input_shape: Option<[usize; 3]>,
+    cached_input: Option<FrameBuffer>,
+    argmax: Option<Vec<usize>>,
+}
+
+impl MaxPooling2d {
+    pub fn new(filter_height: usize, filter_width: usize) -> Result<Self, ModelError> {
+        if filter_height == 0 || filter_width == 0 {
+            return Err(ModelError::InvalidParameter(
+                "pooling filter dimensions must be nonzero",
+            ));
+        }
+        Ok(Self {
+            filter_height,
+            filter_width,
+            input_shape: None,
+            cached_input: None,
+            argmax: None,
+        })
+    }
+
+    pub fn output_shape(&self) -> Option<Vec<usize>> {
+        self.input_shape.map(|[channels, height, width]| {
+            vec![
+                channels,
+                height.div_ceil(self.filter_height),
+                width.div_ceil(self.filter_width),
+            ]
+        })
+    }
+
+    pub fn forward(&mut self, input: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
+        require_f32(input)?;
+        let shape = input.node_shape();
+        if shape.len() != 3 {
+            return Err(ModelError::InvalidParameter(
+                "MaxPooling2d requires node shape [channels, height, width]",
+            ));
+        }
+        let input_shape = [shape[0], shape[1], shape[2]];
+        let output_height = input_shape[1].div_ceil(self.filter_height);
+        let output_width = input_shape[2].div_ceil(self.filter_width);
+        let values = input.to_vec()?;
+        let mut output =
+            Vec::with_capacity(input.frame_size() * input_shape[0] * output_height * output_width);
+        let mut argmax = Vec::with_capacity(output.capacity());
+        for frame in 0..input.frame_size() {
+            for channel in 0..input_shape[0] {
+                for output_y in 0..output_height {
+                    for output_x in 0..output_width {
+                        let mut best = f64::NEG_INFINITY;
+                        let mut best_node = 0;
+                        let y_start = output_y * self.filter_height;
+                        let x_start = output_x * self.filter_width;
+                        for filter_y in 0..self.filter_height {
+                            let y = y_start + filter_y;
+                            if y >= input_shape[1] {
+                                continue;
+                            }
+                            for filter_x in 0..self.filter_width {
+                                let x = x_start + filter_x;
+                                if x >= input_shape[2] {
+                                    continue;
+                                }
+                                let node = (channel * input_shape[1] + y) * input_shape[2] + x;
+                                let value = values[frame * input.node_size() + node];
+                                if value > best {
+                                    best = value;
+                                    best_node = node;
+                                }
+                            }
+                        }
+                        output.push(best);
+                        argmax.push(best_node);
+                    }
+                }
+            }
+        }
+        self.input_shape = Some(input_shape);
+        self.cached_input = Some(input.deep_clone()?);
+        self.argmax = Some(argmax);
+        output_buffer_with_shape(
+            input.frame_size(),
+            vec![input_shape[0], output_height, output_width],
+            output,
+            input.is_device_available(),
+        )
+    }
+
+    pub fn backward(&self, gradient: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
+        require_f32(gradient)?;
+        let input = self
+            .cached_input
+            .as_ref()
+            .ok_or(ModelError::MissingForwardState)?;
+        let input_shape = self.input_shape.ok_or(ModelError::MissingForwardState)?;
+        let output_height = input_shape[1].div_ceil(self.filter_height);
+        let output_width = input_shape[2].div_ceil(self.filter_width);
+        if gradient.frame_size() != input.frame_size()
+            || gradient.node_shape() != [input_shape[0], output_height, output_width]
+        {
+            return Err(ModelError::ShapeMismatch);
+        }
+        let argmax = self
+            .argmax
+            .as_ref()
+            .ok_or(ModelError::MissingForwardState)?;
+        let mut values = vec![0.0; input.frame_size() * input.node_size()];
+        for (index, gradient) in gradient.to_vec()?.into_iter().enumerate() {
+            let frame = index / (input_shape[0] * output_height * output_width);
+            let node = argmax[index];
+            values[frame * input.node_size() + node] += gradient;
+        }
+        output_buffer_with_shape(
+            input.frame_size(),
+            input.node_shape().to_vec(),
+            values,
+            input.is_device_available(),
+        )
+    }
+}
+
+/// 2D average pooling over a `[channels, height, width]` node shape.
+pub struct AveragePooling2d {
+    filter_height: usize,
+    filter_width: usize,
+    input_shape: Option<[usize; 3]>,
+    cached_input: Option<FrameBuffer>,
+}
+
+impl AveragePooling2d {
+    pub fn new(filter_height: usize, filter_width: usize) -> Result<Self, ModelError> {
+        if filter_height == 0 || filter_width == 0 {
+            return Err(ModelError::InvalidParameter(
+                "pooling filter dimensions must be nonzero",
+            ));
+        }
+        Ok(Self {
+            filter_height,
+            filter_width,
+            input_shape: None,
+            cached_input: None,
+        })
+    }
+
+    pub fn output_shape(&self) -> Option<Vec<usize>> {
+        self.input_shape.map(|[channels, height, width]| {
+            vec![
+                channels,
+                height.div_ceil(self.filter_height),
+                width.div_ceil(self.filter_width),
+            ]
+        })
+    }
+
+    pub fn forward(&mut self, input: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
+        require_f32(input)?;
+        let shape = input.node_shape();
+        if shape.len() != 3 {
+            return Err(ModelError::InvalidParameter(
+                "AveragePooling2d requires node shape [channels, height, width]",
+            ));
+        }
+        let input_shape = [shape[0], shape[1], shape[2]];
+        let output_height = input_shape[1].div_ceil(self.filter_height);
+        let output_width = input_shape[2].div_ceil(self.filter_width);
+        let values = input.to_vec()?;
+        let mut output =
+            Vec::with_capacity(input.frame_size() * input_shape[0] * output_height * output_width);
+        for frame in 0..input.frame_size() {
+            for channel in 0..input_shape[0] {
+                for output_y in 0..output_height {
+                    for output_x in 0..output_width {
+                        let y_start = output_y * self.filter_height;
+                        let x_start = output_x * self.filter_width;
+                        let mut sum = 0.0;
+                        let mut count = 0usize;
+                        for filter_y in 0..self.filter_height {
+                            let y = y_start + filter_y;
+                            if y >= input_shape[1] {
+                                continue;
+                            }
+                            for filter_x in 0..self.filter_width {
+                                let x = x_start + filter_x;
+                                if x >= input_shape[2] {
+                                    continue;
+                                }
+                                let node = (channel * input_shape[1] + y) * input_shape[2] + x;
+                                sum += values[frame * input.node_size() + node];
+                                count += 1;
+                            }
+                        }
+                        output.push(sum / count as f64);
+                    }
+                }
+            }
+        }
+        self.input_shape = Some(input_shape);
+        self.cached_input = Some(input.deep_clone()?);
+        output_buffer_with_shape(
+            input.frame_size(),
+            vec![input_shape[0], output_height, output_width],
+            output,
+            input.is_device_available(),
+        )
+    }
+
+    pub fn backward(&self, gradient: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
+        require_f32(gradient)?;
+        let input = self
+            .cached_input
+            .as_ref()
+            .ok_or(ModelError::MissingForwardState)?;
+        let input_shape = self.input_shape.ok_or(ModelError::MissingForwardState)?;
+        let output_height = input_shape[1].div_ceil(self.filter_height);
+        let output_width = input_shape[2].div_ceil(self.filter_width);
+        if gradient.frame_size() != input.frame_size()
+            || gradient.node_shape() != [input_shape[0], output_height, output_width]
+        {
+            return Err(ModelError::ShapeMismatch);
+        }
+        let mut values = vec![0.0; input.frame_size() * input.node_size()];
+        for frame in 0..input.frame_size() {
+            for channel in 0..input_shape[0] {
+                for output_y in 0..output_height {
+                    for output_x in 0..output_width {
+                        let y_start = output_y * self.filter_height;
+                        let x_start = output_x * self.filter_width;
+                        let output_node =
+                            (channel * output_height + output_y) * output_width + output_x;
+                        let gradient_value = gradient.get(frame, output_node)?;
+                        let mut count = 0usize;
+                        for filter_y in 0..self.filter_height {
+                            let y = y_start + filter_y;
+                            if y >= input_shape[1] {
+                                continue;
+                            }
+                            for filter_x in 0..self.filter_width {
+                                let x = x_start + filter_x;
+                                if x < input_shape[2] {
+                                    count += 1;
+                                }
+                            }
+                        }
+                        for filter_y in 0..self.filter_height {
+                            let y = y_start + filter_y;
+                            if y >= input_shape[1] {
+                                continue;
+                            }
+                            for filter_x in 0..self.filter_width {
+                                let x = x_start + filter_x;
+                                if x >= input_shape[2] {
+                                    continue;
+                                }
+                                let node = (channel * input_shape[1] + y) * input_shape[2] + x;
+                                values[frame * input.node_size() + node] +=
+                                    gradient_value / count as f64;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        output_buffer_with_shape(
+            input.frame_size(),
+            input.node_shape().to_vec(),
+            values,
+            input.is_device_available(),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,5 +755,39 @@ mod tests {
             FrameBuffer::from_values(1, vec![3], DType::F32, vec![1.0, 0.0, 0.0], true).unwrap();
         let backward = softmax.backward(&gradient).unwrap().to_vec().unwrap();
         assert!(backward.iter().sum::<f64>().abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn pooling_matches_binarybrain4_layout_and_backward() {
+        let input = FrameBuffer::from_values(
+            1,
+            vec![1, 2, 4],
+            DType::F32,
+            vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
+            true,
+        )
+        .unwrap();
+        let mut max_pool = MaxPooling2d::new(2, 2).unwrap();
+        let max_output = max_pool.forward(&input).unwrap();
+        assert_eq!(max_output.node_shape(), &[1, 1, 2]);
+        assert_eq!(max_output.to_vec().unwrap(), vec![6.0, 8.0]);
+        let max_gradient =
+            FrameBuffer::from_values(1, vec![1, 1, 2], DType::F32, vec![10.0, 20.0], true).unwrap();
+        assert_eq!(
+            max_pool.backward(&max_gradient).unwrap().to_vec().unwrap(),
+            vec![0.0, 0.0, 0.0, 0.0, 0.0, 10.0, 0.0, 20.0]
+        );
+
+        let mut average_pool = AveragePooling2d::new(2, 2).unwrap();
+        let average_output = average_pool.forward(&input).unwrap();
+        assert_eq!(average_output.to_vec().unwrap(), vec![3.5, 5.5]);
+        assert_eq!(
+            average_pool
+                .backward(&max_gradient)
+                .unwrap()
+                .to_vec()
+                .unwrap(),
+            vec![2.5, 2.5, 5.0, 5.0, 2.5, 2.5, 5.0, 5.0]
+        );
     }
 }
