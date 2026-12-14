@@ -1,7 +1,8 @@
 use crate::loss::LossSoftmaxCrossEntropy;
 use crate::metrics::MetricsCategoricalAccuracy;
 use crate::models::{
-    AveragePooling2d, DenseAffine, MaxPooling2d, ReLU, Reshape, Sigmoid, Softmax, UpSampling2d,
+    AveragePooling2d, Convolution2d, DenseAffine, MaxPooling2d, ReLU, Reshape, Sigmoid, Softmax,
+    UpSampling2d,
 };
 use crate::operators::{BinaryToReal, DifferentiableLut, FrameBufferOperator, RealToBinary};
 use crate::optimizer::OptimizerAdam;
@@ -461,6 +462,10 @@ pub struct PyReshape {
 pub struct PyUpSampling {
     inner: UpSampling2d,
 }
+#[pyclass(name = "Convolution2d")]
+pub struct PyConvolution2d {
+    inner: Convolution2d,
+}
 
 #[pymethods]
 impl PyDifferentiableLut {
@@ -906,6 +911,84 @@ impl PyUpSampling {
     }
 }
 
+#[pymethods]
+impl PyConvolution2d {
+    #[new]
+    #[pyo3(signature = (input_channels, output_channels, filter_height, filter_width, stride_height=1, stride_width=1, padding="valid"))]
+    fn new(
+        input_channels: usize,
+        output_channels: usize,
+        filter_height: usize,
+        filter_width: usize,
+        stride_height: usize,
+        stride_width: usize,
+        padding: &str,
+    ) -> PyResult<Self> {
+        Ok(Self {
+            inner: Convolution2d::with_stride(
+                input_channels,
+                output_channels,
+                filter_height,
+                filter_width,
+                stride_height,
+                stride_width,
+                padding,
+            )
+            .map_err(convert_error)?,
+        })
+    }
+
+    fn output_shape(&self) -> Option<Vec<usize>> {
+        self.inner.output_shape()
+    }
+
+    fn weights(&self) -> Vec<f32> {
+        self.inner.weights().to_vec()
+    }
+
+    fn bias(&self) -> Vec<f32> {
+        self.inner.bias().to_vec()
+    }
+
+    fn set_parameters(&mut self, weights: Vec<f32>, bias: Vec<f32>) -> PyResult<()> {
+        self.inner
+            .set_parameters(weights, bias)
+            .map_err(convert_error)
+    }
+
+    fn gradients(&self) -> (Vec<f32>, Vec<f32>) {
+        let (weights, bias) = self.inner.gradients();
+        (weights.to_vec(), bias.to_vec())
+    }
+
+    fn zero_grad(&mut self) {
+        self.inner.zero_grad();
+    }
+
+    fn step(&mut self, learning_rate: f32) {
+        self.inner.step(learning_rate);
+    }
+
+    fn forward(&mut self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        Ok(PyFrameBuffer {
+            inner: self.inner.forward(&input.inner).map_err(convert_error)?,
+        })
+    }
+
+    fn __call__(&mut self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        self.forward(input)
+    }
+
+    fn backward(&mut self, gradient: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        Ok(PyFrameBuffer {
+            inner: self
+                .inner
+                .backward(&gradient.inner)
+                .map_err(convert_error)?,
+        })
+    }
+}
+
 #[pymodule]
 fn binarybrain5(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyTensor>()?;
@@ -924,5 +1007,6 @@ fn binarybrain5(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyAveragePooling>()?;
     m.add_class::<PyReshape>()?;
     m.add_class::<PyUpSampling>()?;
+    m.add_class::<PyConvolution2d>()?;
     Ok(())
 }

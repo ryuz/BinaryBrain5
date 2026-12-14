@@ -8,6 +8,7 @@
 | DenseAffine / ReLU / Sigmoid / Softmax | Rust/Python の CPU forward/backward を実装 |
 | MaxPooling / AveragePooling | `[channels, height, width]` の CPU 2D pooling を実装 |
 | Reshape / UpSampling | CPU の形状変換と 2D nearest-neighbor 拡大を実装 |
+| Convolution2d | CPU の f32 valid/same 畳み込みと backward を実装 |
 | Loss / Metrics / Adam | Softmax Cross Entropy、Categorical Accuracy、LUT 更新を実装 |
 | CUDA | FP32 加算と LUT forward/backward を実装 |
 | Python / NumPy | PyO3/maturin と NumPy 変換を実装 |

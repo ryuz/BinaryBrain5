@@ -229,6 +229,310 @@ impl DenseAffine {
     }
 }
 
+/// CPU 2D convolution over `[channels, height, width]` node shapes.
+pub struct Convolution2d {
+    input_channels: usize,
+    output_channels: usize,
+    filter_height: usize,
+    filter_width: usize,
+    stride_height: usize,
+    stride_width: usize,
+    padding: String,
+    weights: Vec<f32>,
+    bias: Vec<f32>,
+    grad_weights: Vec<f32>,
+    grad_bias: Vec<f32>,
+    input_shape: Option<[usize; 3]>,
+    cached_input: Option<FrameBuffer>,
+}
+
+impl Convolution2d {
+    pub fn new(
+        input_channels: usize,
+        output_channels: usize,
+        filter_height: usize,
+        filter_width: usize,
+    ) -> Result<Self, ModelError> {
+        Self::with_stride(
+            input_channels,
+            output_channels,
+            filter_height,
+            filter_width,
+            1,
+            1,
+            "valid",
+        )
+    }
+
+    pub fn with_stride(
+        input_channels: usize,
+        output_channels: usize,
+        filter_height: usize,
+        filter_width: usize,
+        stride_height: usize,
+        stride_width: usize,
+        padding: &str,
+    ) -> Result<Self, ModelError> {
+        if input_channels == 0
+            || output_channels == 0
+            || filter_height == 0
+            || filter_width == 0
+            || stride_height == 0
+            || stride_width == 0
+        {
+            return Err(ModelError::InvalidParameter(
+                "Convolution2d dimensions must be nonzero",
+            ));
+        }
+        if padding != "valid" && padding != "same" {
+            return Err(ModelError::InvalidParameter(
+                "Convolution2d padding must be 'valid' or 'same'",
+            ));
+        }
+        let weight_size = output_channels * input_channels * filter_height * filter_width;
+        Ok(Self {
+            input_channels,
+            output_channels,
+            filter_height,
+            filter_width,
+            stride_height,
+            stride_width,
+            padding: padding.to_owned(),
+            weights: vec![0.0; weight_size],
+            bias: vec![0.0; output_channels],
+            grad_weights: vec![0.0; weight_size],
+            grad_bias: vec![0.0; output_channels],
+            input_shape: None,
+            cached_input: None,
+        })
+    }
+
+    pub fn output_shape(&self) -> Option<Vec<usize>> {
+        self.input_shape.map(|[_, height, width]| {
+            let (output_height, output_width) = self.output_dimensions(height, width);
+            vec![self.output_channels, output_height, output_width]
+        })
+    }
+
+    pub fn weights(&self) -> &[f32] {
+        &self.weights
+    }
+
+    pub fn bias(&self) -> &[f32] {
+        &self.bias
+    }
+
+    pub fn gradients(&self) -> (&[f32], &[f32]) {
+        (&self.grad_weights, &self.grad_bias)
+    }
+
+    pub fn set_parameters(&mut self, weights: Vec<f32>, bias: Vec<f32>) -> Result<(), ModelError> {
+        if weights.len() != self.weights.len() || bias.len() != self.bias.len() {
+            return Err(ModelError::InvalidParameter(
+                "Convolution2d parameter length does not match layer shape",
+            ));
+        }
+        self.weights = weights;
+        self.bias = bias;
+        Ok(())
+    }
+
+    pub fn zero_grad(&mut self) {
+        self.grad_weights.fill(0.0);
+        self.grad_bias.fill(0.0);
+    }
+
+    pub fn step(&mut self, learning_rate: f32) {
+        for (weight, gradient) in self.weights.iter_mut().zip(&self.grad_weights) {
+            *weight -= learning_rate * gradient;
+        }
+        for (bias, gradient) in self.bias.iter_mut().zip(&self.grad_bias) {
+            *bias -= learning_rate * gradient;
+        }
+    }
+
+    fn output_dimensions(&self, height: usize, width: usize) -> (usize, usize) {
+        if self.padding == "same" {
+            (
+                height.div_ceil(self.stride_height),
+                width.div_ceil(self.stride_width),
+            )
+        } else {
+            (
+                (height.saturating_sub(self.filter_height) + self.stride_height)
+                    / self.stride_height,
+                (width.saturating_sub(self.filter_width) + self.stride_width) / self.stride_width,
+            )
+        }
+    }
+
+    fn padding_before(&self, input: usize, filter: usize, stride: usize, output: usize) -> usize {
+        if self.padding == "same" {
+            let total = (output.saturating_sub(1) * stride + filter).saturating_sub(input);
+            total / 2
+        } else {
+            0
+        }
+    }
+
+    fn weight_index(&self, output: usize, input: usize, y: usize, x: usize) -> usize {
+        (((output * self.input_channels + input) * self.filter_height + y) * self.filter_width) + x
+    }
+
+    pub fn forward(&mut self, input: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
+        require_f32(input)?;
+        if input.node_shape().len() != 3 || input.node_shape()[0] != self.input_channels {
+            return Err(ModelError::ShapeMismatch);
+        }
+        let input_shape = [
+            input.node_shape()[0],
+            input.node_shape()[1],
+            input.node_shape()[2],
+        ];
+        let (output_height, output_width) = self.output_dimensions(input_shape[1], input_shape[2]);
+        if output_height == 0 || output_width == 0 {
+            return Err(ModelError::ShapeMismatch);
+        }
+        let pad_y = self.padding_before(
+            input_shape[1],
+            self.filter_height,
+            self.stride_height,
+            output_height,
+        );
+        let pad_x = self.padding_before(
+            input_shape[2],
+            self.filter_width,
+            self.stride_width,
+            output_width,
+        );
+        let input_values = input.to_vec()?;
+        let mut output = Vec::with_capacity(
+            input.frame_size() * self.output_channels * output_height * output_width,
+        );
+        for frame in 0..input.frame_size() {
+            for output_channel in 0..self.output_channels {
+                for output_y in 0..output_height {
+                    for output_x in 0..output_width {
+                        let mut value = self.bias[output_channel];
+                        for input_channel in 0..self.input_channels {
+                            for filter_y in 0..self.filter_height {
+                                let y = output_y * self.stride_height + filter_y;
+                                if y < pad_y || y - pad_y >= input_shape[1] {
+                                    continue;
+                                }
+                                for filter_x in 0..self.filter_width {
+                                    let x = output_x * self.stride_width + filter_x;
+                                    if x < pad_x || x - pad_x >= input_shape[2] {
+                                        continue;
+                                    }
+                                    let input_node = (input_channel * input_shape[1] + y - pad_y)
+                                        * input_shape[2]
+                                        + x
+                                        - pad_x;
+                                    value += self.weights[self.weight_index(
+                                        output_channel,
+                                        input_channel,
+                                        filter_y,
+                                        filter_x,
+                                    )] * input_values
+                                        [frame * input.node_size() + input_node]
+                                        as f32;
+                                }
+                            }
+                        }
+                        output.push(value as f64);
+                    }
+                }
+            }
+        }
+        self.input_shape = Some(input_shape);
+        self.cached_input = Some(input.deep_clone()?);
+        output_buffer_with_shape(
+            input.frame_size(),
+            vec![self.output_channels, output_height, output_width],
+            output,
+            input.is_device_available(),
+        )
+    }
+
+    pub fn backward(&mut self, gradient: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
+        require_f32(gradient)?;
+        let input = self
+            .cached_input
+            .as_ref()
+            .ok_or(ModelError::MissingForwardState)?;
+        let input_shape = self.input_shape.ok_or(ModelError::MissingForwardState)?;
+        let (output_height, output_width) = self.output_dimensions(input_shape[1], input_shape[2]);
+        if gradient.frame_size() != input.frame_size()
+            || gradient.node_shape() != [self.output_channels, output_height, output_width]
+        {
+            return Err(ModelError::ShapeMismatch);
+        }
+        let pad_y = self.padding_before(
+            input_shape[1],
+            self.filter_height,
+            self.stride_height,
+            output_height,
+        );
+        let pad_x = self.padding_before(
+            input_shape[2],
+            self.filter_width,
+            self.stride_width,
+            output_width,
+        );
+        let input_values = input.to_vec()?;
+        let gradient_values = gradient.to_vec()?;
+        let mut input_gradient = vec![0.0; input.frame_size() * input.node_size()];
+        for frame in 0..input.frame_size() {
+            for output_channel in 0..self.output_channels {
+                for output_y in 0..output_height {
+                    for output_x in 0..output_width {
+                        let output_node =
+                            (output_channel * output_height + output_y) * output_width + output_x;
+                        let dy = gradient_values[frame * gradient.node_size() + output_node] as f32;
+                        self.grad_bias[output_channel] += dy;
+                        for input_channel in 0..self.input_channels {
+                            for filter_y in 0..self.filter_height {
+                                let y = output_y * self.stride_height + filter_y;
+                                if y < pad_y || y - pad_y >= input_shape[1] {
+                                    continue;
+                                }
+                                for filter_x in 0..self.filter_width {
+                                    let x = output_x * self.stride_width + filter_x;
+                                    if x < pad_x || x - pad_x >= input_shape[2] {
+                                        continue;
+                                    }
+                                    let input_node = (input_channel * input_shape[1] + y - pad_y)
+                                        * input_shape[2]
+                                        + x
+                                        - pad_x;
+                                    let weight_index = self.weight_index(
+                                        output_channel,
+                                        input_channel,
+                                        filter_y,
+                                        filter_x,
+                                    );
+                                    let value =
+                                        input_values[frame * input.node_size() + input_node] as f32;
+                                    self.grad_weights[weight_index] += dy * value;
+                                    input_gradient[frame * input.node_size() + input_node] +=
+                                        (dy * self.weights[weight_index]) as f64;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        output_buffer_with_shape(
+            input.frame_size(),
+            input.node_shape().to_vec(),
+            input_gradient,
+            input.is_device_available(),
+        )
+    }
+}
+
 /// Rectified linear activation with a straight derivative at positive inputs.
 #[derive(Default)]
 pub struct ReLU {
@@ -887,6 +1191,53 @@ mod tests {
             layer.gradients().0,
             &[998.0, 1996.0, 2042.0, 4084.0, 3491.0, 6982.0]
         );
+    }
+
+    #[test]
+    fn convolution_matches_binarybrain4_reference_and_backward() {
+        let mut convolution = Convolution2d::new(1, 1, 2, 2).unwrap();
+        convolution
+            .set_parameters(vec![0.1, 0.2, 0.3, 0.4], vec![0.321])
+            .unwrap();
+        let input = FrameBuffer::from_values(
+            1,
+            vec![1, 3, 3],
+            DType::F32,
+            vec![0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9],
+            true,
+        )
+        .unwrap();
+        let output = convolution.forward(&input).unwrap();
+        assert_eq!(output.node_shape(), &[1, 2, 2]);
+        let expected = vec![
+            0.321 + 0.1 * 0.1 + 0.2 * 0.2 + 0.3 * 0.4 + 0.4 * 0.5,
+            0.321 + 0.1 * 0.2 + 0.2 * 0.3 + 0.3 * 0.5 + 0.4 * 0.6,
+            0.321 + 0.1 * 0.4 + 0.2 * 0.5 + 0.3 * 0.7 + 0.4 * 0.8,
+            0.321 + 0.1 * 0.5 + 0.2 * 0.6 + 0.3 * 0.8 + 0.4 * 0.9,
+        ];
+        for (actual, expected) in output.to_vec().unwrap().into_iter().zip(expected) {
+            assert!((actual - expected).abs() < 1.0e-6);
+        }
+
+        let gradient =
+            FrameBuffer::from_values(1, vec![1, 2, 2], DType::F32, vec![1.0; 4], true).unwrap();
+        let input_gradient = convolution.backward(&gradient).unwrap().to_vec().unwrap();
+        for (actual, expected) in input_gradient
+            .into_iter()
+            .zip([0.1, 0.3, 0.2, 0.4, 1.0, 0.6, 0.3, 0.7, 0.4])
+        {
+            assert!((actual - expected).abs() < 1.0e-6);
+        }
+        for (actual, expected) in convolution
+            .gradients()
+            .0
+            .iter()
+            .copied()
+            .zip([1.2, 1.6, 2.4, 2.8])
+        {
+            assert!((actual - expected).abs() < 1.0e-5);
+        }
+        assert!((convolution.gradients().1[0] - 4.0).abs() < 1.0e-6);
     }
 
     #[test]
