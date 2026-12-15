@@ -1,4 +1,4 @@
-//! Dense, convolution, pooling and activation layer kernels.
+//! Dense and activation layer kernels.
 //!
 //! Each wrapper is a unit that can later be replaced by a Rust implementation
 //! (e.g. NVIDIA cuda-oxide) without changing its callers.
@@ -30,79 +30,6 @@ unsafe extern "C" {
         input_size: u64,
         output_size: u64,
     ) -> i32;
-    pub fn bb5_conv2d_forward_f32(
-        input: *const f32,
-        input_stride: u64,
-        output: *mut f32,
-        output_stride: u64,
-        weights: *const f32,
-        bias: *const f32,
-        frames: u64,
-        input_channels: u64,
-        input_height: u64,
-        input_width: u64,
-        output_channels: u64,
-        output_height: u64,
-        output_width: u64,
-        filter_height: u64,
-        filter_width: u64,
-        stride_height: u64,
-        stride_width: u64,
-        pad_y: u64,
-        pad_x: u64,
-    ) -> i32;
-    pub fn bb5_conv2d_backward_f32(
-        input: *const f32,
-        input_stride: u64,
-        gradient: *const f32,
-        gradient_stride: u64,
-        input_gradient: *mut f32,
-        input_gradient_stride: u64,
-        grad_weights: *mut f32,
-        grad_bias: *mut f32,
-        weights: *const f32,
-        frames: u64,
-        input_channels: u64,
-        input_height: u64,
-        input_width: u64,
-        output_channels: u64,
-        output_height: u64,
-        output_width: u64,
-        filter_height: u64,
-        filter_width: u64,
-        stride_height: u64,
-        stride_width: u64,
-        pad_y: u64,
-        pad_x: u64,
-    ) -> i32;
-    pub fn bb5_adam_update_f32(
-        table: *mut f32,
-        gradient: *mut f32,
-        first_moment: *mut f32,
-        second_moment: *mut f32,
-        size: u64,
-        learning_rate: f32,
-        beta1: f32,
-        beta2: f32,
-        correction1: f32,
-        correction2: f32,
-        epsilon: f32,
-    ) -> i32;
-    pub fn bb5_max_pooling2d_forward_f32(
-        input: *const f32,
-        input_stride: u64,
-        output: *mut f32,
-        output_stride: u64,
-        argmax: *mut f32,
-        frames: u64,
-        channels: u64,
-        input_height: u64,
-        input_width: u64,
-        output_height: u64,
-        output_width: u64,
-        filter_height: u64,
-        filter_width: u64,
-    ) -> i32;
     pub fn bb5_relu_forward_f32(
         input: *const f32,
         input_stride: u64,
@@ -120,18 +47,5 @@ unsafe extern "C" {
         output_stride: u64,
         frames: u64,
         nodes: u64,
-    ) -> i32;
-    pub fn bb5_max_pooling2d_backward_f32(
-        gradient: *const f32,
-        gradient_stride: u64,
-        input_gradient: *mut f32,
-        input_gradient_stride: u64,
-        argmax: *const f32,
-        frames: u64,
-        channels: u64,
-        input_height: u64,
-        input_width: u64,
-        output_height: u64,
-        output_width: u64,
     ) -> i32;
 }

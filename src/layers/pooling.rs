@@ -1,38 +1,58 @@
-//! BinaryBrain4 compatible binary `MaxPooling`.
+//! BinaryBrain4 compatible `MaxPooling`.
 //!
 //! Input node shape is `[channels, height, width]`; windows do not overlap
 //! and the output size is rounded up (`ceil(h / fh)`), as BinaryBrain4.
 //!
-//! For binary values the forward pass is a logical OR. Backward follows
-//! BinaryBrain4's `BIT` implementation: the gradient goes to the first input
-//! of the window (raster order) that is `1`; when every input is `0` the
-//! gradient is dropped.
+//! The forward pass is the window maximum (a logical OR for `0` / `1`
+//! values). Backward follows BinaryBrain4's two implementations:
+//!
+//! - FP32 (default): the gradient goes to the first maximum of the window
+//!   (raster order).
+//! - binary (`fw_dtype = BIT` in BinaryBrain4, [`MaxPooling::with_binary`]):
+//!   the gradient goes to the first input that is `1`; when every input is
+//!   `0` the gradient is dropped.
 
 use super::differentiable_lut::zeroed;
 use super::parallel::{SharedMut, for_frame_ranges};
-use super::{Layer, LutError, require_f32};
+use super::{Layer, LayerError, require_f32};
 use crate::tensor::{DType, FrameBuffer};
 
 pub struct MaxPooling {
     filter_h: usize,
     filter_w: usize,
+    binary: bool,
     input_shape: Vec<usize>,
     saved_input: Option<FrameBuffer>,
 }
 
 impl MaxPooling {
-    pub fn new(filter_h: usize, filter_w: usize) -> Result<Self, LutError> {
+    pub fn new(filter_h: usize, filter_w: usize) -> Result<Self, LayerError> {
         if filter_h == 0 || filter_w == 0 {
-            return Err(LutError::InvalidParameter(
+            return Err(LayerError::InvalidParameter(
                 "filter size must be nonzero".into(),
             ));
         }
         Ok(Self {
             filter_h,
             filter_w,
+            binary: false,
             input_shape: Vec::new(),
             saved_input: None,
         })
+    }
+
+    /// Binary (BinaryBrain4 `BIT`) backward semantics.
+    pub fn with_binary(mut self, binary: bool) -> Self {
+        self.binary = binary;
+        self
+    }
+
+    pub fn is_binary(&self) -> bool {
+        self.binary
+    }
+
+    pub fn filter_size(&self) -> (usize, usize) {
+        (self.filter_h, self.filter_w)
     }
 
     fn dims(&self) -> (usize, usize, usize, usize, usize) {
@@ -56,9 +76,9 @@ impl Layer for MaxPooling {
         "MaxPooling"
     }
 
-    fn set_input_shape(&mut self, input_shape: &[usize]) -> Result<Vec<usize>, LutError> {
+    fn set_input_shape(&mut self, input_shape: &[usize]) -> Result<Vec<usize>, LayerError> {
         if input_shape.len() != 3 {
-            return Err(LutError::InvalidParameter(
+            return Err(LayerError::InvalidParameter(
                 "MaxPooling input shape must be [channels, height, width]".into(),
             ));
         }
@@ -67,7 +87,7 @@ impl Layer for MaxPooling {
         Ok(vec![c, oh, ow])
     }
 
-    fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LutError> {
+    fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LayerError> {
         require_f32(input)?;
         let output_shape = self.set_input_shape(input.node_shape())?;
         let (channels, h, w, oh, ow) = self.dims();
@@ -129,17 +149,18 @@ impl Layer for MaxPooling {
         Ok(output)
     }
 
-    fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LutError> {
+    fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
         let input = self
             .saved_input
             .take()
-            .ok_or(LutError::NoForwardState("MaxPooling"))?;
+            .ok_or(LayerError::NoForwardState("MaxPooling"))?;
         require_f32(grad_output)?;
         let (channels, h, w, oh, ow) = self.dims();
         let (fh, fw) = (self.filter_h, self.filter_w);
+        let binary = self.binary;
         let frames = input.frame_size();
         if grad_output.frame_size() != frames || grad_output.node_size() != channels * oh * ow {
-            return Err(LutError::ShapeMismatch {
+            return Err(LayerError::ShapeMismatch {
                 expected: vec![frames, channels * oh * ow],
                 actual: vec![grad_output.frame_size(), grad_output.node_size()],
             });
@@ -163,6 +184,7 @@ impl Layer for MaxPooling {
                     w as u64,
                     fh as u64,
                     fw as u64,
+                    i32::from(self.binary),
                     frames as u64,
                 )
             })?;
@@ -180,17 +202,26 @@ impl Layer for MaxPooling {
                                     let out_node = (c * oh + oy) * ow + ox;
                                     for frame in range.clone() {
                                         let g = dy[out_node * dy_stride + frame];
-                                        'window: for iy in oy * fh..((oy + 1) * fh).min(h) {
+                                        let mut arg = usize::MAX;
+                                        let mut best = f32::MIN;
+                                        for iy in oy * fh..((oy + 1) * fh).min(h) {
                                             for ix in ox * fw..((ox + 1) * fw).min(w) {
                                                 let node = (c * h + iy) * w + ix;
-                                                if x[node * x_stride + frame] > 0.5 {
-                                                    // SAFETY: each worker writes its own frames.
-                                                    unsafe {
-                                                        dx.write(node * dx_stride + frame, g)
-                                                    };
-                                                    break 'window;
+                                                let v = x[node * x_stride + frame];
+                                                let take = if binary {
+                                                    arg == usize::MAX && v > 0.5
+                                                } else {
+                                                    v > best
+                                                };
+                                                if take {
+                                                    best = v;
+                                                    arg = node;
                                                 }
                                             }
+                                        }
+                                        if arg != usize::MAX {
+                                            // SAFETY: each worker writes its own frames.
+                                            unsafe { dx.write(arg * dx_stride + frame, g) };
                                         }
                                     }
                                 }

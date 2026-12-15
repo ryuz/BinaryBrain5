@@ -1,4 +1,4 @@
-// Kernels of the BinaryBrain4 compatible LUT network (src/lut).
+// Kernels of the BinaryBrain4 compatible layers (src/layers).
 //
 // Frame buffers are F32 `[node][stride]` (binary values are 0.0 / 1.0).
 // All kernels run on bb5_cuda_stream() and return cudaGetLastError().
@@ -149,7 +149,7 @@ __global__ void average_lut_backward_kernel(
 }
 
 // ---------------------------------------------------------------------------
-// MaxPooling (binary semantics, non-overlapping windows, ceil output size)
+// MaxPooling (non-overlapping windows, ceil output size)
 // ---------------------------------------------------------------------------
 
 struct PoolShape {
@@ -176,7 +176,7 @@ __global__ void max_pooling_forward_kernel(
 
 __global__ void max_pooling_backward_kernel(
     const float* x, u64 x_stride, const float* dy, u64 dy_stride,
-    float* dx, u64 dx_stride, PoolShape s, u64 frames)
+    float* dx, u64 dx_stride, PoolShape s, int binary, u64 frames)
 {
     const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
     const u64 out_node = blockIdx.y;
@@ -185,19 +185,45 @@ __global__ void max_pooling_backward_kernel(
     const u64 oy = (out_node / s.ow) % s.oh;
     const u64 ox = out_node % s.ow;
     const float g = dy[out_node * dy_stride + frame];
-    bool taken = false;
+    // FP32: the first maximum (raster order) takes the gradient.
+    // BIT: the first 1 takes it; an all-zero window drops it.
+    u64 arg_node = ~0ull;
+    float best = -3.402823466e+38f;
+    for (u64 iy = oy * s.fh; iy < min((oy + 1) * s.fh, s.h); ++iy) {
+        for (u64 ix = ox * s.fw; ix < min((ox + 1) * s.fw, s.w); ++ix) {
+            const u64 node = (c * s.h + iy) * s.w + ix;
+            const float v = x[node * x_stride + frame];
+            if (binary ? (arg_node == ~0ull && v > 0.5f) : (v > best)) {
+                best = v;
+                arg_node = node;
+            }
+        }
+    }
     // Every input pixel belongs to exactly one window, so all of dx is written.
     for (u64 iy = oy * s.fh; iy < min((oy + 1) * s.fh, s.h); ++iy) {
         for (u64 ix = ox * s.fw; ix < min((ox + 1) * s.fw, s.w); ++ix) {
             const u64 node = (c * s.h + iy) * s.w + ix;
-            float value = 0.0f;
-            if (!taken && x[node * x_stride + frame] > 0.5f) {
-                value = g;
-                taken = true;
-            }
-            dx[node * dx_stride + frame] = value;
+            dx[node * dx_stride + frame] = node == arg_node ? g : 0.0f;
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Adam (BinaryBrain4 update rule); clears the gradient
+// ---------------------------------------------------------------------------
+
+__global__ void adam_kernel(float* p, float* g, float* m, float* v, u64 n, float lr_t,
+                            float beta1, float beta2)
+{
+    const u64 i = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const float grad = g[i];
+    const float mi = m[i] + (1.0f - beta1) * (grad - m[i]);
+    const float vi = v[i] + (1.0f - beta2) * (grad * grad - v[i]);
+    m[i] = mi;
+    v[i] = vi;
+    p[i] -= lr_t * mi / (sqrtf(vi) + 1.0e-7f);
+    g[i] = 0.0f;
 }
 
 // ---------------------------------------------------------------------------
@@ -436,13 +462,13 @@ int bb5_lut_max_pooling_forward(const float* x, u64 x_stride, float* y, u64 y_st
 
 int bb5_lut_max_pooling_backward(const float* x, u64 x_stride, const float* dy, u64 dy_stride,
                                  float* dx, u64 dx_stride, u64 channels, u64 h, u64 w, u64 fh,
-                                 u64 fw, u64 frames)
+                                 u64 fw, int binary, u64 frames)
 {
     const PoolShape s{channels, h, w, fh, fw, (h + fh - 1) / fh, (w + fw - 1) / fw};
     if (frames == 0) return 0;
     max_pooling_backward_kernel<<<grid_2d(frames, channels * s.oh * s.ow), kThreads, 0,
                                   bb5_cuda_stream()>>>(
-        x, x_stride, dy, dy_stride, dx, dx_stride, s, frames);
+        x, x_stride, dy, dy_stride, dx, dx_stride, s, binary, frames);
     return launch_status();
 }
 
@@ -521,6 +547,15 @@ int bb5_lut_binary_to_real_backward(const float* dy, u64 dy_stride, float* dx, u
     if (nodes == 0 || frames == 0) return 0;
     binary_to_real_backward_kernel<<<grid_2d(frames, nodes), kThreads, 0, bb5_cuda_stream()>>>(
         dy, dy_stride, dx, dx_stride, frames, m);
+    return launch_status();
+}
+
+int bb5_layers_adam_update(float* params, float* grads, float* m, float* v, u64 n, float lr_t,
+                           float beta1, float beta2)
+{
+    if (n == 0) return 0;
+    adam_kernel<<<static_cast<unsigned>((n + kThreads - 1) / kThreads), kThreads, 0,
+                  bb5_cuda_stream()>>>(params, grads, m, v, n, lr_t, beta1, beta2);
     return launch_status();
 }
 

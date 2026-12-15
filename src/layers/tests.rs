@@ -1,4 +1,4 @@
-//! Tests of the BinaryBrain4 compatible LUT layers.
+//! Tests of the BinaryBrain4 compatible layers.
 
 use super::*;
 use crate::tensor::{DType, FrameBuffer};
@@ -79,7 +79,7 @@ fn average_lut_is_a_strict_majority_vote() {
 
 #[test]
 fn max_pooling_follows_binarybrain4_bit_semantics() {
-    let mut layer = MaxPooling::new(2, 2).unwrap();
+    let mut layer = MaxPooling::new(2, 2).unwrap().with_binary(true);
     // 1 channel, 3x3 -> ceil -> 2x2 output.
     #[rustfmt::skip]
     let x = [
@@ -100,6 +100,31 @@ fn max_pooling_follows_binarybrain4_bit_semantics() {
         0.0, 1.0, 0.0,
         0.0, 0.0, 0.0,
         0.0, 0.0, 0.0,
+    ];
+    assert_eq!(dx, expected.to_vec());
+}
+
+#[test]
+fn max_pooling_follows_binarybrain4_fp32_semantics() {
+    let mut layer = MaxPooling::new(2, 2).unwrap();
+    // 1 channel, 2x4 -> 1x2 output.
+    #[rustfmt::skip]
+    let x = [
+        1.0, 2.0, 0.0, 0.0,
+        5.0, 6.0, 0.0, 0.0,
+    ];
+    let y = values(&layer.forward(&buffer(1, &[1, 2, 4], &x), true).unwrap());
+    assert_eq!(y, vec![6.0, 0.0]);
+    let dx = values(
+        &layer
+            .backward(&buffer(1, &[1, 1, 2], &[10.0, 20.0]))
+            .unwrap(),
+    );
+    // Gradient to the first maximum, also for an all-zero window.
+    #[rustfmt::skip]
+    let expected = [
+        0.0, 0.0, 20.0, 0.0,
+        0.0, 10.0, 0.0, 0.0,
     ];
     assert_eq!(dx, expected.to_vec());
 }
@@ -399,7 +424,7 @@ fn adam_matches_binarybrain4_update_and_clears_gradients() {
     layer.backward(&buffer(1, &[1], &[1.0])).unwrap();
     let grads = layer.dw().to_vec();
     let mut adam = OptimizerAdam::default();
-    adam.update(&mut layer);
+    adam.update(&mut layer).unwrap();
     // First step: lr_t = lr * sqrt(1 - b2) / (1 - b1), m = 0.1 g, v = 0.001 g^2.
     let lr_t = 0.001f32 * (1.0f32 - 0.999).sqrt() / (1.0 - 0.9);
     for (w, g) in layer.w().iter().zip(&grads) {
@@ -409,6 +434,129 @@ fn adam_matches_binarybrain4_update_and_clears_gradients() {
         assert!((w - expected).abs() < 1.0e-7);
     }
     assert!(layer.dw().iter().all(|&g| g == 0.0));
+}
+
+#[test]
+fn fp32_convolution_with_dense_affine_matches_reference() {
+    // BinaryBrain4's FP32 CNN: Convolution2d(DenseAffine).
+    let mut dense = crate::models::DenseAffine::new(4, 1).unwrap();
+    dense
+        .set_parameters(vec![0.1, 0.2, 0.3, 0.4], vec![0.321])
+        .unwrap();
+    let dense = Shared::new(dense);
+    let mut conv = Convolution2d::new(Box::new(dense.clone()), 2, 2).unwrap();
+    let x = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9];
+    let y = conv.forward(&buffer(1, &[1, 3, 3], &x), true).unwrap();
+    assert_eq!(y.node_shape(), &[1, 2, 2]);
+    let expected = [
+        0.321 + 0.1 * 0.1 + 0.2 * 0.2 + 0.3 * 0.4 + 0.4 * 0.5,
+        0.321 + 0.1 * 0.2 + 0.2 * 0.3 + 0.3 * 0.5 + 0.4 * 0.6,
+        0.321 + 0.1 * 0.4 + 0.2 * 0.5 + 0.3 * 0.7 + 0.4 * 0.8,
+        0.321 + 0.1 * 0.5 + 0.2 * 0.6 + 0.3 * 0.8 + 0.4 * 0.9,
+    ];
+    assert_close("y", &values(&y), &expected, 1.0e-6);
+    let dx = conv.backward(&buffer(1, &[1, 2, 2], &[1.0; 4])).unwrap();
+    assert_close(
+        "dx",
+        &values(&dx),
+        &[0.1, 0.3, 0.2, 0.4, 1.0, 0.6, 0.3, 0.7, 0.4],
+        1.0e-6,
+    );
+    let (dw, db) = dense.lock().gradients().unwrap();
+    assert_close("dW", &dw, &[1.2, 1.6, 2.4, 2.8], 1.0e-5);
+    assert_close("db", &db, &[4.0], 1.0e-6);
+}
+
+#[test]
+fn dense_affine_is_initialized_by_input_shape() {
+    let mut dense = crate::models::DenseAffine::with_output_shape(vec![2, 3]).unwrap();
+    assert_eq!(dense.set_input_shape(&[4, 5]).unwrap(), vec![2, 3]);
+    let k = (1.0f32 / 20.0).sqrt();
+    let w = dense.weights().unwrap();
+    assert_eq!(w.len(), 6 * 20);
+    assert!(w.iter().all(|v| v.abs() <= k) && w.iter().any(|&v| v != 0.0));
+    let y = dense
+        .forward(&buffer(2, &[4, 5], &[0.5; 40]), true)
+        .unwrap();
+    assert_eq!(y.node_shape(), &[2, 3]);
+    let dx = dense.backward(&buffer(2, &[2, 3], &[1.0; 12])).unwrap();
+    assert_eq!(dx.node_shape(), &[4, 5]);
+}
+
+/// FP32 CNN in BinaryBrain4 style (Convolution2d over DenseAffine + ReLU).
+#[cfg(feature = "cuda")]
+fn small_fp32_cnn() -> Sequential {
+    use crate::models::{DenseAffine, ReLU, Reshape};
+    let conv = |channels: usize, seed: u64| -> Box<dyn Layer> {
+        Box::new(
+            Convolution2d::new(
+                Box::new(Sequential::from_layers(vec![
+                    Box::new(
+                        DenseAffine::with_output_shape(vec![channels])
+                            .unwrap()
+                            .with_initializer("he", 0.01, seed),
+                    ),
+                    Box::new(ReLU::new()),
+                ])),
+                3,
+                3,
+            )
+            .unwrap(),
+        )
+    };
+    Sequential::from_layers(vec![
+        conv(4, 1),
+        Box::new(MaxPooling::new(2, 2).unwrap()),
+        conv(6, 2),
+        Box::new(Reshape::new(vec![6 * 3 * 3]).unwrap()),
+        Box::new(DenseAffine::with_output_shape(vec![10]).unwrap()),
+    ])
+}
+
+/// CPU and GPU training of an FP32 CNN agree step by step (device Adam,
+/// device parameters, stacked convolutions). This also guards against
+/// stream-ordering races: pooled device buffers must not be reused while
+/// queued kernels still read them.
+#[cfg(feature = "cuda")]
+#[test]
+fn cuda_fp32_cnn_training_matches_cpu() {
+    if !crate::memory::Memory::new(4, false)
+        .unwrap()
+        .is_device_available()
+    {
+        eprintln!("CUDA device not available; skipped");
+        return;
+    }
+    let (frames, shape) = (32usize, [1usize, 12, 12]);
+    let mut nets = [small_fp32_cnn(), small_fp32_cnn()];
+    let mut optimizers = [OptimizerAdam::default(), OptimizerAdam::default()];
+    let mut rng = Lcg(5);
+    for step in 0..6 {
+        let x: Vec<f64> = (0..frames * 144).map(|_| rng.next() as f64).collect();
+        let dy: Vec<f64> = (0..frames * 10)
+            .map(|_| (rng.next() - 0.5) as f64)
+            .collect();
+        let mut results = Vec::new();
+        for (device, (net, optimizer)) in nets.iter_mut().zip(optimizers.iter_mut()).enumerate() {
+            let host_only = device == 0;
+            let input =
+                FrameBuffer::from_values(frames, shape.to_vec(), DType::F32, x.clone(), host_only)
+                    .unwrap();
+            let grad =
+                FrameBuffer::from_values(frames, vec![10], DType::F32, dy.clone(), host_only)
+                    .unwrap();
+            let y = net.forward(&input, true).unwrap();
+            let dx = net.backward(&grad).unwrap();
+            optimizer.update(net).unwrap();
+            let mut params = Vec::new();
+            net.visit_parameters(&mut |p| params.extend(p.to_host().unwrap().0));
+            results.push((values(&y), values(&dx), params));
+        }
+        let (cpu, gpu) = (&results[0], &results[1]);
+        assert_close(&format!("step {step}: y"), &gpu.0, &cpu.0, 1.0e-4);
+        assert_close(&format!("step {step}: dx"), &gpu.1, &cpu.1, 1.0e-4);
+        assert_close(&format!("step {step}: params"), &gpu.2, &cpu.2, 1.0e-4);
+    }
 }
 
 #[cfg(feature = "cuda")]
@@ -438,7 +586,7 @@ fn small_lut_cnn() -> Sequential {
     Sequential::from_layers(vec![
         Box::new(RealToBinary::new(3).unwrap()),
         Box::new(conv1),
-        Box::new(MaxPooling::new(2, 2).unwrap()),
+        Box::new(MaxPooling::new(2, 2).unwrap().with_binary(true)),
         Box::new(conv2),
         Box::new(BinaryToReal::new(3).unwrap()),
     ])
@@ -476,10 +624,10 @@ fn cuda_lut_network_matches_cpu() {
             assert_eq!(y.is_device_available(), !host_only);
             let dx = net.backward(&grad).unwrap();
             let mut grads = Vec::new();
-            net.visit_parameters(&mut |_, g| grads.extend_from_slice(g));
-            optimizer.update(net);
+            net.visit_parameters(&mut |p| grads.extend(p.to_host().unwrap().1));
+            optimizer.update(net).unwrap();
             let mut params = Vec::new();
-            net.visit_parameters(&mut |p, _| params.extend_from_slice(p));
+            net.visit_parameters(&mut |p| params.extend(p.to_host().unwrap().0));
             results.push((values(&y), values(&dx), grads, params));
         }
         let (cpu, gpu) = (&results[0], &results[1]);

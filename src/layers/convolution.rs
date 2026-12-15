@@ -9,7 +9,7 @@
 
 use super::differentiable_lut::zeroed;
 use super::parallel::{SharedMut, for_frame_ranges, map_ranges};
-use super::{Layer, LutError, node_size, require_f32};
+use super::{Layer, LayerError, node_size, require_f32};
 use crate::tensor::{DType, FrameBuffer};
 
 pub struct Convolution2d {
@@ -26,7 +26,11 @@ pub struct Convolution2d {
 }
 
 impl Convolution2d {
-    pub fn new(layer: Box<dyn Layer>, filter_h: usize, filter_w: usize) -> Result<Self, LutError> {
+    pub fn new(
+        layer: Box<dyn Layer>,
+        filter_h: usize,
+        filter_w: usize,
+    ) -> Result<Self, LayerError> {
         Self::with_stride(layer, filter_h, filter_w, 1, 1)
     }
 
@@ -36,9 +40,9 @@ impl Convolution2d {
         filter_w: usize,
         stride_y: usize,
         stride_x: usize,
-    ) -> Result<Self, LutError> {
+    ) -> Result<Self, LayerError> {
         if filter_h == 0 || filter_w == 0 || stride_y == 0 || stride_x == 0 {
-            return Err(LutError::InvalidParameter(
+            return Err(LayerError::InvalidParameter(
                 "filter size and stride must be nonzero".into(),
             ));
         }
@@ -68,7 +72,7 @@ impl Convolution2d {
         vec![self.input_shape[0], self.filter_h, self.filter_w]
     }
 
-    fn im2col(&self, input: &FrameBuffer) -> Result<FrameBuffer, LutError> {
+    fn im2col(&self, input: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
         let (c_size, h, w) = (
             self.input_shape[0],
             self.input_shape[1],
@@ -139,7 +143,7 @@ impl Convolution2d {
         &self,
         grad_col: &FrameBuffer,
         frames: usize,
-    ) -> Result<FrameBuffer, LutError> {
+    ) -> Result<FrameBuffer, LayerError> {
         let (c_size, h, w) = (
             self.input_shape[0],
             self.input_shape[1],
@@ -212,7 +216,7 @@ fn col2im(
     channels: usize,
     pixels: usize,
     output_shape: Vec<usize>,
-) -> Result<FrameBuffer, LutError> {
+) -> Result<FrameBuffer, LayerError> {
     #[cfg(feature = "cuda")]
     if super::device::use_device(input) {
         let output = super::device::device_buffer(frames, &output_shape)?;
@@ -256,7 +260,7 @@ fn col2im_backward(
     frames: usize,
     channels: usize,
     pixels: usize,
-) -> Result<FrameBuffer, LutError> {
+) -> Result<FrameBuffer, LayerError> {
     #[cfg(feature = "cuda")]
     if super::device::use_device(grad_output) {
         let grad_col = super::device::device_buffer(frames * pixels, &[channels])?;
@@ -300,15 +304,15 @@ impl Layer for Convolution2d {
         "Convolution2d"
     }
 
-    fn set_input_shape(&mut self, input_shape: &[usize]) -> Result<Vec<usize>, LutError> {
+    fn set_input_shape(&mut self, input_shape: &[usize]) -> Result<Vec<usize>, LayerError> {
         if input_shape.len() != 3 {
-            return Err(LutError::InvalidParameter(
+            return Err(LayerError::InvalidParameter(
                 "Convolution2d input shape must be [channels, height, width]".into(),
             ));
         }
         let (h, w) = (input_shape[1], input_shape[2]);
         if h < self.filter_h || w < self.filter_w {
-            return Err(LutError::InvalidParameter(format!(
+            return Err(LayerError::InvalidParameter(format!(
                 "input {h}x{w} is smaller than filter {}x{}",
                 self.filter_h, self.filter_w
             )));
@@ -321,7 +325,7 @@ impl Layer for Convolution2d {
         Ok(vec![self.output_channels, self.output_h, self.output_w])
     }
 
-    fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LutError> {
+    fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LayerError> {
         require_f32(input)?;
         if self.input_shape.as_slice() != input.node_shape() {
             self.set_input_shape(input.node_shape())?;
@@ -330,7 +334,7 @@ impl Layer for Convolution2d {
         let col = self.im2col(input)?;
         let sub_output = self.layer.forward(&col, train)?;
         if sub_output.node_size() != self.output_channels {
-            return Err(LutError::ShapeMismatch {
+            return Err(LayerError::ShapeMismatch {
                 expected: vec![self.output_channels],
                 actual: vec![sub_output.node_size()],
             });
@@ -349,17 +353,17 @@ impl Layer for Convolution2d {
         Ok(output)
     }
 
-    fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LutError> {
+    fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
         let frames = self
             .saved_frames
             .take()
-            .ok_or(LutError::NoForwardState("Convolution2d"))?;
+            .ok_or(LayerError::NoForwardState("Convolution2d"))?;
         require_f32(grad_output)?;
         let pixels = self.output_h * self.output_w;
         if grad_output.frame_size() != frames
             || grad_output.node_size() != self.output_channels * pixels
         {
-            return Err(LutError::ShapeMismatch {
+            return Err(LayerError::ShapeMismatch {
                 expected: vec![frames, self.output_channels * pixels],
                 actual: vec![grad_output.frame_size(), grad_output.node_size()],
             });
@@ -369,7 +373,7 @@ impl Layer for Convolution2d {
         self.im2col_backward(&grad_col, frames)
     }
 
-    fn visit_parameters(&mut self, visitor: &mut dyn FnMut(&mut [f32], &mut [f32])) {
+    fn visit_parameters(&mut self, visitor: &mut dyn FnMut(crate::layers::Parameter<'_>)) {
         self.layer.visit_parameters(visitor);
     }
 

@@ -9,11 +9,16 @@ BinaryBrain5 は BinaryBrain4 の設計を Rust と PyO3 を使って再構築�
 - BinaryBrain 互換の CHWN 相当の論理配置を持つ `FrameBuffer`
 - BIT、BINARY、FP16/32/64、符号付き/符号なし整数データ型
 - PyO3 / maturin による Python バインディングと NumPy 変換
-- `RealToBinary`、`DifferentiableLut`、`BinaryToReal`
-- `Sequential`、DenseAffine、Convolution2d、活性化、2D pooling、Reshape、UpSampling の Rust/Python モデル API
-- 非圧縮 MNIST IDX データローダと FrameBuffer batch 変換
-- 損失、正解率、Adam 更新、LUT 勾配と straight-through 学習
-- CUDA feature による FP32 Tensor / FrameBuffer 加算と LUT forward/backward
+- BinaryBrain4 互換の層 API（[docs/layers.md](docs/layers.md)）
+  - LUT ネットワーク: `DifferentiableLut`（BN・2 値化）、`AverageLut`、
+    `RealToBinary`、`BinaryToReal`（BinaryBrain4 と同じ数値仕様）
+  - 汎用: `Sequential`、`Convolution2d`（任意のサブネットワークをフィルタに
+    できるコンテナ）、`MaxPooling`、`OptimizerAdam`
+  - FP32: `DenseAffine`、`ReLU`、`Sigmoid`、`Softmax`、`AveragePooling`、
+    `UpSampling`、`Reshape`
+- 損失（Softmax Cross Entropy）と評価（Categorical Accuracy）
+- MNIST IDX データローダ
+- CUDA feature による GPU 実行（全 LUT 層、DenseAffine、ReLU、損失、評価）
 
 Rust native の利用例、設計、互換性、CUDA、サンプル、既知の制約は
 `docs/` にまとめています。
@@ -74,41 +79,43 @@ NumPy 操作の完全な例:
 python BinaryBrain5/examples/numpy_operations.py
 ```
 
-CPU MNIST Dense 学習:
+## MNIST サンプル
+
+BinaryBrain4 のサンプルと同じネットワーク・設定の学習例です
+（詳細と結果は [docs/samples.md](docs/samples.md)）。
 
 ```bash
-python BinaryBrain5/examples/mnist_dense.py --epochs 1 --train-limit 512 --test-limit 256
+python BinaryBrain5/examples/mnist_lut_cnn.py --data-path ./data                  # LUT-CNN
+python BinaryBrain5/examples/mnist_differentiable_lut_simple.py --data-path ./data # LUT-MLP
+python BinaryBrain5/examples/mnist_dense.py --data-path ./data                    # FP32 MLP
+python BinaryBrain5/examples/mnist_dense_cnn.py --data-path ./data                # FP32 CNN
 ```
 
-## BinaryBrain4 相当 MNIST Differentiable LUT 学習
+`--device cpu` で CPU 実行、`--smoke` で少数データの動作確認になります。
 
-`MnistDifferentiableLutSimple.py` 相当の 6-bit LUT 構成、AverageLut、
-frame modulation、BinaryToReal を実装しています。CPU で smoke test を実行でき、
-CUDA 対応 wheel と GPU がある場合は同じコードで GPU 実行できます。
+BinaryBrain4 のコードは `import binarybrain5 as bb` に置き換えるだけで動く
+ように、クラス名と引数を BinaryBrain4 に合わせています。
 
-```bash
-python BinaryBrain5/examples/mnist_differentiable_lut.py \
-  --epochs 1 --batch-size 64 --smoke --smoke-samples 128
-```
+```python
+import binarybrain5 as bb
 
-CUDA を必須にする場合は `--require-cuda` を指定します。
+net = bb.Sequential([
+    bb.RealToBinary(frame_modulation_size=15),
+    bb.DifferentiableLut([6 * 6 * 64]),
+    bb.DifferentiableLut([6 * 64]),
+    bb.DifferentiableLut([64]),
+    bb.DifferentiableLut([6 * 6 * 10]),
+    bb.DifferentiableLut([6 * 10]),
+    bb.DifferentiableLut([10]),
+    bb.BinaryToReal(frame_integration_size=15),
+])
+net.set_input_shape([1, 28, 28])
 
-torchvision と DataLoader を使うVer4風の独立サンプルもあります。
+loss = bb.LossSoftmaxCrossEntropy()
+optimizer = bb.OptimizerAdam()
+optimizer.set_variables(net.get_parameters(), net.get_gradients())
 
-```bash
-python BinaryBrain5/examples/mnist_differentiable_lut_torchvision.py \
-  --epochs 4 --batch-size 64 --workers 2 --require-cuda
-```
-
-このサンプルはPyTorchのCUDAメモリを使用せず、torchvisionをデータセット取得と
-DataLoaderにのみ使用します。
-
-## MNIST CNN 学習
-
-`Convolution2d`、ReLU、MaxPooling、Reshape、Dense を組み合わせた CUDA 対応の
-CNN サンプルです。
-
-```bash
-python BinaryBrain5/examples/mnist_differentiable_lut_cnn.py \
-  --epochs 1 --batch-size 64 --workers 2 --require-cuda
+y = net.forward(x_buf, train=True)
+net.backward(loss.calculate(y, t_buf))
+optimizer.update()
 ```

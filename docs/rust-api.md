@@ -7,29 +7,32 @@ cargo run --manifest-path BinaryBrain5/Cargo.toml --example native_tensor
 cargo run --manifest-path BinaryBrain5/Cargo.toml --example native_lut
 ```
 
-crate の主要な公開型は `Memory`、`Tensor`、`FrameBuffer`、`DType`、LUT
-演算子、損失、評価、Adam である。Python は必要なく、`native_tensor` と
+crate の主要な公開型は `Memory`、`Tensor`、`FrameBuffer`、`DType`、層
+（`Layer` と各層）、損失、評価、`OptimizerAdam` である。Python は必要なく、`native_tensor` と
 `native_lut` は Rust だけで実行できる。
 
-モデルを連結する場合は `Sequential` に layer を追加し、`forward` と
-`backward` を呼び出す。backward は追加順の逆順で実行される。
+層は BinaryBrain4 と同じ `Layer` トレイト（`set_input_shape`、
+`forward(x, train)`、`backward(dy)`、`visit_parameters`）を実装する。
+`Sequential` に並べると forward は順に、backward は逆順に実行される。
 
 ```rust
-use binarybrain5::{FrameBuffer, Sequential};
+use binarybrain5::{DenseAffine, Layer, OptimizerAdam, ReLU, Sequential};
 
-let mut model = Sequential::new();
-model.add_dense(4, 8, Some(1))?;
-model.add_relu();
-model.add_dense(8, 2, Some(2))?;
-let output = model.forward(&input)?;
-model.zero_grad();
-let input_gradient = model.backward(&output_gradient)?;
-model.step_adam(0.001, 0.9, 0.999)?; // または SGD: model.step(0.001)?;
+let mut net = Sequential::from_layers(vec![
+    Box::new(DenseAffine::with_output_shape(vec![8])?),
+    Box::new(ReLU::new()),
+    Box::new(DenseAffine::with_output_shape(vec![2])?),
+]);
+net.set_input_shape(&[4])?;
+let mut optimizer = OptimizerAdam::default();
+let output = net.forward(&input, true)?;
+net.backward(&output_gradient)?;
+optimizer.update(&mut net)?; // 勾配は更新後にクリアされる
 ```
 
-CUDA で学習した層では、デバイス側のパラメータが正となる。
-`DenseAffine` / `Convolution2d` の `weights()`・`bias()`・`gradients()` は
-デバイスから読み戻した値を `Result<Vec<f32>, ModelError>` で返す。
+詳細は [layers.md](layers.md)。CUDA で学習した `DenseAffine` では、
+デバイス側のパラメータが正となる。`weights()`・`bias()`・`gradients()` は
+デバイスから読み戻した値を返す。
 
 MNIST の IDX ファイルは `MnistDataset::from_idx`、gzip 圧縮版は
 `MnistDataset::from_gzip_idx` で読み込める。

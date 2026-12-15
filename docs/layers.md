@@ -1,47 +1,76 @@
-# BinaryBrain4 互換 LUT ネットワーク（`binarybrain5.lut`）
+# 層 API（BinaryBrain4 互換）
 
-`src/lut/`（Python では `binarybrain5.lut`）は、BinaryBrain4 の LUT-Network
-の構成要素を **BinaryBrain4 と同じ数値仕様** で再実装したモジュールである。
-既存の `binarybrain5.DifferentiableLut` などの簡易版演算子（`src/operators/`）
-とは別物で、BinaryBrain4 のサンプルと結果を比較するときはこちらを使う。
+BinaryBrain5 の層は、BinaryBrain4 と同じモデルインターフェース
+（`set_input_shape`、`forward(x, train)`、`backward(dy)`、パラメータと勾配、
+`OptimizerAdam`）を持つ。LUT 層と FP32 層は同じ `Layer` トレイトを実装して
+いるので、BinaryBrain4 と同じように `Sequential` に混在させたり、
+`Convolution2d` のフィルタとして使ったりできる。Python ではすべて
+`binarybrain5` 直下のクラス（`import binarybrain5 as bb` で `bb.DifferentiableLut`
+など）である。
 
-## 構成要素
+実装は `src/layers/`（コンテナ・LUT 層・Adam）と `src/models/`（FP32 層）。
+
+## 層の一覧
+
+### LUT ネットワーク（BinaryBrain4 と同じ数値仕様）
 
 | 層 | BinaryBrain4 での対応 | 仕様 |
 |---|---|---|
 | `DifferentiableLut` | `DifferentiableLutN<6>` | 確率的 LUT + BatchNorm + 2 値化。既定値は Python 版と同じ（`connection='random'`, `batch_norm=True`, `momentum=0.0`, `gamma=0.3`, `beta=0.5`, `seed=1`, `N=6`） |
 | `AverageLut` | `AverageLut` | 2 値化時は厳密な多数決（同数は 0。BIT 型と同じ）。backward は `dy/N` |
-| `MaxPooling` | `MaxPooling` | 重なりなし窓、出力サイズは切り上げ。2 値の forward は OR、backward は窓内で最初に 1 の入力へ勾配を渡す（BIT 型と同じ） |
-| `Convolution2d` | `Convolution2d` | im2col → 任意のサブネットワーク → col2im。`padding="valid"` のみ |
-| `RealToBinary` | `RealToBinary` | 変調フレーム `f` は `(x - f/M)*M > 0.5`（= `x > (f+0.5)/M`） |
+| `RealToBinary` | `RealToBinary` | 変調フレーム `f` は `(x - f/M)*M > 0.5`（= `x > (f+0.5)/M`）。`input_range_lo/hi` 対応 |
 | `BinaryToReal` | `BinaryToReal` | `M` フレームの平均。backward は `dy/M` |
+
+### 汎用の層・コンテナ
+
+| 層 | BinaryBrain4 での対応 | 仕様 |
+|---|---|---|
 | `Sequential` | `Sequential` | 順に forward、逆順に backward |
-| `OptimizerAdam` | `OptimizerAdam` | `lr_t = lr*sqrt(1-β2^t)/(1-β1^t)`、`p -= lr_t*m/(sqrt(v)+1e-7)`。更新後に勾配をクリア |
+| `Convolution2d` | `Convolution2d` | im2col → 任意のサブネットワーク（LUT でも DenseAffine でもよい）→ col2im。`padding="valid"` のみ |
+| `MaxPooling` | `MaxPooling` | 重なりなし窓、出力サイズは切り上げ。forward は窓内最大（0/1 なら OR）。backward は FP32 型（既定）では窓内で最初の最大値へ、`fw_dtype=DType.BIT` では最初の 1 へ勾配を渡し、全 0 の窓では捨てる |
+| `OptimizerAdam` | `OptimizerAdam` | `lr_t = lr*sqrt(1-β2^t)/(1-β1^t)`、`p -= lr_t*m/(sqrt(v)+1e-7)`。更新後に勾配をクリア。host のパラメータは CPU で、device のパラメータは CUDA カーネルで更新 |
+
+### FP32 層
+
+| 層 | BinaryBrain4 での対応 | 仕様 |
+|---|---|---|
+| `DenseAffine` | `DenseAffine` | `y = Wx + b`。入力サイズは `set_input_shape`（または最初の forward）で決まり、そこで初期化。`initializer` は BinaryBrain4 と同じ（既定は `±sqrt(1/入力数)` の一様分布、`he`・`xavier`・`normal`・`uniform`） |
+| `ReLU` / `Sigmoid` / `Softmax` | 同名 | 要素ごとの活性化（Softmax はノード方向） |
+| `AveragePooling` | `AveragePooling` | 重なりなし窓、出力サイズは切り上げ |
+| `UpSampling` | `UpSampling` | 最近傍拡大 |
+| `Reshape` | `Reshape` | ノード形状の変更 |
+
+`BatchNormalization`、`Binarize` などの BinaryBrain4 の他の層は未実装。
 
 2 値は F32 フレームバッファ上の `0.0` / `1.0` で表す。BinaryBrain4 の BIT 型
 と同じ意味であり、BinaryBrain4 の FP32 型の 2 値表現（`-1` / `+1`）は使わない
-（理由は「BinaryBrain4 の不整合」を参照）。
+（理由は「BinaryBrain4 の不整合」を参照）。互換性のため `bin_dtype`・`fw_dtype`
+引数（`bb.DType.BIT` / `bb.DType.FP32`）を受け付けるが、動作が変わるのは
+`MaxPooling` の backward だけである。
 
 ## 使い方（Python）
 
+BinaryBrain4 のノートブックのコードがそのまま動く（`bb` を `binarybrain5` に
+するだけ）。
+
 ```python
 import binarybrain5 as bb
-import binarybrain5.lut as lut
 
-net = lut.Sequential([
-    lut.RealToBinary(frame_modulation_size=7),
-    lut.Convolution2d(lut.Sequential([
-        lut.DifferentiableLut([36 * 6], connection="random"),
-        lut.AverageLut([36], connection="serial"),
+net = bb.Sequential([
+    bb.RealToBinary(frame_modulation_size=7, bin_dtype=bb.DType.BIT),
+    bb.Convolution2d(bb.Sequential([
+        bb.DifferentiableLut([36 * 6], connection="random"),
+        bb.AverageLut([36], connection="serial"),
     ]), filter_size=(3, 3)),
-    lut.MaxPooling(filter_size=(2, 2)),
+    bb.MaxPooling(filter_size=(2, 2), fw_dtype=bb.DType.BIT),
     # ...
-    lut.BinaryToReal(frame_integration_size=7),
+    bb.BinaryToReal(frame_integration_size=7),
 ])
 net.set_input_shape([1, 28, 28])
 
-optimizer = lut.OptimizerAdam()
-optimizer.set_model(net)
+loss = bb.LossSoftmaxCrossEntropy()
+optimizer = bb.OptimizerAdam()
+optimizer.set_variables(net.get_parameters(), net.get_gradients())  # または optimizer.set_model(net)
 
 y = net.forward(x_buf, train=True)        # x_buf: bb.FrameBuffer
 dy = loss.calculate(y, t_buf, mini_batch_size=64)
@@ -49,13 +78,47 @@ net.backward(dy)
 optimizer.update()
 ```
 
+FP32 の CNN も同じ形で書ける。
+
+```python
+net = bb.Sequential([
+    bb.Convolution2d(bb.Sequential([bb.DenseAffine([32]), bb.ReLU()]), filter_size=(3, 3)),
+    bb.MaxPooling(filter_size=(2, 2)),
+    bb.DenseAffine([10]),
+])
+```
+
 層オブジェクトはコンテナに入れた後も同じ実体を指す（`Arc<Mutex<…>>`）ので、
 `DifferentiableLut.W()`、`dW()`、`get_node_connection_index()`、
-`set_W()`、`set_node_connection_index()` で途中の状態を読み書きできる。
+`set_W()`、`set_node_connection_index()`、`DenseAffine.W()`、`b()`、`dW()`、
+`db()`、`set_parameters()` で途中の状態を読み書きできる。
 
 入力フレームバッファが device 上にある（`host_only=False` で作成し CUDA が
-使える）場合は GPU で、host のみの場合は CPU（フレーム方向にマルチスレッド）
-で実行する。
+使える）場合は GPU で、host のみの場合は CPU で実行する。
+
+## 使い方（Rust）
+
+```rust
+use binarybrain5::{
+    BinaryToReal, DifferentiableLut, Layer, OptimizerAdam, RealToBinary, Sequential,
+};
+
+let mut net = Sequential::from_layers(vec![
+    Box::new(RealToBinary::new(7)?),
+    Box::new(DifferentiableLut::new(vec![1024])?),
+    Box::new(DifferentiableLut::new(vec![10])?),
+    Box::new(BinaryToReal::new(7)?),
+]);
+net.set_input_shape(&[1, 28, 28])?;
+let mut optimizer = OptimizerAdam::default();
+
+let y = net.forward(&x, true)?;
+net.backward(&dy)?;
+optimizer.update(&mut net)?;
+```
+
+パラメータは `Layer::visit_parameters` で `Parameter::Host`（host の配列）または
+`Parameter::Device`（device ポインタ）として列挙される。
 
 ## 実装の要点
 
@@ -78,9 +141,10 @@ optimizer.update()
 ### CUDA
 
 カーネルは `cuda/lut.cu`、Rust 側の宣言は `src/cuda/kernels/lut.rs`。
-パラメータ（W, dW, Adam の状態）と 64 パターン単位の小さな計算は host に置き、
-フレーム数に比例する処理（パターン計算、表引き、出現数・勾配和の集計、
-dx の scatter、im2col など）を GPU で行う。
+LUT のパラメータ（W, dW, Adam の状態）と 64 パターン単位の小さな計算は host に
+置き、フレーム数に比例する処理（パターン計算、表引き、出現数・勾配和の集計、
+dx の scatter、im2col など）を GPU で行う。`DenseAffine` は GPU で実行すると
+パラメータが device 側に置かれ、Adam も device 上で更新する。
 
 ## BinaryBrain4 との数値比較
 
@@ -109,7 +173,8 @@ W を同期せずに学習を続けると、浮動小数の丸め差（1e-5 程�
   `DifferentiableLut → AverageLut` とつなぐと実質 OR になる。BIT 型では整合
   している。BinaryBrain5 は BIT 型の仕様（0/1、多数決）に従う。
 - `MaxPooling` の backward は、窓内がすべて 0 のとき BIT 型では勾配を捨て、
-  FP32 型では先頭要素に渡す。BinaryBrain5 は BIT 型に従う。
+  FP32 型では先頭要素に渡す。BinaryBrain5 は `fw_dtype` に応じて両方を実装
+  している（既定は BinaryBrain4 と同じ FP32 型）。
 - Python の `DifferentiableLut` の既定 `momentum=0.0` は C++ の既定値 0.9 と
   異なる。0.0 では推論時の BN 統計が最後のミニバッチだけで決まる。
   BinaryBrain5 は Python 版の既定値に合わせている。

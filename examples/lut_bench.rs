@@ -1,6 +1,6 @@
 //! Micro benchmark of the LUT layers (CPU).
 //! `cargo run --release --example lut_bench`
-use binarybrain5::lut::{AverageLut, DifferentiableLut, Layer};
+use binarybrain5::{AverageLut, DifferentiableLut, Layer};
 use binarybrain5::{DType, FrameBuffer};
 use std::time::Instant;
 
