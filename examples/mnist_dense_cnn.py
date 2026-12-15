@@ -1,10 +1,11 @@
 """MNIST FP32 CNN (based on BinaryBrain4's MnistDenseCnn).
 
 A plain floating point CNN in BinaryBrain4 style: each convolution is a
-``Convolution2d`` whose filter is ``DenseAffine`` + ``ReLU``. The layer
-configuration follows ``samples/cpp/mnist/MnistDenseCnn.cpp`` (conv 32, 32,
-pool, conv 64, 64, pool, dense 256, dense 10) without BatchNormalization,
-which BinaryBrain5 does not implement yet.
+``Convolution2d`` whose filter is ``DenseAffine`` + ``BatchNormalization`` +
+``ReLU``. The layer configuration follows
+``samples/cpp/mnist/MnistDenseCnn.cpp`` (conv 32, 32, pool, conv 64, 64,
+pool, dense 256, dense 10; BinaryBrain4's default DenseAffine
+initialization).
 
 This network uses no LUTs; see ``mnist_lut_cnn.py`` for the LUT-Network CNN.
 
@@ -29,7 +30,11 @@ from mnist_data import add_common_arguments, fit  # noqa: E402
 def make_net() -> bb.Sequential:
     def conv(channels: int, seed: int):
         return bb.Convolution2d(
-            bb.Sequential([bb.DenseAffine([channels], initializer="he", seed=seed), bb.ReLU()]),
+            bb.Sequential([
+                bb.DenseAffine([channels], seed=seed),
+                bb.BatchNormalization(),
+                bb.ReLU(),
+            ]),
             filter_size=(3, 3),
         )
 
@@ -40,7 +45,7 @@ def make_net() -> bb.Sequential:
         conv(64, 3),
         conv(64, 4),
         bb.MaxPooling(filter_size=(2, 2)),
-        bb.DenseAffine([256], initializer="he", seed=5),
+        bb.DenseAffine([256], seed=5),
         bb.ReLU(),
         bb.DenseAffine([10], seed=6),
     ])

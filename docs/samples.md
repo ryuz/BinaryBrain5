@@ -5,7 +5,7 @@
 | `examples/mnist_lut_cnn.py` | LUT-Network CNN（全層 LUT） | `samples/python/mnist/MnistDifferentiableLutCnn.ipynb` |
 | `examples/mnist_differentiable_lut_simple.py` | LUT-Network MLP（全層 LUT） | `samples/python/mnist/MnistDifferentiableLutSimple.py` |
 | `examples/mnist_dense.py` | FP32 MLP | `samples/python/mnist/MnistDenseAffine.ipynb` |
-| `examples/mnist_dense_cnn.py` | FP32 CNN（DenseAffine を Convolution2d で畳み込み） | `samples/cpp/mnist/MnistDenseCnn.cpp`（BatchNormalization なし） |
+| `examples/mnist_dense_cnn.py` | FP32 CNN（DenseAffine を Convolution2d で畳み込み） | `samples/cpp/mnist/MnistDenseCnn.cpp`（DenseAffine + BatchNormalization + ReLU） |
 | `examples/lut_cnn_model.py` | LUT-CNN のネットワーク定義（ノートブックと同一） | — |
 | `examples/mnist_data.py` | MNIST の読み込み・ミニバッチ・学習ループ（各サンプル共通） | — |
 | `examples/mnist_lut_cnn.rs` | LUT-CNN の Rust native 版（`--profile` で層別時間） | — |
@@ -42,10 +42,10 @@ BinaryBrain4（4.3.2、GPU）の値は同じネットワーク・同じデータ
 
 | サンプル | エポック | BinaryBrain5 テスト精度（各エポック） | BinaryBrain4 テスト精度 | 1 エポックの学習時間 B5 / B4 |
 |---|---|---|---|---|
-| `mnist_lut_cnn.py` | 2 | 0.938, 0.941 | 0.948, 0.966, 0.965, 0.971, 0.969, 0.964, 0.970, 0.969（記録） | 101〜105 s / 約 219 s |
-| `mnist_differentiable_lut_simple.py` | 4 | 0.902, 0.858, 0.878, 0.901 | 0.895, 0.858, 0.890, 0.890 | 1.9〜3.2 s / 5.3 s |
+| `mnist_lut_cnn.py` | 2 | 0.943, 0.938 | 0.948, 0.966, 0.965, 0.971, 0.969, 0.964, 0.970, 0.969（記録） | 101〜108 s / 約 219 s |
+| `mnist_differentiable_lut_simple.py` | 4 | 0.895, 0.867, 0.892, 0.892 | 0.895, 0.858, 0.890, 0.890 | 1.7〜1.8 s / 5.3 s |
 | `mnist_dense.py` | 4 | 0.972, 0.971, 0.976, 0.976 | 0.972, 0.974, 0.976, 0.976 | 0.5〜0.9 s / 5.2 s |
-| `mnist_dense_cnn.py` | 4 | 0.989, 0.988, 0.990, 0.991 | （速度のみ測定） | 3.3〜4.2 s / 約 6 s |
+| `mnist_dense_cnn.py` | 4 | 0.989, 0.987, 0.992, 0.993 | 0.987（1 エポック） | 3.3〜3.7 s / 5.1 s |
 
 精度はどのサンプルも BinaryBrain4 と同水準。LUT ネットワークのエポックごとの
 ばらつきは、Python 既定の `momentum=0.0` で推論用 BN 統計が最後のミニバッチ
@@ -57,7 +57,7 @@ BinaryBrain4（4.3.2、GPU）の値は同じネットワーク・同じデータ
 
 | サンプル | BinaryBrain5 | BinaryBrain4 |
 |---|---|---|
-| `mnist_dense_cnn.py` | 332 it/s | 175 it/s |
+| `mnist_dense_cnn.py` | 290 it/s | 167〜183 it/s |
 | `mnist_differentiable_lut_simple.py` | 558 it/s | 328 it/s |
 | `mnist_dense.py` | 2088 it/s | 177 it/s |
 | `mnist_lut_cnn.py` | 9.5 it/s | 4.27 it/s |
@@ -71,3 +71,6 @@ BinaryBrain4（4.3.2、GPU）の値は同じネットワーク・同じデータ
 - LUT-MLP: DifferentiableLut がステップごとに host でパターン表・BN 統計・
   backward 係数を計算し転送していた。これらをノード単位の CUDA カーネルに移し、
   W・dW・BN 統計をデバイスに常駐させた。
+- 全サンプル共通: エポック末尾の端数ミニバッチのあと、デバイスメモリプールが
+  使われないサイズで埋まり、エポックごとに約 15 % 遅くなっていた。プールを
+  バイト上限付きの LRU に変更した。

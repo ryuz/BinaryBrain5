@@ -13,7 +13,8 @@
 //! - [`RealToBinary`] / [`BinaryToReal`]: frame modulation and integration
 //!
 //! Generic layers: [`Convolution2d`] (im2col -> any sub network -> col2im),
-//! [`MaxPooling`], [`Sequential`]. FP32 layers (`DenseAffine`, `ReLU`, ...)
+//! [`MaxPooling`], [`Sequential`], [`BatchNormalization`], [`Binarize`],
+//! [`HardTanh`]. FP32 layers (`DenseAffine`, `ReLU`, ...)
 //! live in [`crate::models`] and implement [`Layer`] as well.
 //!
 //! Binary values are represented as `0.0` / `1.0` in F32 frame buffers,
@@ -25,6 +26,7 @@
 //! in reverse order of `forward`. Parameter gradients accumulate until the
 //! optimizer applies and clears them.
 
+mod activation;
 mod average_lut;
 mod connection;
 mod convolution;
@@ -32,17 +34,20 @@ mod convolution;
 mod device;
 mod differentiable_lut;
 mod modulation;
+mod normalization;
 mod optimizer;
 mod parallel;
 mod pooling;
 mod random;
 mod sequential;
 
+pub use activation::{Binarize, HardTanh};
 pub use average_lut::AverageLut;
 pub use connection::Connection;
 pub use convolution::Convolution2d;
 pub use differentiable_lut::DifferentiableLut;
 pub use modulation::{BinaryToReal, RealToBinary};
+pub use normalization::BatchNormalization;
 pub use optimizer::OptimizerAdam;
 pub use pooling::MaxPooling;
 pub use sequential::{Sequential, Shared};

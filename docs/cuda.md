@@ -14,6 +14,7 @@ CUDA の呼出しは `src/cuda/` に集約し、他のモジュールは `extern
 | `src/cuda/kernels/tensor.rs` | `cuda/tensor.cu` | Tensor 加算・ゼロクリア |
 | `src/cuda/kernels/lut.rs` | `cuda/lut.cu` | DifferentiableLut / AverageLut / RealToBinary / BinaryToReal / MaxPooling / Convolution2d（im2col・col2im）/ Adam |
 | `src/cuda/kernels/models.rs` | `cuda/models.cu` | DenseAffine（cuBLAS SGEMM）/ ReLU |
+| `src/cuda/kernels/layers.rs` | `cuda/layers.cu` | BatchNormalization / Binarize / HardTanh |
 | `src/cuda/kernels/losses.rs` | `cuda/losses.cu` | Softmax Cross Entropy |
 | `src/cuda/kernels/metrics.rs` | `cuda/metrics.cu` | Categorical Accuracy |
 | — | `cuda/common.cuh` | ストリーム宣言、共有の静的カーネル |
@@ -60,11 +61,11 @@ host 実装と同じ浮動小数点演算順序にし、CPU/GPU で結果をビ�
 - FP32 Tensor / FrameBuffer 加算
 - DifferentiableLut（2 値モード）、AverageLut、RealToBinary、BinaryToReal、
   MaxPooling、Convolution2d（im2col / col2im）の forward/backward
-- DenseAffine、ReLU、Reshape の forward/backward
+- DenseAffine、ReLU、Reshape、BatchNormalization、Binarize、HardTanh の forward/backward
 - Softmax Cross Entropy、Categorical Accuracy、Adam（device パラメータ）
 - Host/Device 同期と明示的な device guard
 
-CUDA で学習した DenseAffine と 2 値モードの DifferentiableLut では
+CUDA で学習した DenseAffine、BatchNormalization、2 値モードの DifferentiableLut では
 デバイス側のパラメータ（DifferentiableLut は W・dW・BN 統計も）が正となり、
 `weights()`、`w()`、`running_mean()` などはデバイスから読み戻す。
 DifferentiableLut を host 入力で実行するか `set_w()` などで書き換えると、
@@ -77,6 +78,13 @@ DifferentiableLut を host 入力で実行するか `set_w()` などで書き換
   係数・dW はノードごとに 1 ブロックのカーネルで計算する。
 - DenseAffine は cuBLAS SGEMM（TF32 は使わない）で
   `Y = X·Wᵀ`、`dX = dY·W`、`dW += Xᵀ·dY` を計算する。
+- 解放したデバイスメモリはプールに残し、同じサイズの確保で再利用する。
+  - プールは解放の古い順に並べ、合計が `BB5_DEVICE_POOL_MB`（既定 2048 MB）を
+    超えたら古いものから解放する。
+  - 確保に失敗したら、プールを空にして再試行する。
+  - 以前は 64 個までの固定数だった。その頃は、エポック末尾の端数ミニバッチの
+    サイズでプールが埋まると、以後のステップで cudaMalloc / cudaFree が
+    繰り返され、エポックごとに約 15 % ずつ遅くなっていた。
 - デバイス上で作られる FrameBuffer は host メモリを確保しない
   （host 側は最初の host アクセス時に遅延確保する）。以前は数十 MB の
   im2col バッファごとに host メモリのゼロクリアが走り、FP32 CNN の

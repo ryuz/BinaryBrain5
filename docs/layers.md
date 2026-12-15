@@ -39,14 +39,47 @@ BinaryBrain5 の層は、BinaryBrain4 と同じモデルインターフェース
 | `AveragePooling` | `AveragePooling` | 重なりなし窓、出力サイズは切り上げ |
 | `UpSampling` | `UpSampling` | 最近傍拡大 |
 | `Reshape` | `Reshape` | ノード形状の変更 |
+| `BatchNormalization` | `BatchNormalization` | 下記。既定値は BinaryBrain4 と同じ（`momentum=0.9`, `gamma=1.0`, `beta=0.0`, `fix_gamma=False`, `fix_beta=False`）。CPU/CUDA |
+| `Binarize` | `Binarize` | `y = x > binary_th ? binary_high : binary_low`（既定 `0`、`-1`、`+1`）。backward は hard-tanh（`hardtanh_min < x < hardtanh_max` のときだけ勾配を通す）。`bin_dtype=DType.BIT` では出力を `0` / `1` にする。CPU/CUDA |
+| `HardTanh` | `HardTanh` | `y = clamp(x, hardtanh_min, hardtanh_max)`（既定 `-1`、`+1`）。backward は `Binarize` と同じ。CPU/CUDA |
 
-`BatchNormalization`、`Binarize` などの BinaryBrain4 の他の層は未実装。
+`BatchNormalization` は BinaryBrain4 の CUDA 実装と同じ式で計算する。
 
-2 値は F32 フレームバッファ上の `0.0` / `1.0` で表す。BinaryBrain4 の BIT 型
-と同じ意味であり、BinaryBrain4 の FP32 型の 2 値表現（`-1` / `+1`）は使わない
-（理由は「BinaryBrain4 の不整合」を参照）。互換性のため `bin_dtype`・`fw_dtype`
-引数（`bb.DType.BIT` / `bb.DType.FP32`）を受け付けるが、動作が変わるのは
-`MaxPooling` の backward だけである。
+- 学習時: F32 の Kahan 加算で `Σx`・`Σx²` を求める。
+  - `mean = Σx/F`、`var = max(0, Σx² − mean²F)/F`、`rstd = 1/sqrt(var + 1e-7)`、
+    `y = ((x − mean)·rstd)·gamma + beta`。
+  - `running_mean ← running_mean·m + mean·(1−m)`。
+  - `running_var ← running_var·m + var_u·(1−m)`。`var_u` は不偏分散（分母 `F−1`）。
+- 推論時: `running_mean`・`running_var` を使う。
+- backward: `dgamma`・`dbeta` は加算で蓄積する。
+
+GPU では gamma・beta・統計がデバイスに常駐する。`gamma()`・`running_var()` などは
+デバイスから読み戻す。
+
+BinaryBrain4 との差:
+
+- BinaryBrain4 の CUDA は `rstd` に Newton 補正を 1 回かけるが、その補正は
+  `var + 1e-7` ではなく `var` を使う。BinaryBrain5 は host 版と同じ
+  `1/sqrt(var + 1e-7)` を使う。差は 1 ulp 程度。
+- フレーム数 1 のとき、BinaryBrain4 は `running_var` が NaN になる
+  （[binarybrain4-issues.md](binarybrain4-issues.md)）。BinaryBrain5 は不偏分散の
+  代わりに標本分散を使う。
+
+BinaryBrain4（GPU）との数値比較（200 フレーム × 16 ノード、3 ステップ、
+`momentum=0.8`, `gamma=0.7`, `beta=0.2`）の最大相対誤差は次のとおり。
+
+- y・dx・dgamma・dbeta・running_mean・running_var・推論出力: BinaryBrain5 GPU で 7e-7 以下、CPU で 1e-6 以下。
+- `Binarize`・`HardTanh`: forward・backward とも完全一致。
+
+LUT 層の 2 値は F32 フレームバッファ上の `0.0` / `1.0` で表す。
+
+- これは BinaryBrain4 の BIT 型と同じ意味であり、BinaryBrain4 の FP32 型の 2 値
+  表現（`-1` / `+1`）は使わない（理由は [binarybrain4-issues.md](binarybrain4-issues.md)）。
+- 互換性のため `bin_dtype`・`fw_dtype` 引数（`bb.DType.BIT` / `bb.DType.FP32`）を
+  受け付けるが、動作が変わるのは `MaxPooling` の backward と `Binarize` の
+  出力値だけである。
+- `Binarize` は BinaryBrain4 と同じく既定（FP32 型）で `-1` / `+1` を出力する。
+  LUT 層へつなぐときは `bin_dtype=bb.DType.BIT` を指定して `0` / `1` にする。
 
 ## 使い方（Python）
 
@@ -162,22 +195,9 @@ W を同期せずに学習を続けると、浮動小数の丸め差（1e-5 程�
 数ステップで経路が分かれる。2 値ネットワークでは避けられないため、学習結果は
 精度で比較する。
 
-## BinaryBrain4 の不整合（参考）
+## BinaryBrain4 の不整合
 
-- `DifferentiableLut` で BN なし・2 値モードのとき、CPU と BIT 型 CUDA は出力を
-  2 値化するが、FP32 型 CUDA カーネル（`bbcu_fp32_StochasticLut_Forward`）は
-  `[0,1]` にクリップするだけで 2 値化しない。BinaryBrain5 は CPU/BIT の仕様に
-  従う。
-- FP32 型では `RealToBinary`・`AverageLut` は 2 値を `±1` で扱うが、
-  `DifferentiableLut` は `0/1` を出力するため、FP32 型で
-  `DifferentiableLut → AverageLut` とつなぐと実質 OR になる。BIT 型では整合
-  している。BinaryBrain5 は BIT 型の仕様（0/1、多数決）に従う。
-- `MaxPooling` の backward は、窓内がすべて 0 のとき BIT 型では勾配を捨て、
-  FP32 型では先頭要素に渡す。BinaryBrain5 は `fw_dtype` に応じて両方を実装
-  している（既定は BinaryBrain4 と同じ FP32 型）。
-- Python の `DifferentiableLut` の既定 `momentum=0.0` は C++ の既定値 0.9 と
-  異なる。0.0 では推論時の BN 統計が最後のミニバッチだけで決まる。
-  BinaryBrain5 は Python 版の既定値に合わせている。
+[binarybrain4-issues.md](binarybrain4-issues.md) にまとめた。
 
 ## 学習結果（MNIST LUT-CNN、8 エポック）
 

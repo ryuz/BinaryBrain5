@@ -8,13 +8,17 @@
 | LUT ネットワーク | DifferentiableLut（BN・2 値化）、AverageLut、RealToBinary、BinaryToReal を BinaryBrain4 と同じ数値仕様で CPU/CUDA 実装。BinaryBrain4 と数値比較済み |
 | Convolution2d / MaxPooling / Sequential | BinaryBrain4 と同じコンテナ型 Convolution2d（`padding="valid"` のみ）。MaxPooling は FP32 型・BIT 型の backward を `fw_dtype` で切り替え。CPU/CUDA |
 | DenseAffine / ReLU | CPU/CUDA。DenseAffine の初期化方式は BinaryBrain4 と同じ（乱数系列は異なる） |
+| BatchNormalization / Binarize / HardTanh | CPU/CUDA。BinaryBrain4 と数値比較済み（BatchNormalization は相対誤差 1e-6 以下、Binarize・HardTanh は完全一致） |
 | Sigmoid / Softmax / AveragePooling / UpSampling / Reshape | CPU（CUDA 入力は host で計算） |
 | OptimizerAdam | BinaryBrain4 の更新式。host パラメータは CPU、device パラメータは CUDA で更新 |
 | Loss / Metrics | Softmax Cross Entropy、Categorical Accuracy（CPU/CUDA） |
 | データローダ | MNIST IDX / gzip IDX の Rust/Python 読み込みを実装 |
 | Python / NumPy | PyO3/maturin と NumPy 変換。`bb.DType` は BinaryBrain4 と同じ値 |
-| BatchNormalization、Binarize、その他の層 | 未実装 |
+| その他の層（BinaryLutN、StochasticLut、Dropout など） | 未実装 |
 | 保存、Verilog/HLS、PyTorch/DLPack | 未実装 |
+
+BinaryBrain4 の不具合と型による不整合は [binarybrain4-issues.md](binarybrain4-issues.md)
+にまとめている。
 
 数値一致が必要な機能は、BinaryBrain4 の CPU 結果を fixture として Rust テスト
 に追加する。GPU の並列演算と乱数については許容差を明示する。

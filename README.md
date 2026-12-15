@@ -14,13 +14,15 @@ BinaryBrain5 は BinaryBrain4 の設計を Rust と PyO3 を使って再構築�
     `RealToBinary`、`BinaryToReal`（BinaryBrain4 と同じ数値仕様）
   - 汎用: `Sequential`、`Convolution2d`（任意のサブネットワークをフィルタに
     できるコンテナ）、`MaxPooling`、`OptimizerAdam`
-  - FP32: `DenseAffine`、`ReLU`、`Sigmoid`、`Softmax`、`AveragePooling`、
-    `UpSampling`、`Reshape`
+  - FP32: `DenseAffine`、`BatchNormalization`、`ReLU`、`Binarize`、`HardTanh`、
+    `Sigmoid`、`Softmax`、`AveragePooling`、`UpSampling`、`Reshape`
 - 損失（Softmax Cross Entropy）と評価（Categorical Accuracy）
 - MNIST IDX データローダ
-- CUDA feature による GPU 実行（全 LUT 層、DenseAffine、ReLU、損失、評価）
+- CUDA feature による GPU 実行（全 LUT 層、DenseAffine、BatchNormalization、
+  ReLU、Binarize、HardTanh、損失、評価）
 
-Rust native の利用例、設計、互換性、CUDA、サンプル、既知の制約は
+Rust native の利用例、設計、互換性、CUDA、サンプル、既知の制約、
+BinaryBrain4 の不具合一覧（[docs/binarybrain4-issues.md](docs/binarybrain4-issues.md)）は
 `docs/` にまとめています。
 
 ## ビルド

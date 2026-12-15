@@ -1,7 +1,7 @@
 # BinaryBrain5 既知の制約
 
 - BinaryBrain4 の全モデル層・全 CUDA kernel はまだ移植されていない
-  （BatchNormalization、Binarize など）。
+  （BinaryLutN、StochasticLut、Dropout など）。
 - 非 2 値モードの DifferentiableLut、Sigmoid、Softmax、AveragePooling、
   UpSampling は CPU 実装のみ。
 - LUT 層は 2 値を F32（0/1）で保持しており、BIT パッキングによる省メモリ・
