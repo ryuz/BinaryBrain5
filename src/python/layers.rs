@@ -11,12 +11,12 @@ use crate::FrameBuffer;
 use crate::layers::{
     AverageLut, BatchNormalization, Binarize, BinaryLut, BinaryToReal, BorderMode, Connection,
     Convolution2d, DifferentiableLut, HardTanh, Layer, MaxPooling, OptimizerAdam, RealToBinary,
-    Sequential, Shared, UpSampling, dump_layer, load_layer,
+    Sequential, Shared, Switcher, UpSampling, dump_layer, load_layer,
 };
 use crate::models::{AveragePooling2d, DenseAffine, ReLU, Reshape, Sigmoid, Softmax};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyAny, PyBytes, PyList};
+use pyo3::types::{PyAny, PyBytes, PyDict, PyList, PyTuple};
 
 /// A layer handle that can be put into containers while staying usable.
 trait LayerHandle {
@@ -39,6 +39,7 @@ fn extract_layer(object: &Bound<'_, PyAny>) -> PyResult<Box<dyn Layer>> {
         PyBinaryToReal,
         PyConvolution2d,
         PySequential,
+        PySwitcher,
         PyDenseAffine,
         PyReLU,
         PySigmoid,
@@ -110,6 +111,14 @@ fn from_numpy_f32(array: &Bound<'_, PyAny>) -> PyResult<Vec<f32>> {
         .extract::<Vec<f32>>()
 }
 
+/// Sets the instance name (BinaryBrain4 `name=`).
+fn named<T: Layer>(layer: Shared<T>, name: Option<&str>) -> Shared<T> {
+    if let Some(name) = name {
+        layer.set_name(name);
+    }
+    layer
+}
+
 macro_rules! layer_methods {
     ($ty:ty { $($extra:tt)* }) => {
         impl LayerHandle for $ty {
@@ -153,6 +162,30 @@ macro_rules! layer_methods {
                 self.forward(py, x, train)
             }
 
+            /// BinaryBrain4 `send_command`: e.g. `"parameter_lock true"`,
+            /// `"switch_model lut"`, `"binary false"`. Containers pass the
+            /// command on to their layers; `send_to` limits it to layers of
+            /// that layer name or instance name.
+            #[pyo3(signature = (command, send_to="all"))]
+            fn send_command(&self, command: &str, send_to: &str) {
+                let mut layer = self.inner.clone();
+                crate::layers::send_command(&mut layer, command, send_to);
+            }
+
+            fn set_name(&self, name: &str) {
+                self.inner.set_name(name);
+            }
+
+            /// The instance name, or the layer name when not named.
+            fn get_name(&self) -> String {
+                let name = self.inner.get_name();
+                if name.is_empty() { self.get_model_name() } else { name }
+            }
+
+            fn get_model_name(&self) -> String {
+                self.inner.lock().name().to_string()
+            }
+
             /// Serializes the layer in BinaryBrain4's object format.
             fn dumps<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
                 let data = dump_layer(self.boxed().as_ref()).map_err(convert_error)?;
@@ -192,6 +225,7 @@ layer_methods!(PyDifferentiableLut {
         seed=1,
         input_shape=None,
         bin_dtype=None,
+        name=None,
     ))]
     #[allow(non_snake_case, clippy::too_many_arguments)]
     fn new(
@@ -206,6 +240,7 @@ layer_methods!(PyDifferentiableLut {
         seed: u64,
         input_shape: Option<Vec<usize>>,
         bin_dtype: Option<&Bound<'_, PyAny>>,
+        name: Option<String>,
     ) -> PyResult<Self> {
         let bit = binary_dtype_arg(bin_dtype)?.unwrap_or(false);
         let mut layer = DifferentiableLut::new(shape_arg(output_shape)?)
@@ -223,7 +258,7 @@ layer_methods!(PyDifferentiableLut {
             layer.set_input_shape(&shape).map_err(convert_error)?;
         }
         Ok(Self {
-            inner: Shared::new(layer),
+            inner: named(Shared::new(layer), name.as_deref()),
         })
     }
 
@@ -313,6 +348,7 @@ layer_methods!(PyAverageLut {
         N=6,
         seed=1,
         bin_dtype=None,
+        name=None,
     ))]
     #[allow(non_snake_case)]
     fn new(
@@ -322,6 +358,7 @@ layer_methods!(PyAverageLut {
         N: usize,
         seed: u64,
         bin_dtype: Option<&Bound<'_, PyAny>>,
+        name: Option<String>,
     ) -> PyResult<Self> {
         let bit = binary_dtype_arg(bin_dtype)?.unwrap_or(false);
         let layer = AverageLut::new(shape_arg(output_shape)?)
@@ -332,7 +369,7 @@ layer_methods!(PyAverageLut {
             .with_seed(seed)
             .with_bit_dtype(bit);
         Ok(Self {
-            inner: Shared::new(layer),
+            inner: named(Shared::new(layer), name.as_deref()),
         })
     }
 
@@ -351,11 +388,12 @@ layer_methods!(PyMaxPooling {
     /// gradient goes to the first `1` of the window and is dropped for an
     /// all-zero window); the default FP32 gives it to the first maximum.
     #[new]
-    #[pyo3(signature = (filter_size=(2, 2), *, fw_dtype=None, bw_dtype=None))]
+    #[pyo3(signature = (filter_size=(2, 2), *, fw_dtype=None, bw_dtype=None, name=None))]
     fn new(
         filter_size: (usize, usize),
         fw_dtype: Option<&Bound<'_, PyAny>>,
         bw_dtype: Option<&Bound<'_, PyAny>>,
+        name: Option<String>,
     ) -> PyResult<Self> {
         let binary = binary_dtype_arg(fw_dtype)?.unwrap_or(false);
         real_dtype_arg(bw_dtype)?;
@@ -363,7 +401,7 @@ layer_methods!(PyMaxPooling {
             .map_err(convert_error)?
             .with_binary(binary);
         Ok(Self {
-            inner: Shared::new(layer),
+            inner: named(Shared::new(layer), name.as_deref()),
         })
     }
 });
@@ -381,12 +419,14 @@ layer_methods!(PyRealToBinary {
         input_range_lo=0.0,
         input_range_hi=1.0,
         bin_dtype=None,
+        name=None,
     ))]
     fn new(
         frame_modulation_size: usize,
         input_range_lo: f32,
         input_range_hi: f32,
         bin_dtype: Option<&Bound<'_, PyAny>>,
+        name: Option<String>,
     ) -> PyResult<Self> {
         let bit = binary_dtype_arg(bin_dtype)?.unwrap_or(false);
         let layer = RealToBinary::new(frame_modulation_size)
@@ -394,7 +434,7 @@ layer_methods!(PyRealToBinary {
             .map_err(convert_error)?
             .with_bit_dtype(bit);
         Ok(Self {
-            inner: Shared::new(layer),
+            inner: named(Shared::new(layer), name.as_deref()),
         })
     }
 });
@@ -406,14 +446,14 @@ pub struct PyBinaryToReal {
 
 layer_methods!(PyBinaryToReal {
     #[new]
-    #[pyo3(signature = (frame_integration_size=1, *, bin_dtype=None))]
-    fn new(frame_integration_size: usize, bin_dtype: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
+    #[pyo3(signature = (frame_integration_size=1, *, bin_dtype=None, name=None))]
+    fn new(frame_integration_size: usize, bin_dtype: Option<&Bound<'_, PyAny>>, name: Option<String>) -> PyResult<Self> {
         let bit = binary_dtype_arg(bin_dtype)?.unwrap_or(false);
         let layer = BinaryToReal::new(frame_integration_size)
             .map_err(convert_error)?
             .with_bit_dtype(bit);
         Ok(Self {
-            inner: Shared::new(layer),
+            inner: named(Shared::new(layer), name.as_deref()),
         })
     }
 });
@@ -455,8 +495,7 @@ layer_methods!(PyConvolution2d {
         fw_dtype: Option<&Bound<'_, PyAny>>,
         bw_dtype: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
-        let _ = name;
-        let bit = binary_dtype_arg(fw_dtype)?.unwrap_or(false);
+                let bit = binary_dtype_arg(fw_dtype)?.unwrap_or(false);
         real_dtype_arg(bw_dtype)?;
         let sub = if let Ok(list) = layer.cast::<PyList>() {
             let mut sequential = Sequential::new();
@@ -477,34 +516,155 @@ layer_methods!(PyConvolution2d {
             conv.set_input_shape(&shape).map_err(convert_error)?;
         }
         Ok(Self {
-            inner: Shared::new(conv),
+            inner: named(Shared::new(conv), name.as_deref()),
         })
     }
 });
 
-#[pyclass(name = "Sequential")]
+#[pyclass(name = "Sequential", subclass)]
 pub struct PySequential {
     inner: Shared<Sequential>,
     /// The Python layer objects, for indexing (`net[1]`).
     children: std::sync::Mutex<Vec<Py<PyAny>>>,
 }
 
-layer_methods!(PySequential {
-    #[new]
-    #[pyo3(signature = (layers=None))]
-    fn new(layers: Option<&Bound<'_, PyList>>) -> PyResult<Self> {
+impl PySequential {
+    fn fill(&self, layers: Option<&Bound<'_, PyAny>>, name: Option<&str>) -> PyResult<()> {
         let mut sequential = Sequential::new();
         let mut children = Vec::new();
-        if let Some(layers) = layers {
-            for item in layers.iter() {
+        if let Some(layers) = layers.filter(|layers| !layers.is_none()) {
+            for item in layers.try_iter()? {
+                let item = item?;
                 sequential.push(extract_layer(&item)?);
                 children.push(item.unbind());
             }
         }
+        *self.inner.lock() = sequential;
+        *self.children.lock().unwrap_or_else(|e| e.into_inner()) = children;
+        if let Some(name) = name {
+            self.inner.set_name(name);
+        }
+        Ok(())
+    }
+}
+
+// Written out (not `layer_methods!`): PyO3 cannot generate the `__init__`
+// slot inside a `macro_rules!` expansion.
+impl LayerHandle for PySequential {
+    fn boxed(&self) -> Box<dyn Layer> {
+        Box::new(self.inner.clone())
+    }
+}
+
+#[pymethods]
+impl PySequential {
+    /// Fixes the input node shape and returns the output node shape.
+    fn set_input_shape(&self, shape: &Bound<'_, PyAny>) -> PyResult<Vec<usize>> {
+        let shape = shape_arg(shape)?;
+        self.inner
+            .lock()
+            .set_input_shape(&shape)
+            .map_err(convert_error)
+    }
+
+    #[pyo3(signature = (x, train=true))]
+    fn forward(&self, py: Python<'_>, x: &PyFrameBuffer, train: bool) -> PyResult<PyFrameBuffer> {
+        let mut layer = self.inner.clone();
+        run_forward(py, &mut layer, x, train)
+    }
+
+    fn backward(&self, py: Python<'_>, dy: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+        let mut layer = self.inner.clone();
+        run_backward(py, &mut layer, dy)
+    }
+
+    /// BinaryBrain4 compatible: pass the result to
+    /// `OptimizerAdam.set_variables`.
+    fn get_parameters(&self) -> PyVariables {
+        PyVariables {
+            model: std::sync::Mutex::new(Some(self.boxed())),
+        }
+    }
+
+    /// BinaryBrain4 compatible counterpart of `get_parameters`.
+    fn get_gradients(&self) -> PyVariables {
+        self.get_parameters()
+    }
+
+    #[pyo3(signature = (x, train=true))]
+    fn __call__(&self, py: Python<'_>, x: &PyFrameBuffer, train: bool) -> PyResult<PyFrameBuffer> {
+        self.forward(py, x, train)
+    }
+
+    /// BinaryBrain4 `send_command`: e.g. `"parameter_lock true"`,
+    /// `"switch_model lut"`, `"binary false"`. Containers pass the
+    /// command on to their layers; `send_to` limits it to layers of
+    /// that layer name or instance name.
+    #[pyo3(signature = (command, send_to="all"))]
+    fn send_command(&self, command: &str, send_to: &str) {
+        let mut layer = self.inner.clone();
+        crate::layers::send_command(&mut layer, command, send_to);
+    }
+
+    fn set_name(&self, name: &str) {
+        self.inner.set_name(name);
+    }
+
+    /// The instance name, or the layer name when not named.
+    fn get_name(&self) -> String {
+        let name = self.inner.get_name();
+        if name.is_empty() {
+            self.get_model_name()
+        } else {
+            name
+        }
+    }
+
+    fn get_model_name(&self) -> String {
+        self.inner.lock().name().to_string()
+    }
+
+    /// Serializes the layer in BinaryBrain4's object format.
+    fn dumps<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        let data = dump_layer(self.boxed().as_ref()).map_err(convert_error)?;
+        Ok(PyBytes::new(py, &data))
+    }
+
+    /// Loads data written by `dumps` (or by BinaryBrain4) and returns
+    /// the bytes that follow the object.
+    fn loads<'py>(&self, py: Python<'py>, data: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+        let mut layer = self.boxed();
+        let used = load_layer(layer.as_mut(), data).map_err(convert_error)?;
+        Ok(PyBytes::new(py, &data[used..]))
+    }
+
+    /// `Sequential(model_list=None, *, input_shape=None, name=None)`.
+    /// Python subclasses call `super().__init__(model_list)`.
+    #[new]
+    #[pyo3(signature = (*args, **kwargs))]
+    fn new(args: &Bound<'_, PyTuple>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        let _ = (args, kwargs);
         Ok(Self {
-            inner: Shared::new(sequential),
-            children: std::sync::Mutex::new(children),
+            inner: Shared::new(Sequential::new()),
+            children: std::sync::Mutex::new(Vec::new()),
         })
+    }
+
+    #[pyo3(signature = (model_list=None, *, input_shape=None, name=None))]
+    fn __init__(
+        &self,
+        model_list: Option<&Bound<'_, PyAny>>,
+        input_shape: Option<Vec<usize>>,
+        name: Option<String>,
+    ) -> Result<(), PyErr> {
+        self.fill(model_list, name.as_deref())?;
+        if let Some(shape) = input_shape {
+            self.inner
+                .lock()
+                .set_input_shape(&shape)
+                .map_err(convert_error)?;
+        }
+        Ok(())
     }
 
     fn append(&self, layer: &Bound<'_, PyAny>) -> PyResult<()> {
@@ -526,7 +686,9 @@ layer_methods!(PySequential {
         let len = children.len() as isize;
         let i = if index < 0 { index + len } else { index };
         if !(0..len).contains(&i) {
-            return Err(pyo3::exceptions::PyIndexError::new_err("index out of range"));
+            return Err(pyo3::exceptions::PyIndexError::new_err(
+                "index out of range",
+            ));
         }
         Ok(children[i as usize].clone_ref(py))
     }
@@ -540,6 +702,87 @@ layer_methods!(PySequential {
     fn __iter__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let list = PyList::new(py, self.get_model_list(py))?;
         Ok(list.call_method0("__iter__")?.unbind())
+    }
+}
+
+#[pyclass(name = "Switcher")]
+pub struct PySwitcher {
+    inner: Shared<Switcher>,
+    /// The Python model objects by name.
+    models: std::sync::Mutex<Vec<(String, Py<PyAny>)>>,
+}
+
+layer_methods!(PySwitcher {
+    /// BinaryBrain4 `Switcher(model_dict, init_model_name)`: runs one of the
+    /// named models; `switch_model(name)` or `send_command("switch_model
+    /// name")` selects it. `get_parameters()` gives the parameters of the
+    /// model current at `OptimizerAdam.update()`.
+    #[new]
+    #[pyo3(signature = (model_dict=None, init_model_name=None, *, input_shape=None, name=None))]
+    fn new(
+        model_dict: Option<&Bound<'_, PyDict>>,
+        init_model_name: Option<String>,
+        input_shape: Option<Vec<usize>>,
+        name: Option<String>,
+    ) -> PyResult<Self> {
+        let mut switcher = Switcher::new();
+        let mut models = Vec::new();
+        if let Some(dict) = model_dict {
+            for (key, value) in dict.iter() {
+                let key: String = key.extract()?;
+                switcher.insert(&key, extract_layer(&value)?);
+                models.push((key, value.unbind()));
+            }
+        }
+        if let Some(model) = init_model_name {
+            switcher.switch_model(&model);
+        }
+        if let Some(shape) = input_shape {
+            switcher.set_input_shape(&shape).map_err(convert_error)?;
+        }
+        Ok(Self {
+            inner: named(Shared::new(switcher), name.as_deref()),
+            models: std::sync::Mutex::new(models),
+        })
+    }
+
+    fn switch_model(&self, model_name: &str) {
+        self.inner.lock().switch_model(model_name);
+    }
+
+    fn __getitem__(&self, py: Python<'_>, key: &str) -> PyResult<Py<PyAny>> {
+        let models = self.models.lock().unwrap_or_else(|e| e.into_inner());
+        models
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, model)| model.clone_ref(py))
+            .ok_or_else(|| pyo3::exceptions::PyKeyError::new_err(key.to_string()))
+    }
+
+    fn __setitem__(&self, key: String, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.inner.lock().insert(&key, extract_layer(value)?);
+        let mut models = self.models.lock().unwrap_or_else(|e| e.into_inner());
+        match models.iter_mut().find(|(name, _)| *name == key) {
+            Some(entry) => entry.1 = value.clone().unbind(),
+            None => models.push((key, value.clone().unbind())),
+        }
+        Ok(())
+    }
+
+    fn get_model_list(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
+        let models = self.models.lock().unwrap_or_else(|e| e.into_inner());
+        models.iter().map(|(_, model)| model.clone_ref(py)).collect()
+    }
+
+    fn get_current_model_name(&self) -> Option<String> {
+        self.inner.lock().current_model_name().map(str::to_string)
+    }
+
+    fn get_current_model(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        match self.get_current_model_name() {
+            Some(name) => Ok(Some(self.__getitem__(py, &name)?)),
+            None => Ok(None),
+        }
     }
 });
 
@@ -561,6 +804,7 @@ layer_methods!(PyBinaryLut {
         N=6,
         fw_dtype=None,
         bw_dtype=None,
+        name=None,
     ))]
     #[allow(non_snake_case, clippy::too_many_arguments)]
     fn new(
@@ -571,6 +815,7 @@ layer_methods!(PyBinaryLut {
         N: usize,
         fw_dtype: Option<&Bound<'_, PyAny>>,
         bw_dtype: Option<&Bound<'_, PyAny>>,
+        name: Option<String>,
     ) -> PyResult<Self> {
         let bit = binary_dtype_arg(fw_dtype)?.unwrap_or(false);
         real_dtype_arg(bw_dtype)?;
@@ -584,7 +829,7 @@ layer_methods!(PyBinaryLut {
             layer.set_input_shape(&shape).map_err(convert_error)?;
         }
         Ok(Self {
-            inner: Shared::new(layer),
+            inner: named(Shared::new(layer), name.as_deref()),
         })
     }
 
@@ -671,6 +916,7 @@ layer_methods!(PyDenseAffine {
         initialize_std=0.01,
         initializer="",
         seed=1,
+        name=None,
     ))]
     fn new(
         output_shape: &Bound<'_, PyAny>,
@@ -678,6 +924,7 @@ layer_methods!(PyDenseAffine {
         initialize_std: f32,
         initializer: &str,
         seed: u64,
+        name: Option<String>,
     ) -> PyResult<Self> {
         let mut layer = DenseAffine::with_output_shape(shape_arg(output_shape)?)
             .map_err(convert_error)?
@@ -686,7 +933,7 @@ layer_methods!(PyDenseAffine {
             Layer::set_input_shape(&mut layer, &shape).map_err(convert_error)?;
         }
         Ok(Self {
-            inner: Shared::new(layer),
+            inner: named(Shared::new(layer), name.as_deref()),
         })
     }
 
@@ -733,9 +980,10 @@ macro_rules! simple_layer {
         layer_methods!($py {
             #[doc = $doc]
             #[new]
-            fn new() -> Self {
+            #[pyo3(signature = (*, name=None))]
+            fn new(name: Option<String>) -> Self {
                 Self {
-                    inner: Shared::new($rust::new()),
+                    inner: named(Shared::new($rust::new()), name.as_deref()),
                 }
             }
         });
@@ -758,11 +1006,11 @@ pub struct PyAveragePooling {
 
 layer_methods!(PyAveragePooling {
     #[new]
-    #[pyo3(signature = (filter_size=(2, 2)))]
-    fn new(filter_size: (usize, usize)) -> PyResult<Self> {
+    #[pyo3(signature = (filter_size=(2, 2), *, name=None))]
+    fn new(filter_size: (usize, usize), name: Option<String>) -> PyResult<Self> {
         let layer = AveragePooling2d::new(filter_size.0, filter_size.1).map_err(convert_error)?;
         Ok(Self {
-            inner: Shared::new(layer),
+            inner: named(Shared::new(layer), name.as_deref()),
         })
     }
 });
@@ -793,8 +1041,7 @@ layer_methods!(PyUpSampling {
         fw_dtype: Option<&Bound<'_, PyAny>>,
         bw_dtype: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
-        let _ = name;
-        let bit = binary_dtype_arg(fw_dtype)?.unwrap_or(false);
+                let bit = binary_dtype_arg(fw_dtype)?.unwrap_or(false);
         real_dtype_arg(bw_dtype)?;
         let mut layer = UpSampling::new(filter_size.0, filter_size.1)
             .map_err(convert_error)?
@@ -804,7 +1051,7 @@ layer_methods!(PyUpSampling {
             layer.set_input_shape(&shape).map_err(convert_error)?;
         }
         Ok(Self {
-            inner: Shared::new(layer),
+            inner: named(Shared::new(layer), name.as_deref()),
         })
     }
 });
@@ -816,10 +1063,11 @@ pub struct PyReshape {
 
 layer_methods!(PyReshape {
     #[new]
-    fn new(shape: &Bound<'_, PyAny>) -> PyResult<Self> {
+    #[pyo3(signature = (shape, *, name=None))]
+    fn new(shape: &Bound<'_, PyAny>, name: Option<String>) -> PyResult<Self> {
         let layer = Reshape::new(shape_arg(shape)?).map_err(convert_error)?;
         Ok(Self {
-            inner: Shared::new(layer),
+            inner: named(Shared::new(layer), name.as_deref()),
         })
     }
 });
@@ -845,6 +1093,7 @@ layer_methods!(PyBatchNormalization {
         fix_beta=false,
         input_shape=None,
         dtype=None,
+        name=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -855,6 +1104,7 @@ layer_methods!(PyBatchNormalization {
         fix_beta: bool,
         input_shape: Option<Vec<usize>>,
         dtype: Option<&Bound<'_, PyAny>>,
+        name: Option<String>,
     ) -> PyResult<Self> {
         real_dtype_arg(dtype)?;
         let mut layer = BatchNormalization::new()
@@ -865,7 +1115,7 @@ layer_methods!(PyBatchNormalization {
             layer.set_input_shape(&shape).map_err(convert_error)?;
         }
         Ok(Self {
-            inner: Shared::new(layer),
+            inner: named(Shared::new(layer), name.as_deref()),
         })
     }
 
@@ -930,6 +1180,7 @@ layer_methods!(PyBinarize {
         hardtanh_max=1.0,
         bin_dtype=None,
         real_dtype=None,
+        name=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -940,6 +1191,7 @@ layer_methods!(PyBinarize {
         hardtanh_max: f32,
         bin_dtype: Option<&Bound<'_, PyAny>>,
         real_dtype: Option<&Bound<'_, PyAny>>,
+        name: Option<String>,
     ) -> PyResult<Self> {
         let bit = binary_dtype_arg(bin_dtype)?.unwrap_or(false);
         real_dtype_arg(real_dtype)?;
@@ -952,7 +1204,7 @@ layer_methods!(PyBinarize {
             layer = layer.with_bit_output();
         }
         Ok(Self {
-            inner: Shared::new(layer),
+            inner: named(Shared::new(layer), name.as_deref()),
         })
     }
 });
@@ -965,13 +1217,13 @@ pub struct PyHardTanh {
 layer_methods!(PyHardTanh {
     /// BinaryBrain4 `HardTanh`: `y = clamp(x, hardtanh_min, hardtanh_max)`.
     #[new]
-    #[pyo3(signature = (*, hardtanh_min=-1.0, hardtanh_max=1.0))]
-    fn new(hardtanh_min: f32, hardtanh_max: f32) -> PyResult<Self> {
+    #[pyo3(signature = (*, hardtanh_min=-1.0, hardtanh_max=1.0, name=None))]
+    fn new(hardtanh_min: f32, hardtanh_max: f32, name: Option<String>) -> PyResult<Self> {
         let layer = HardTanh::new()
             .with_range(hardtanh_min, hardtanh_max)
             .map_err(convert_error)?;
         Ok(Self {
-            inner: Shared::new(layer),
+            inner: named(Shared::new(layer), name.as_deref()),
         })
     }
 });
@@ -1126,6 +1378,7 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyBinaryToReal>()?;
     module.add_class::<PyConvolution2d>()?;
     module.add_class::<PySequential>()?;
+    module.add_class::<PySwitcher>()?;
     module.add_class::<PyDenseAffine>()?;
     module.add_class::<PyReLU>()?;
     module.add_class::<PySigmoid>()?;

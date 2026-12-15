@@ -43,6 +43,7 @@ mod pooling;
 mod random;
 mod sequential;
 mod storage;
+mod switcher;
 mod upsampling;
 pub mod verilog;
 
@@ -62,6 +63,7 @@ pub use storage::{
     dump_layer, get_date_string, get_latest_path, load_layer, load_models, load_networks,
     save_models, save_networks,
 };
+pub use switcher::Switcher;
 pub use upsampling::UpSampling;
 
 pub(crate) use random::Rng;
@@ -214,6 +216,51 @@ pub trait Layer: Send {
     /// Geometry of a 2D filter layer (`Filter2d` in BinaryBrain4).
     fn filter2d(&self) -> Option<Filter2dInfo> {
         None
+    }
+
+    /// BinaryBrain4 `CommandProc`: a command split into words, such as
+    /// `["parameter_lock", "true"]`. Unknown commands are ignored.
+    fn command(&mut self, _args: &[&str]) {}
+
+    /// The sub layers [`send_command`] passes commands on to (a `Switcher`
+    /// passes them to its current model only).
+    fn visit_layers_mut(&mut self, _visitor: &mut dyn FnMut(&mut dyn Layer)) {}
+
+    /// Instance name (BinaryBrain4 `GetName`); `None` when not named.
+    fn instance_name(&self) -> Option<String> {
+        None
+    }
+}
+
+/// BinaryBrain4 `send_command`: the layer takes the command when `send_to`
+/// is `"all"`, its layer name or its instance name, then passes it on to its
+/// sub layers.
+pub fn send_command(layer: &mut dyn Layer, command: &str, send_to: &str) {
+    if send_to == "all"
+        || send_to == layer.name()
+        || layer.instance_name().as_deref() == Some(send_to)
+    {
+        let args: Vec<&str> = command.split_whitespace().collect();
+        layer.command(&args);
+    }
+    layer.visit_layers_mut(&mut |child| send_command(child, command, send_to));
+}
+
+/// BinaryBrain4 `EvalBool`.
+pub(crate) fn eval_bool(word: &str) -> Option<bool> {
+    match word {
+        "t" | "true" | "on" | "enable" | "1" => Some(true),
+        "f" | "false" | "off" | "disable" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+/// `parameter_lock <bool>` (handled by every layer with parameters).
+pub(crate) fn parameter_lock_command(args: &[&str], lock: &mut bool) {
+    if let ["parameter_lock", value] = args
+        && let Some(value) = eval_bool(value)
+    {
+        *lock = value;
     }
 }
 

@@ -292,6 +292,16 @@ impl Layer for AverageLut {
         }))
     }
 
+    /// BinaryBrain4 `binary` (BinaryBrain5 binarizes the output only; the
+    /// input is binary already).
+    fn command(&mut self, args: &[&str]) {
+        if let ["binary" | "binarize_output", value] = args
+            && let Some(value) = super::eval_bool(value)
+        {
+            self.binarize = value;
+        }
+    }
+
     fn dump_object(&self, w: &mut ObjectWriter) -> Result<(), LayerError> {
         w.header(&format!(
             "AverageLut_{}_fp32",

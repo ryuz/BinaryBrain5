@@ -80,6 +80,12 @@ impl Layer for Sequential {
         }
     }
 
+    fn visit_layers_mut(&mut self, visitor: &mut dyn FnMut(&mut dyn Layer)) {
+        for layer in &mut self.layers {
+            visitor(layer.as_mut());
+        }
+    }
+
     /// BinaryBrain4's Python `Sequential` format (version 2: name, layer
     /// count, layers).
     fn dump_object(&self, w: &mut ObjectWriter) -> Result<(), LayerError> {
@@ -114,17 +120,33 @@ impl Layer for Sequential {
 
 /// A layer shared between several owners (used by the Python binding, where
 /// a layer object stays accessible after it is put into a container).
-pub struct Shared<T: Layer>(pub Arc<Mutex<T>>);
+/// It also carries the instance name (BinaryBrain4 `set_name`).
+pub struct Shared<T: Layer>(pub Arc<Mutex<T>>, Arc<Mutex<String>>);
 
 impl<T: Layer> Clone for Shared<T> {
     fn clone(&self) -> Self {
-        Self(Arc::clone(&self.0))
+        Self(Arc::clone(&self.0), Arc::clone(&self.1))
     }
 }
 
 impl<T: Layer> Shared<T> {
     pub fn new(layer: T) -> Self {
-        Self(Arc::new(Mutex::new(layer)))
+        Self(Arc::new(Mutex::new(layer)), Arc::default())
+    }
+
+    pub fn set_name(&self, name: &str) {
+        *self
+            .1
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = name.to_string();
+    }
+
+    /// The instance name, or `""` when not named.
+    pub fn get_name(&self) -> String {
+        self.1
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
@@ -177,5 +199,18 @@ impl<T: Layer> Layer for Shared<T> {
 
     fn filter2d(&self) -> Option<Filter2dInfo> {
         self.lock().filter2d()
+    }
+
+    fn command(&mut self, args: &[&str]) {
+        self.lock().command(args);
+    }
+
+    fn visit_layers_mut(&mut self, visitor: &mut dyn FnMut(&mut dyn Layer)) {
+        self.lock().visit_layers_mut(visitor);
+    }
+
+    fn instance_name(&self) -> Option<String> {
+        let name = self.get_name();
+        (!name.is_empty()).then_some(name)
     }
 }

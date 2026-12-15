@@ -41,6 +41,9 @@ pub struct BatchNormalization {
     init_beta: f32,
     fix_gamma: bool,
     fix_beta: bool,
+    /// BinaryBrain4 `parameter_lock`: inference forward, no parameters for
+    /// the optimizer, backward `dx = dy * gamma / sqrt(running_var + 1e-7)`.
+    parameter_lock: bool,
     input_shape: Vec<usize>,
     gamma: Vec<f32>,
     beta: Vec<f32>,
@@ -96,6 +99,7 @@ impl BatchNormalization {
             init_beta: 0.0,
             fix_gamma: false,
             fix_beta: false,
+            parameter_lock: false,
             input_shape: Vec::new(),
             gamma: Vec::new(),
             beta: Vec::new(),
@@ -287,6 +291,42 @@ impl BatchNormalization {
         Ok(output)
     }
 
+    /// BinaryBrain4 `BackwardLock`: `dx = dy * gamma / sqrt(running_var + 1e-7)`.
+    fn backward_lock(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
+        require_f32(grad_output)?;
+        let gamma = self.gamma()?;
+        let var = self.running_var()?;
+        if grad_output.node_size() != gamma.len() {
+            return Err(LayerError::ShapeMismatch {
+                expected: vec![gamma.len()],
+                actual: vec![grad_output.node_size()],
+            });
+        }
+        let coeff: Vec<f32> = gamma
+            .iter()
+            .zip(&var)
+            .map(|(g, v)| g * (1.0 / (v + EPSILON).sqrt()))
+            .collect();
+        let frames = grad_output.frame_size();
+        let grad_input = FrameBuffer::new(
+            frames,
+            grad_output.node_shape().to_vec(),
+            DType::F32,
+            !grad_output.is_device_available(),
+        )?;
+        grad_output.with_f32_host(|dy, dy_stride| {
+            grad_input.with_f32_host_mut(true, |dx, dx_stride| {
+                for (node, &c) in coeff.iter().enumerate() {
+                    let (dy, dx) = (&dy[node * dy_stride..], &mut dx[node * dx_stride..]);
+                    for frame in 0..frames {
+                        dx[frame] = dy[frame] * c;
+                    }
+                }
+            })
+        })??;
+        Ok(grad_input)
+    }
+
     fn backward_host(
         &mut self,
         input: &FrameBuffer,
@@ -476,6 +516,7 @@ impl Layer for BatchNormalization {
     fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LayerError> {
         let input = &f32_input(input)?;
         self.ensure_input_shape(input)?;
+        let train = train && !self.parameter_lock;
         #[cfg(feature = "cuda")]
         if super::device::use_device(input) {
             return self.forward_device(input, train);
@@ -485,6 +526,10 @@ impl Layer for BatchNormalization {
     }
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
+        if self.parameter_lock {
+            self.saved = None;
+            return self.backward_lock(grad_output);
+        }
         let saved = self
             .saved
             .take()
@@ -506,7 +551,14 @@ impl Layer for BatchNormalization {
         }
     }
 
+    fn command(&mut self, args: &[&str]) {
+        super::parameter_lock_command(args, &mut self.parameter_lock);
+    }
+
     fn visit_parameters(&mut self, visitor: &mut dyn FnMut(Parameter<'_>)) {
+        if self.parameter_lock {
+            return;
+        }
         #[cfg(feature = "cuda")]
         if let Some(device) = &self.device {
             let len = self.gamma.len();

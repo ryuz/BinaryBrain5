@@ -10,6 +10,7 @@
 | DenseAffine / ReLU | CPU/CUDA。DenseAffine の初期化方式は BinaryBrain4 と同じ（乱数系列は異なる） |
 | BatchNormalization / Binarize / HardTanh | CPU/CUDA。BinaryBrain4 と数値比較済み（BatchNormalization は相対誤差 1e-6 以下、Binarize・HardTanh は完全一致） |
 | UpSampling | BinaryBrain4 と同じ（`fill`、BIT）。CPU/CUDA。BinaryBrain4 と完全一致・保存形式も同一 |
+| Switcher / send_command | `Switcher`、`send_command`（`parameter_lock`、`switch_model`、`binary` など）、`name=`、Sequential のサブクラス化。Switcher の保存形式は BinaryBrain4 と同一。`parameter_lock` 時の forward は完全一致、backward は相対 1e-5（加算順序） |
 | Sigmoid / Softmax / AveragePooling / Reshape | CPU（CUDA 入力は host で計算） |
 | OptimizerAdam | BinaryBrain4 の更新式。host パラメータは CPU、device パラメータは CUDA で更新 |
 | Loss / Metrics | `LossSoftmaxCrossEntropy`、`LossMeanSquaredError`（`reduction`）、`LossSigmoidCrossEntropy`（CPU/CUDA）。`MetricsCategoricalAccuracy`、`MetricsBinaryCategoricalAccuracy`、`MetricsMeanSquaredError`（`get_metrics_string()` 付き）。BinaryBrain4 と数値比較済み（CPU は完全一致） |
