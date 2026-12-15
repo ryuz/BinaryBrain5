@@ -785,37 +785,37 @@ extern "C" __global__ void bb5_softmax_cross_entropy_kernel(
         static_cast<unsigned long long>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (frame >= frames) return;
 
-    float maximum = -1.0e30f;
+    double maximum = -1.0e300;
     for (unsigned long long node = 0; node < nodes; ++node) {
-        maximum = fmaxf(maximum, logits[node * logits_stride + frame]);
+        maximum = fmax(maximum, static_cast<double>(logits[node * logits_stride + frame]));
     }
-    float sum = 0.0f;
+    double sum = 0.0;
     for (unsigned long long node = 0; node < nodes; ++node) {
-        sum += expf(logits[node * logits_stride + frame] - maximum);
+        sum += exp(static_cast<double>(logits[node * logits_stride + frame]) - maximum);
     }
-    sum = fmaxf(sum, 1.0e-20f);
+    sum = fmax(sum, 1.0e-20);
 
-    float target_sum = 0.0f;
+    double target_sum = 0.0;
     for (unsigned long long node = 0; node < nodes; ++node) {
-        target_sum += target[node * target_stride + frame];
+        target_sum += static_cast<double>(target[node * target_stride + frame]);
     }
-    float loss = 0.0f;
+    double loss = 0.0;
     if (target_sum > 0.0f) {
         for (unsigned long long node = 0; node < nodes; ++node) {
-            const float probability =
-                expf(logits[node * logits_stride + frame] - maximum) / sum;
-            const float label = target[node * target_stride + frame];
-            if (label > 0.0f) loss -= label * logf(probability + 1.0e-7f);
-            gradient[node * gradient_stride + frame] =
-                (target_sum * probability - label) / target_sum;
+            const double probability =
+                exp(static_cast<double>(logits[node * logits_stride + frame]) - maximum) / sum;
+            const double label = static_cast<double>(target[node * target_stride + frame]);
+            if (label > 0.0) loss -= label * log(probability + 1.0e-7);
+            gradient[node * gradient_stride + frame] = static_cast<float>(
+                (target_sum * probability - label) / target_sum);
         }
     } else {
         for (unsigned long long node = 0; node < nodes; ++node) {
             gradient[node * gradient_stride + frame] = 0.0f;
         }
     }
-    statistics[frame] = loss;
-    statistics[statistics_stride + frame] = target_sum;
+    statistics[frame] = static_cast<float>(loss);
+    statistics[statistics_stride + frame] = static_cast<float>(target_sum);
 }
 
 extern "C" int bb5_softmax_cross_entropy_f32(
