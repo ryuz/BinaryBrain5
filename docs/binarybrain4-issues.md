@@ -109,3 +109,20 @@ BinaryBrain5 は `x > 0.5` を 1 とする。0/1 の入力では BinaryBrain4 �
 
 BinaryBrain5 は、Verilog とテーブルを BinaryBrain4 と一致させるため、
 `ForwardNode` と同じく ε なしで計算する。
+
+### 12. `MetricsMeanSquaredError` の `m_frames` が未初期化（確認済み）
+
+コンストラクタで `m_frames` を初期化していない。`clear()` を呼ぶ前に
+`calculate()` → `get()` とすると、不定値で割った値になる。
+
+再現手順: 同じデータで `clear()` を呼ばずに測ると、1 回目は 0.727、2 回目以降は
+1.357 になった。`clear()` を先に呼ぶと 1.357 になる。
+
+BinaryBrain5 は 0 で初期化する（`clear()` 後の値と一致する）。
+
+### 13. `LossMeanSquaredError` の NaN の扱いが CUDA と host で異なる
+
+host 版は誤差が NaN の要素を損失に加えないが、CUDA 版は加える（損失が NaN に
+なる）。
+
+BinaryBrain5 は CPU・GPU とも、host 版と同じく NaN の要素を加えない。

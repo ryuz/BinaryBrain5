@@ -4,6 +4,33 @@
 //! (e.g. NVIDIA cuda-oxide) without changing its callers.
 
 unsafe extern "C" {
+    /// MSE: `dy = (y - t) * grad_scale`, per frame `sum((y - t)^2) * loss_scale`.
+    pub(crate) fn bb5_mean_squared_error_f32(
+        y: *const f32,
+        y_stride: u64,
+        t: *const f32,
+        t_stride: u64,
+        dy: *mut f32,
+        dy_stride: u64,
+        frame_loss: *mut f64,
+        frames: u64,
+        nodes: u64,
+        grad_scale: f32,
+        loss_scale: f64,
+    ) -> i32;
+    /// Sigmoid cross entropy (BinaryBrain4 `LossSigmoidCrossEntropy`).
+    pub(crate) fn bb5_sigmoid_cross_entropy_f32(
+        y: *const f32,
+        y_stride: u64,
+        t: *const f32,
+        t_stride: u64,
+        dy: *mut f32,
+        dy_stride: u64,
+        frame_loss: *mut f64,
+        frames: u64,
+        nodes: u64,
+        batch: f32,
+    ) -> i32;
     fn bb5_softmax_cross_entropy_f32(
         logits: *const f32,
         logits_stride: u64,

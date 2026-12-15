@@ -24,9 +24,11 @@ pub use layers::{
     Shared, device_synchronize, dump_layer, get_date_string, get_latest_path, load_layer,
     load_models, load_networks, save_models, save_networks, verilog,
 };
-pub use loss::LossSoftmaxCrossEntropy;
+pub use loss::{LossMeanSquaredError, LossSigmoidCrossEntropy, LossSoftmaxCrossEntropy};
 pub use memory::{DeviceConstGuard, DeviceGuard, HostConstGuard, HostGuard, Memory, MemoryError};
-pub use metrics::MetricsCategoricalAccuracy;
+pub use metrics::{
+    MetricsBinaryCategoricalAccuracy, MetricsCategoricalAccuracy, MetricsMeanSquaredError,
+};
 pub use models::{
     AveragePooling2d, DenseAffine, ModelError, ReLU, Reshape, Sigmoid, Softmax, UpSampling2d,
 };

@@ -116,3 +116,104 @@ impl MetricsCategoricalAccuracy {
         Ok(())
     }
 }
+
+fn check_shapes(y: &FrameBuffer, target: &FrameBuffer) -> Result<(), MetricsError> {
+    if y.frame_size() != target.frame_size()
+        || y.node_size() != target.node_size()
+        || y.node_size() == 0
+    {
+        return Err(MetricsError::ShapeMismatch);
+    }
+    Ok(())
+}
+
+/// Runs `f(y, t)` for every value of the host copies (`[node][frame]`).
+fn for_each_value(
+    y: &FrameBuffer,
+    target: &FrameBuffer,
+    mut f: impl FnMut(usize, usize, f32, f32),
+) -> Result<(), MetricsError> {
+    check_shapes(y, target)?;
+    let (y, target) = (y.to_f32()?, target.to_f32()?);
+    let (frames, nodes) = (y.frame_size(), y.node_size());
+    y.with_f32_host(|yv, ys| {
+        target.with_f32_host(|tv, ts| {
+            for frame in 0..frames {
+                for node in 0..nodes {
+                    f(frame, node, yv[node * ys + frame], tv[node * ts + frame]);
+                }
+            }
+        })
+    })??;
+    Ok(())
+}
+
+/// BinaryBrain4 `MetricsBinaryCategoricalAccuracy`: every node is a binary
+/// classification; correct when `t > 0` and `y > 0.5`, or `t == 0` and
+/// `y <= 0.5`.
+#[derive(Default)]
+pub struct MetricsBinaryCategoricalAccuracy {
+    correct: usize,
+    count: usize,
+}
+
+impl MetricsBinaryCategoricalAccuracy {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn clear(&mut self) {
+        self.correct = 0;
+        self.count = 0;
+    }
+    pub fn get(&self) -> f64 {
+        if self.count == 0 {
+            0.0
+        } else {
+            self.correct as f64 / self.count as f64
+        }
+    }
+    pub fn calculate(&mut self, y: &FrameBuffer, target: &FrameBuffer) -> Result<(), MetricsError> {
+        let (mut correct, mut count) = (0, 0);
+        for_each_value(y, target, |_, _, y, t| {
+            if (t > 0.0 && y > 0.5) || (t == 0.0 && y <= 0.5) {
+                correct += 1;
+            }
+            count += 1;
+        })?;
+        self.correct += correct;
+        self.count += count;
+        Ok(())
+    }
+}
+
+/// BinaryBrain4 `MetricsMeanSquaredError`: mean over frames of
+/// `sum((t - y)^2) / nodes` (smaller is better).
+#[derive(Default)]
+pub struct MetricsMeanSquaredError {
+    error: f64,
+    frames: usize,
+}
+
+impl MetricsMeanSquaredError {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn clear(&mut self) {
+        self.error = 0.0;
+        self.frames = 0;
+    }
+    pub fn get(&self) -> f64 {
+        self.error / self.frames as f64
+    }
+    pub fn calculate(&mut self, y: &FrameBuffer, target: &FrameBuffer) -> Result<(), MetricsError> {
+        let nodes = y.node_size() as f64;
+        let mut error = 0.0f64;
+        for_each_value(y, target, |_, _, y, t| {
+            let d = t - y;
+            error += (d * d) as f64 / nodes;
+        })?;
+        self.error += error;
+        self.frames += y.frame_size();
+        Ok(())
+    }
+}
