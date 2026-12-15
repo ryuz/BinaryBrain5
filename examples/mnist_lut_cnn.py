@@ -14,8 +14,9 @@ See ``lut_cnn_model.py`` for the network definition.
 
 Usage::
 
-    python examples/mnist_lut_cnn.py --data-path ../data
-    python examples/mnist_lut_cnn.py --smoke          # quick check
+    python examples/mnist_lut_cnn.py --data-path ../data               # GPU
+    python examples/mnist_lut_cnn.py --data-path ../data --device cpu  # CPU
+    python examples/mnist_lut_cnn.py --smoke                           # quick check
 """
 
 from __future__ import annotations
@@ -39,7 +40,7 @@ from lut_cnn_model import make_lut_cnn  # noqa: E402
 from mnist_differentiable_lut_torchvision import make_loader  # noqa: E402
 
 
-def batches(loader, limit: int | None):
+def batches(loader, limit: int | None, host_only: bool):
     seen = 0
     for images, labels in loader:
         if limit is not None:
@@ -49,11 +50,14 @@ def batches(loader, limit: int | None):
             labels = labels[: limit - seen]
         seen += len(labels)
         x = FrameBuffer.from_numpy(
-            np.ascontiguousarray(images.numpy(), dtype=np.float32), host_only=True
+            np.ascontiguousarray(images.numpy(), dtype=np.float32), host_only=host_only
         )
         t = FrameBuffer.from_numpy(
-            np.eye(10, dtype=np.float32)[labels.numpy()], host_only=True
+            np.eye(10, dtype=np.float32)[labels.numpy()], host_only=host_only
         )
+        if not host_only:
+            x.prefetch_device()
+            t.prefetch_device()
         yield x, t, len(labels)
 
 
@@ -61,6 +65,12 @@ def train(args: argparse.Namespace) -> None:
     train_loader = make_loader(args.data_path, args.batch_size, True, args.workers)
     test_loader = make_loader(args.data_path, args.batch_size, False, args.workers)
     limit = args.smoke_samples if args.smoke else None
+    host_only = args.device == "cpu"
+    if not host_only:
+        probe = FrameBuffer.from_numpy(np.zeros((1, 1), dtype=np.float32))
+        if not probe.device_available:
+            raise RuntimeError("CUDA is not available; build with --features cuda or use --device cpu")
+    print(f"device={args.device}", flush=True)
 
     net, _ = make_lut_cnn(args.frame_modulation_size)
     loss = LossSoftmaxCrossEntropy()
@@ -73,7 +83,7 @@ def train(args: argparse.Namespace) -> None:
         loss.clear()
         metrics.clear()
         steps = 0
-        for x, t, size in batches(train_loader, limit):
+        for x, t, size in batches(train_loader, limit, host_only):
             y = net.forward(x, train=True)
             dy = loss.calculate(y, t, mini_batch_size=size)
             metrics.calculate(y, t)
@@ -92,7 +102,7 @@ def train(args: argparse.Namespace) -> None:
 
         loss.clear()
         metrics.clear()
-        for x, t, _ in batches(test_loader, limit):
+        for x, t, _ in batches(test_loader, limit, host_only):
             y = net.forward(x, train=False)
             loss.calculate(y, t)
             metrics.calculate(y, t)
@@ -113,6 +123,7 @@ def main() -> None:
     parser.add_argument("--frame-modulation-size", type=int, default=7)
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--progress", type=int, default=0, help="print every N steps")
+    parser.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--smoke-samples", type=int, default=256)
     train(parser.parse_args())

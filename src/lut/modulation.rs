@@ -65,6 +65,29 @@ impl Layer for RealToBinary {
         let step = 1.0 / m as f32;
         let recip = m as f32;
         let scale = 1.0 / (self.input_range.1 - self.input_range.0);
+        #[cfg(feature = "cuda")]
+        if super::device::use_device(input) {
+            let output = super::device::device_buffer(frames * m, &self.input_shape)?;
+            let (x, x_stride) = input.f32_device_ptr()?;
+            let (y, y_stride) = output.f32_device_mut_ptr(true)?;
+            super::device::check(unsafe {
+                crate::cuda::kernels::lut::bb5_lut_real_to_binary_forward(
+                    x,
+                    x_stride as u64,
+                    y,
+                    y_stride as u64,
+                    nodes as u64,
+                    frames as u64,
+                    m as u64,
+                    self.input_range.0,
+                    scale,
+                )
+            })?;
+            if train {
+                self.saved_frames = Some(frames);
+            }
+            return Ok(output);
+        }
         let output = FrameBuffer::new(frames * m, self.input_shape.clone(), DType::F32, true)?;
         input.with_f32_host(|x, x_stride| {
             output.with_f32_host_mut(true, |y, y_stride| {
@@ -99,6 +122,24 @@ impl Layer for RealToBinary {
         let m = self.frame_modulation_size;
         check_grad(grad_output, frames * m, &self.input_shape)?;
         let nodes = grad_output.node_size();
+        #[cfg(feature = "cuda")]
+        if super::device::use_device(grad_output) {
+            let grad_input = super::device::device_buffer(frames, &self.input_shape)?;
+            let (dy, dy_stride) = grad_output.f32_device_ptr()?;
+            let (dx, dx_stride) = grad_input.f32_device_mut_ptr(true)?;
+            super::device::check(unsafe {
+                crate::cuda::kernels::lut::bb5_lut_real_to_binary_backward(
+                    dy,
+                    dy_stride as u64,
+                    dx,
+                    dx_stride as u64,
+                    nodes as u64,
+                    frames as u64,
+                    m as u64,
+                )
+            })?;
+            return Ok(grad_input);
+        }
         let grad_input = FrameBuffer::new(frames, self.input_shape.clone(), DType::F32, true)?;
         grad_output.with_f32_host(|dy, dy_stride| {
             grad_input.with_f32_host_mut(true, |dx, dx_stride| {
@@ -158,6 +199,27 @@ impl Layer for BinaryToReal {
         let frames = input.frame_size() / m;
         let nodes = input.node_size();
         let scale = 1.0 / m as f32;
+        #[cfg(feature = "cuda")]
+        if super::device::use_device(input) {
+            let output = super::device::device_buffer(frames, &self.input_shape)?;
+            let (x, x_stride) = input.f32_device_ptr()?;
+            let (y, y_stride) = output.f32_device_mut_ptr(true)?;
+            super::device::check(unsafe {
+                crate::cuda::kernels::lut::bb5_lut_binary_to_real_forward(
+                    x,
+                    x_stride as u64,
+                    y,
+                    y_stride as u64,
+                    nodes as u64,
+                    frames as u64,
+                    m as u64,
+                )
+            })?;
+            if train {
+                self.saved_frames = Some(frames);
+            }
+            return Ok(output);
+        }
         let output = FrameBuffer::new(frames, self.input_shape.clone(), DType::F32, true)?;
         input.with_f32_host(|x, x_stride| {
             output.with_f32_host_mut(true, |y, y_stride| {
@@ -186,6 +248,24 @@ impl Layer for BinaryToReal {
         check_grad(grad_output, frames, &self.input_shape)?;
         let nodes = grad_output.node_size();
         let scale = 1.0 / m as f32;
+        #[cfg(feature = "cuda")]
+        if super::device::use_device(grad_output) {
+            let grad_input = super::device::device_buffer(frames * m, &self.input_shape)?;
+            let (dy, dy_stride) = grad_output.f32_device_ptr()?;
+            let (dx, dx_stride) = grad_input.f32_device_mut_ptr(true)?;
+            super::device::check(unsafe {
+                crate::cuda::kernels::lut::bb5_lut_binary_to_real_backward(
+                    dy,
+                    dy_stride as u64,
+                    dx,
+                    dx_stride as u64,
+                    nodes as u64,
+                    frames as u64,
+                    m as u64,
+                )
+            })?;
+            return Ok(grad_input);
+        }
         let grad_input = FrameBuffer::new(frames * m, self.input_shape.clone(), DType::F32, true)?;
         grad_output.with_f32_host(|dy, dy_stride| {
             grad_input.with_f32_host_mut(true, |dx, dx_stride| {

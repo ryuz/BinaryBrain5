@@ -1,0 +1,194 @@
+//! Kernels of the BinaryBrain4 compatible LUT network (`crate::lut`),
+//! implemented in `cuda/lut.cu`.
+//!
+//! The functions are declared directly (callers pass `u64` sizes and strides
+//! in elements). Each is a unit that can later be replaced by a Rust
+//! implementation without changing its callers.
+
+#[link(name = "bb5_cuda_kernels", kind = "static")]
+unsafe extern "C" {
+    pub(crate) fn bb5_lut_patterns(
+        x: *const f32,
+        x_stride: u64,
+        table: *const i32,
+        n: i32,
+        patterns: *mut u8,
+        nodes: u64,
+        frames: u64,
+    ) -> i32;
+    pub(crate) fn bb5_lut_pattern_counts(
+        patterns: *const u8,
+        nodes: u64,
+        frames: u64,
+        counts: *mut u32,
+    ) -> i32;
+    pub(crate) fn bb5_lut_lookup(
+        patterns: *const u8,
+        values: *const f32,
+        y: *mut f32,
+        y_stride: u64,
+        nodes: u64,
+        frames: u64,
+    ) -> i32;
+    pub(crate) fn bb5_lut_grad_sums(
+        patterns: *const u8,
+        mask: *const u8,
+        dy: *const f32,
+        dy_stride: u64,
+        nodes: u64,
+        frames: u64,
+        sums: *mut f32,
+    ) -> i32;
+    pub(crate) fn bb5_lut_backward_input(
+        patterns: *const u8,
+        dy: *const f32,
+        dy_stride: u64,
+        table: *const i32,
+        n: i32,
+        scale: *const f32,
+        offset: *const f32,
+        mask: *const u8,
+        coefficients: *const f32,
+        dx: *mut f32,
+        dx_stride: u64,
+        input_nodes: u64,
+        nodes: u64,
+        frames: u64,
+    ) -> i32;
+    pub(crate) fn bb5_average_lut_forward(
+        x: *const f32,
+        x_stride: u64,
+        table: *const i32,
+        n: i32,
+        binarize: i32,
+        y: *mut f32,
+        y_stride: u64,
+        nodes: u64,
+        frames: u64,
+    ) -> i32;
+    pub(crate) fn bb5_average_lut_backward(
+        dy: *const f32,
+        dy_stride: u64,
+        table: *const i32,
+        n: i32,
+        dx: *mut f32,
+        dx_stride: u64,
+        input_nodes: u64,
+        nodes: u64,
+        frames: u64,
+    ) -> i32;
+    pub(crate) fn bb5_lut_max_pooling_forward(
+        x: *const f32,
+        x_stride: u64,
+        y: *mut f32,
+        y_stride: u64,
+        channels: u64,
+        h: u64,
+        w: u64,
+        fh: u64,
+        fw: u64,
+        frames: u64,
+    ) -> i32;
+    pub(crate) fn bb5_lut_max_pooling_backward(
+        x: *const f32,
+        x_stride: u64,
+        dy: *const f32,
+        dy_stride: u64,
+        dx: *mut f32,
+        dx_stride: u64,
+        channels: u64,
+        h: u64,
+        w: u64,
+        fh: u64,
+        fw: u64,
+        frames: u64,
+    ) -> i32;
+    pub(crate) fn bb5_lut_im2col_forward(
+        x: *const f32,
+        x_stride: u64,
+        col: *mut f32,
+        col_stride: u64,
+        channels: u64,
+        h: u64,
+        w: u64,
+        fh: u64,
+        fw: u64,
+        oh: u64,
+        ow: u64,
+        sy: u64,
+        sx: u64,
+        frames: u64,
+    ) -> i32;
+    pub(crate) fn bb5_lut_im2col_backward(
+        dcol: *const f32,
+        dcol_stride: u64,
+        dx: *mut f32,
+        dx_stride: u64,
+        channels: u64,
+        h: u64,
+        w: u64,
+        fh: u64,
+        fw: u64,
+        oh: u64,
+        ow: u64,
+        sy: u64,
+        sx: u64,
+        frames: u64,
+    ) -> i32;
+    pub(crate) fn bb5_lut_col2im_forward(
+        src: *const f32,
+        src_stride: u64,
+        dst: *mut f32,
+        dst_stride: u64,
+        channels: u64,
+        pixels: u64,
+        frames: u64,
+    ) -> i32;
+    pub(crate) fn bb5_lut_col2im_backward(
+        dy: *const f32,
+        dy_stride: u64,
+        dcol: *mut f32,
+        dcol_stride: u64,
+        channels: u64,
+        pixels: u64,
+        frames: u64,
+    ) -> i32;
+    pub(crate) fn bb5_lut_real_to_binary_forward(
+        x: *const f32,
+        x_stride: u64,
+        y: *mut f32,
+        y_stride: u64,
+        nodes: u64,
+        frames: u64,
+        m: u64,
+        lo: f32,
+        scale: f32,
+    ) -> i32;
+    pub(crate) fn bb5_lut_real_to_binary_backward(
+        dy: *const f32,
+        dy_stride: u64,
+        dx: *mut f32,
+        dx_stride: u64,
+        nodes: u64,
+        frames: u64,
+        m: u64,
+    ) -> i32;
+    pub(crate) fn bb5_lut_binary_to_real_forward(
+        x: *const f32,
+        x_stride: u64,
+        y: *mut f32,
+        y_stride: u64,
+        nodes: u64,
+        frames: u64,
+        m: u64,
+    ) -> i32;
+    pub(crate) fn bb5_lut_binary_to_real_backward(
+        dy: *const f32,
+        dy_stride: u64,
+        dx: *mut f32,
+        dx_stride: u64,
+        nodes: u64,
+        frames: u64,
+        m: u64,
+    ) -> i32;
+}
