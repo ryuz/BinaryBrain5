@@ -83,13 +83,13 @@ extern "C" __global__ void bb5_dense_weight_gradient_kernel(
         for (unsigned long long frame = 0; frame < frames; ++frame)
             value += input[input_node * input_stride + frame] *
                 gradient[output_node * gradient_stride + frame];
-        grad_weights[index] = value;
+        grad_weights[index] += value;
     }
     if (index < output_size) {
         float value = 0.0f;
         for (unsigned long long frame = 0; frame < frames; ++frame)
             value += gradient[index * gradient_stride + frame];
-        grad_bias[index] = value;
+        grad_bias[index] += value;
     }
 }
 
@@ -243,7 +243,7 @@ extern "C" __global__ void bb5_conv2d_weight_gradient_kernel(
                         gradient[output_node * gradient_stride + frame];
                 }
             }
-        grad_weights[index] = value;
+        grad_weights[index] += value;
     }
     if (index < output_channels) {
         float value = 0.0f;
@@ -252,7 +252,7 @@ extern "C" __global__ void bb5_conv2d_weight_gradient_kernel(
                 for (unsigned long long output_x = 0; output_x < output_width; ++output_x)
                     value += gradient[((index * output_height + output_y) * output_width + output_x) *
                         gradient_stride + frame];
-        grad_bias[index] = value;
+        grad_bias[index] += value;
     }
 }
 
@@ -644,6 +644,22 @@ extern "C" int bb5_add_f32(
     return 0;
 }
 
+extern "C" __global__ void bb5_zero_f32_kernel(
+    float* values, unsigned long long stride,
+    unsigned long long frames, unsigned long long nodes);
+
+extern "C" int bb5_zero_f32(float* output, unsigned long long size)
+{
+    if (size == 0) return 0;
+    const unsigned int block_size = 256;
+    const unsigned int grid_size =
+        static_cast<unsigned int>((size + block_size - 1) / block_size);
+    bb5_zero_f32_kernel<<<grid_size, block_size, 0, bb5_cuda_stream()>>>(
+        output, size, size, 1);
+    cudaError_t error = cudaGetLastError();
+    return error == cudaSuccess ? 0 : static_cast<int>(error);
+}
+
 extern "C" __global__ void bb5_lut_forward_kernel(
     const float* input, unsigned long long input_stride,
     const int* connection_indices,
@@ -882,7 +898,6 @@ extern "C" __global__ void bb5_adam_update_kernel(
     second_moment[index] = v;
     table[index] -= learning_rate * (m / correction1) /
         (sqrtf(v / correction2) + epsilon);
-    gradient[index] = 0.0f;
 }
 
 extern "C" int bb5_adam_update_f32(

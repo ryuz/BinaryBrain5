@@ -9,10 +9,15 @@ mod cuda_ops {
     #[link(name = "bb5_cuda_kernels", kind = "static")]
     unsafe extern "C" {
         fn bb5_add_f32(lhs: *const f32, rhs: *const f32, output: *mut f32, size: u64) -> i32;
+        fn bb5_zero_f32(output: *mut f32, size: u64) -> i32;
     }
 
     pub fn add_f32(lhs: *const f32, rhs: *const f32, output: *mut f32, size: usize) -> i32 {
         unsafe { bb5_add_f32(lhs, rhs, output, size as u64) }
+    }
+
+    pub fn zero_f32(output: *mut f32, size: usize) -> i32 {
+        unsafe { bb5_zero_f32(output, size as u64) }
     }
 }
 
@@ -246,6 +251,18 @@ impl Tensor {
             encode_value(self.dtype, &mut bytes, index, value);
         }
         self.write_bytes(&bytes)
+    }
+
+    #[cfg(feature = "cuda")]
+    pub(crate) fn zero_device(&self) -> Result<(), TensorError> {
+        self.with_existing_device_mut_ptr(|ptr| {
+            let code = cuda_ops::zero_f32(ptr.cast(), self.size);
+            if code == 0 {
+                Ok(())
+            } else {
+                Err(TensorError::Cuda { code })
+            }
+        })
     }
 
     pub fn get(&self, indices: &[usize]) -> Result<f64, TensorError> {
