@@ -213,6 +213,11 @@ fn output_buffer_with_shape(
 }
 
 /// Fully connected affine layer: `y = x W^T + b`.
+#[cfg(feature = "cuda")]
+fn tensor_to_f32_vec(tensor: &Tensor) -> Result<Vec<f32>, ModelError> {
+    Ok(tensor.to_vec()?.into_iter().map(|value| value as f32).collect())
+}
+
 pub struct DenseAffine {
     input_size: usize,
     output_size: usize,
@@ -370,16 +375,56 @@ impl DenseAffine {
         self.output_size
     }
 
-    pub fn weights(&self) -> &[f32] {
-        &self.weights
+    /// Current weights. When the layer runs on CUDA the device copy is the
+    /// authoritative one, so it is read back from the device.
+    pub fn weights(&self) -> Result<Vec<f32>, ModelError> {
+        #[cfg(feature = "cuda")]
+        if let Some(weights) = &self.weights_device {
+            return tensor_to_f32_vec(weights);
+        }
+        Ok(self.weights.clone())
     }
 
-    pub fn bias(&self) -> &[f32] {
-        &self.bias
+    /// Current bias (read back from the device when it is authoritative).
+    pub fn bias(&self) -> Result<Vec<f32>, ModelError> {
+        #[cfg(feature = "cuda")]
+        if let Some(bias) = &self.bias_device {
+            return tensor_to_f32_vec(bias);
+        }
+        Ok(self.bias.clone())
     }
 
-    pub fn gradients(&self) -> (&[f32], &[f32]) {
-        (&self.grad_weights, &self.grad_bias)
+    /// Accumulated weight and bias gradients (read back from the device when
+    /// the layer runs on CUDA).
+    pub fn gradients(&self) -> Result<(Vec<f32>, Vec<f32>), ModelError> {
+        #[cfg(feature = "cuda")]
+        if let (Some(weights), Some(bias)) = (&self.grad_weights_device, &self.grad_bias_device) {
+            return Ok((tensor_to_f32_vec(weights)?, tensor_to_f32_vec(bias)?));
+        }
+        Ok((self.grad_weights.clone(), self.grad_bias.clone()))
+    }
+
+    /// Moves parameters and gradients from the device back to the host and
+    /// drops the device copies; they are uploaded again on the next CUDA
+    /// forward pass.
+    #[cfg(feature = "cuda")]
+    fn pull_device_state_to_host(&mut self) -> Result<(), ModelError> {
+        if let (Some(weights), Some(bias), Some(grad_weights), Some(grad_bias)) = (
+            &self.weights_device,
+            &self.bias_device,
+            &self.grad_weights_device,
+            &self.grad_bias_device,
+        ) {
+            self.weights = tensor_to_f32_vec(weights)?;
+            self.bias = tensor_to_f32_vec(bias)?;
+            self.grad_weights = tensor_to_f32_vec(grad_weights)?;
+            self.grad_bias = tensor_to_f32_vec(grad_bias)?;
+        }
+        self.weights_device = None;
+        self.bias_device = None;
+        self.grad_weights_device = None;
+        self.grad_bias_device = None;
+        Ok(())
     }
 
     pub fn set_parameters(&mut self, weights: Vec<f32>, bias: Vec<f32>) -> Result<(), ModelError> {
@@ -418,13 +463,19 @@ impl DenseAffine {
         }
     }
 
-    pub fn step(&mut self, learning_rate: f32) {
+    /// Plain SGD update. On CUDA the parameters and gradients are pulled
+    /// back to the host first, so the update is applied to the values the
+    /// next forward pass uses.
+    pub fn step(&mut self, learning_rate: f32) -> Result<(), ModelError> {
+        #[cfg(feature = "cuda")]
+        self.pull_device_state_to_host()?;
         for (weight, gradient) in self.weights.iter_mut().zip(&self.grad_weights) {
             *weight -= learning_rate * gradient;
         }
         for (bias, gradient) in self.bias.iter_mut().zip(&self.grad_bias) {
             *bias -= learning_rate * gradient;
         }
+        Ok(())
     }
 
     pub fn forward(&mut self, input: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
@@ -825,16 +876,56 @@ impl Convolution2d {
         })
     }
 
-    pub fn weights(&self) -> &[f32] {
-        &self.weights
+    /// Current weights. When the layer runs on CUDA the device copy is the
+    /// authoritative one, so it is read back from the device.
+    pub fn weights(&self) -> Result<Vec<f32>, ModelError> {
+        #[cfg(feature = "cuda")]
+        if let Some(weights) = &self.weights_device {
+            return tensor_to_f32_vec(weights);
+        }
+        Ok(self.weights.clone())
     }
 
-    pub fn bias(&self) -> &[f32] {
-        &self.bias
+    /// Current bias (read back from the device when it is authoritative).
+    pub fn bias(&self) -> Result<Vec<f32>, ModelError> {
+        #[cfg(feature = "cuda")]
+        if let Some(bias) = &self.bias_device {
+            return tensor_to_f32_vec(bias);
+        }
+        Ok(self.bias.clone())
     }
 
-    pub fn gradients(&self) -> (&[f32], &[f32]) {
-        (&self.grad_weights, &self.grad_bias)
+    /// Accumulated weight and bias gradients (read back from the device when
+    /// the layer runs on CUDA).
+    pub fn gradients(&self) -> Result<(Vec<f32>, Vec<f32>), ModelError> {
+        #[cfg(feature = "cuda")]
+        if let (Some(weights), Some(bias)) = (&self.grad_weights_device, &self.grad_bias_device) {
+            return Ok((tensor_to_f32_vec(weights)?, tensor_to_f32_vec(bias)?));
+        }
+        Ok((self.grad_weights.clone(), self.grad_bias.clone()))
+    }
+
+    /// Moves parameters and gradients from the device back to the host and
+    /// drops the device copies; they are uploaded again on the next CUDA
+    /// forward pass.
+    #[cfg(feature = "cuda")]
+    fn pull_device_state_to_host(&mut self) -> Result<(), ModelError> {
+        if let (Some(weights), Some(bias), Some(grad_weights), Some(grad_bias)) = (
+            &self.weights_device,
+            &self.bias_device,
+            &self.grad_weights_device,
+            &self.grad_bias_device,
+        ) {
+            self.weights = tensor_to_f32_vec(weights)?;
+            self.bias = tensor_to_f32_vec(bias)?;
+            self.grad_weights = tensor_to_f32_vec(grad_weights)?;
+            self.grad_bias = tensor_to_f32_vec(grad_bias)?;
+        }
+        self.weights_device = None;
+        self.bias_device = None;
+        self.grad_weights_device = None;
+        self.grad_bias_device = None;
+        Ok(())
     }
 
     pub fn set_parameters(&mut self, weights: Vec<f32>, bias: Vec<f32>) -> Result<(), ModelError> {
@@ -873,13 +964,19 @@ impl Convolution2d {
         }
     }
 
-    pub fn step(&mut self, learning_rate: f32) {
+    /// Plain SGD update. On CUDA the parameters and gradients are pulled
+    /// back to the host first, so the update is applied to the values the
+    /// next forward pass uses.
+    pub fn step(&mut self, learning_rate: f32) -> Result<(), ModelError> {
+        #[cfg(feature = "cuda")]
+        self.pull_device_state_to_host()?;
         for (weight, gradient) in self.weights.iter_mut().zip(&self.grad_weights) {
             *weight -= learning_rate * gradient;
         }
         for (bias, gradient) in self.bias.iter_mut().zip(&self.grad_bias) {
             *bias -= learning_rate * gradient;
         }
+        Ok(())
     }
 
     fn output_dimensions(&self, height: usize, width: usize) -> (usize, usize) {
@@ -1416,11 +1513,11 @@ impl Sequential {
         }
     }
 
-    pub fn step(&mut self, learning_rate: f32) {
+    pub fn step(&mut self, learning_rate: f32) -> Result<(), ModelError> {
         for layer in &mut self.layers {
             match layer {
-                Layer::DenseAffine(layer) => layer.step(learning_rate),
-                Layer::Convolution2d(layer) => layer.step(learning_rate),
+                Layer::DenseAffine(layer) => layer.step(learning_rate)?,
+                Layer::Convolution2d(layer) => layer.step(learning_rate)?,
                 Layer::ReLU(_)
                 | Layer::Sigmoid(_)
                 | Layer::Softmax(_)
@@ -1430,6 +1527,7 @@ impl Sequential {
                 | Layer::UpSampling2d(_) => {}
             }
         }
+        Ok(())
     }
 
     pub fn step_adam(
@@ -1452,36 +1550,14 @@ impl Sequential {
         let epsilon = 1.0e-7;
 
         for index in 0..self.layers.len() {
-            let (parameters, gradients) = match &self.layers[index] {
-                Layer::DenseAffine(layer) => {
-                    let (weights, bias) = layer.gradients();
-                    (
-                        layer
-                            .weights()
-                            .iter()
-                            .chain(layer.bias())
-                            .copied()
-                            .collect::<Vec<_>>(),
-                        weights.iter().chain(bias).copied().collect::<Vec<_>>(),
-                    )
-                }
-                Layer::Convolution2d(layer) => {
-                    let (weights, bias) = layer.gradients();
-                    (
-                        layer
-                            .weights()
-                            .iter()
-                            .chain(layer.bias())
-                            .copied()
-                            .collect::<Vec<_>>(),
-                        weights.iter().chain(bias).copied().collect::<Vec<_>>(),
-                    )
-                }
+            let parameter_count = match &self.layers[index] {
+                Layer::DenseAffine(layer) => layer.weights.len() + layer.bias.len(),
+                Layer::Convolution2d(layer) => layer.weights.len() + layer.bias.len(),
                 _ => continue,
             };
             let state = self.adam_states[index].get_or_insert_with(|| AdamState {
-                first_moment: vec![0.0; parameters.len()],
-                second_moment: vec![0.0; parameters.len()],
+                first_moment: vec![0.0; parameter_count],
+                second_moment: vec![0.0; parameter_count],
                 #[cfg(feature = "cuda")]
                 first_moment_weights_device: None,
                 #[cfg(feature = "cuda")]
@@ -1491,9 +1567,9 @@ impl Sequential {
                 #[cfg(feature = "cuda")]
                 second_moment_bias_device: None,
             });
-            if state.first_moment.len() != parameters.len() {
-                state.first_moment = vec![0.0; parameters.len()];
-                state.second_moment = vec![0.0; parameters.len()];
+            if state.first_moment.len() != parameter_count {
+                state.first_moment = vec![0.0; parameter_count];
+                state.second_moment = vec![0.0; parameter_count];
             }
             #[cfg(feature = "cuda")]
             {
@@ -1593,6 +1669,19 @@ impl Sequential {
                     continue;
                 }
             }
+            // Host path: the layer has no device state, so the host copies
+            // are authoritative.
+            let (parameters, gradients) = match &self.layers[index] {
+                Layer::DenseAffine(layer) => (
+                    [layer.weights.as_slice(), layer.bias.as_slice()].concat(),
+                    [layer.grad_weights.as_slice(), layer.grad_bias.as_slice()].concat(),
+                ),
+                Layer::Convolution2d(layer) => (
+                    [layer.weights.as_slice(), layer.bias.as_slice()].concat(),
+                    [layer.grad_weights.as_slice(), layer.grad_bias.as_slice()].concat(),
+                ),
+                _ => unreachable!(),
+            };
             let mut updated = parameters;
             for parameter_index in 0..updated.len() {
                 let gradient = gradients[parameter_index];
@@ -1605,8 +1694,8 @@ impl Sequential {
                 updated[parameter_index] -= learning_rate * first / (second + epsilon);
             }
             let split = match &self.layers[index] {
-                Layer::DenseAffine(layer) => layer.weights().len(),
-                Layer::Convolution2d(layer) => layer.weights().len(),
+                Layer::DenseAffine(layer) => layer.weights.len(),
+                Layer::Convolution2d(layer) => layer.weights.len(),
                 _ => unreachable!(),
             };
             match &mut self.layers[index] {
@@ -2425,7 +2514,7 @@ mod tests {
         let input_gradient = layer.backward(&gradient).unwrap();
         assert_eq!(input_gradient.to_vec().unwrap(), vec![370518.0, 741036.0]);
         assert_eq!(
-            layer.gradients().0,
+            layer.gradients().unwrap().0,
             &[998.0, 1996.0, 2042.0, 4084.0, 3491.0, 6982.0]
         );
     }
@@ -2466,7 +2555,7 @@ mod tests {
             assert!((actual - expected).abs() < 1.0e-6);
         }
         for (actual, expected) in convolution
-            .gradients()
+            .gradients().unwrap()
             .0
             .iter()
             .copied()
@@ -2474,7 +2563,7 @@ mod tests {
         {
             assert!((actual - expected).abs() < 1.0e-5);
         }
-        assert!((convolution.gradients().1[0] - 4.0).abs() < 1.0e-6);
+        assert!((convolution.gradients().unwrap().1[0] - 4.0).abs() < 1.0e-6);
     }
 
     #[cfg(feature = "cuda")]
@@ -3308,6 +3397,96 @@ mod tests {
         }
     }
 
+    /// GPU training must update the parameters the next forward pass uses
+    /// (SGD used to update only stale host copies) and `weights()` / `bias()`
+    /// must report the device values after GPU updates.
+    #[cfg(feature = "cuda")]
+    #[test]
+    fn cuda_parameter_updates_match_cpu_and_are_readable() {
+        fn build() -> Sequential {
+            let mut model = Sequential::new();
+            model
+                .add_convolution(1, 2, 3, 3, 1, 1, "valid", Some(3))
+                .unwrap();
+            model.add_reshape(vec![2 * 4 * 4]).unwrap();
+            model.add_dense(2 * 4 * 4, 3, Some(5)).unwrap();
+            model
+        }
+        fn parameters(model: &Sequential) -> Vec<f32> {
+            let mut values = Vec::new();
+            for layer in &model.layers {
+                match layer {
+                    Layer::DenseAffine(layer) => {
+                        values.extend(layer.weights().unwrap());
+                        values.extend(layer.bias().unwrap());
+                    }
+                    Layer::Convolution2d(layer) => {
+                        values.extend(layer.weights().unwrap());
+                        values.extend(layer.bias().unwrap());
+                    }
+                    _ => {}
+                }
+            }
+            values
+        }
+        let probe = FrameBuffer::from_values(1, vec![1], DType::F32, vec![0.0], false).unwrap();
+        if !probe.is_device_available() {
+            return;
+        }
+
+        const FRAMES: usize = 4;
+        let input: Vec<f64> = (0..FRAMES * 36).map(|i| ((i * 7) % 11) as f64 / 11.0).collect();
+        let gradient: Vec<f64> = (0..FRAMES * 3).map(|i| ((i * 5) % 7) as f64 / 7.0 - 0.5).collect();
+        for use_adam in [false, true] {
+            let mut results = Vec::new();
+            for host_only in [true, false] {
+                let mut model = build();
+                for _ in 0..3 {
+                    let x = FrameBuffer::from_values(
+                        FRAMES,
+                        vec![1, 6, 6],
+                        DType::F32,
+                        input.clone(),
+                        host_only,
+                    )
+                    .unwrap();
+                    model.forward(&x).unwrap();
+                    let g = FrameBuffer::from_values(
+                        FRAMES,
+                        vec![3],
+                        DType::F32,
+                        gradient.clone(),
+                        host_only,
+                    )
+                    .unwrap();
+                    model.zero_grad();
+                    model.backward(&g).unwrap();
+                    if use_adam {
+                        model.step_adam(0.01, 0.9, 0.999).unwrap();
+                    } else {
+                        model.step(0.01).unwrap();
+                    }
+                }
+                let x =
+                    FrameBuffer::from_values(FRAMES, vec![1, 6, 6], DType::F32, input.clone(), host_only)
+                        .unwrap();
+                let output = model.forward(&x).unwrap().to_vec().unwrap();
+                results.push((parameters(&model), output));
+            }
+            let initial = parameters(&build());
+            assert!(
+                results[0].0.iter().zip(&initial).any(|(a, b)| (a - b).abs() > 1.0e-6),
+                "parameters must change (adam={use_adam})"
+            );
+            for (cpu, gpu) in results[0].0.iter().zip(&results[1].0) {
+                assert!((cpu - gpu).abs() < 1.0e-5, "adam={use_adam}: parameter {cpu} != {gpu}");
+            }
+            for (cpu, gpu) in results[0].1.iter().zip(&results[1].1) {
+                assert!((cpu - gpu).abs() < 1.0e-5, "adam={use_adam}: output {cpu} != {gpu}");
+            }
+        }
+    }
+
     #[test]
     fn sequential_chains_forward_and_reverse_backward() {
         let mut model = Sequential::new();
@@ -3330,7 +3509,7 @@ mod tests {
         assert_eq!(input_gradient.node_shape(), &[2]);
 
         model.zero_grad();
-        model.step(0.01);
+        model.step(0.01).unwrap();
         model.step_adam(0.001, 0.9, 0.999).unwrap();
         assert!(model.step_adam(0.001, 1.0, 0.999).is_err());
     }
