@@ -5,21 +5,7 @@ use std::fmt;
 const FRAME_ALIGNMENT_BYTES: usize = 32;
 
 #[cfg(feature = "cuda")]
-mod cuda_ops {
-    #[link(name = "bb5_cuda_kernels", kind = "static")]
-    unsafe extern "C" {
-        fn bb5_add_f32(lhs: *const f32, rhs: *const f32, output: *mut f32, size: u64) -> i32;
-        fn bb5_zero_f32(output: *mut f32, size: u64) -> i32;
-    }
-
-    pub fn add_f32(lhs: *const f32, rhs: *const f32, output: *mut f32, size: usize) -> i32 {
-        unsafe { bb5_add_f32(lhs, rhs, output, size as u64) }
-    }
-
-    pub fn zero_f32(output: *mut f32, size: usize) -> i32 {
-        unsafe { bb5_zero_f32(output, size as u64) }
-    }
-}
+use crate::cuda::kernels::tensor as cuda_ops;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DType {

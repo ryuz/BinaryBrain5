@@ -123,43 +123,7 @@ impl Freshness {
 }
 
 #[cfg(feature = "cuda")]
-mod cuda {
-    use std::ffi::c_void;
-
-    pub const SUCCESS: i32 = 0;
-    pub const DEVICE_TO_HOST: i32 = 2;
-
-    #[link(name = "cudart")]
-    unsafe extern "C" {
-        pub fn cudaGetDeviceCount(count: *mut i32) -> i32;
-        pub fn cudaMalloc(pointer: *mut *mut c_void, size: usize) -> i32;
-        pub fn cudaFree(pointer: *mut c_void) -> i32;
-        pub fn cudaMemcpy(
-            destination: *mut c_void,
-            source: *const c_void,
-            size: usize,
-            kind: i32,
-        ) -> i32;
-        pub fn bb5_cuda_prefetch_h2d(
-            destination: *mut c_void,
-            source: *const c_void,
-            size: u64,
-        ) -> i32;
-        pub fn bb5_cuda_memcpy_h2d(
-            destination: *mut c_void,
-            source: *const c_void,
-            size: u64,
-        ) -> i32;
-        pub fn bb5_cuda_memset(destination: *mut c_void, value: i32, size: u64) -> i32;
-        pub fn bb5_cuda_synchronize_copy() -> i32;
-        pub fn bb5_cuda_synchronize() -> i32;
-    }
-
-    pub fn available() -> bool {
-        let mut count = 0;
-        unsafe { cudaGetDeviceCount(&mut count) == SUCCESS && count > 0 }
-    }
-}
+use crate::cuda::runtime as cuda;
 
 #[cfg(feature = "cuda")]
 struct DeviceAllocation {

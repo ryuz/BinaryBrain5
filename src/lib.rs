@@ -1,5 +1,7 @@
 //! BinaryBrain5 core library.
 
+#[cfg(feature = "cuda")]
+mod cuda;
 pub mod data;
 pub mod dtype;
 #[path = "losses/mod.rs"]
