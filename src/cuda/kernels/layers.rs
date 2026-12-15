@@ -83,4 +83,45 @@ unsafe extern "C" {
         nodes: u64,
         frames: u64,
     ) -> i32;
+    pub(crate) fn bb5_quantize_signed(
+        x: *const f32,
+        x_stride: u64,
+        y: *mut f32,
+        y_stride: u64,
+        nodes: u64,
+        frames: u64,
+        bits: i32,
+        scale: f32,
+    ) -> i32;
+    pub(crate) fn bb5_depthwise_dense_forward(
+        x: *const f32,
+        x_stride: u64,
+        y: *mut f32,
+        y_stride: u64,
+        w: *const f32,
+        b: *const f32,
+        depth: u64,
+        output_point: u64,
+        input_point: u64,
+        bits: i32,
+        scale: f32,
+        frames: u64,
+    ) -> i32;
+    pub(crate) fn bb5_depthwise_dense_backward(
+        x: *const f32,
+        x_stride: u64,
+        dy: *const f32,
+        dy_stride: u64,
+        dx: *mut f32,
+        dx_stride: u64,
+        w: *const f32,
+        dw: *mut f32,
+        db: *mut f32,
+        depth: u64,
+        output_point: u64,
+        input_point: u64,
+        bits: i32,
+        scale: f32,
+        frames: u64,
+    ) -> i32;
 }

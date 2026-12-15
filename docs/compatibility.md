@@ -20,8 +20,10 @@
 | 保存・読み込み | BinaryBrain4 の `.bb_net` 形式（`save_networks` / `load_networks` / `dumps` / `loads`）。上記の全層で相互に読み書きでき、書き戻しはバイト単位で一致（[fpga.md](fpga.md)） |
 | Verilog 出力 | `make_verilog_lut_layers` / `make_verilog_lut_cnv_layers` / `$readmemb` データ。出力は BinaryBrain4 と同一文字列。RTL シミュレーションで推論と一致を確認 |
 | 確率的 LUT ネットワーク | 非 2 値モード DifferentiableLut（`lut_binarize` 含む）、StochasticMaxPooling、Reduce。CPU/CUDA。BinaryBrain4 の CPU 実行と比較済み（1 ステップ目の forward は完全一致）。BinaryBrain4 の GPU 実行は backward に不具合があり（binarybrain4-issues.md の 20・21）、BN 付きの forward でも CPU 実行と最大 4e-4 ずれる |
+| DepthwiseDenseAffineQuantize | CPU/CUDA。保存形式は BinaryBrain4 と同一。量子化は BinaryBrain4 の CPU 版の式（BinaryBrain4 の CUDA 版は負の値を 0 方向に丸める。binarybrain4-issues.md の 22）。forward・backward は numpy の参照実装と 1e-6 以内で一致 |
+| HLS 出力 | `make_hls_lut_layer` / `dump_hls_lut_layer`。出力は BinaryBrain4 と同一文字列 |
 | その他の層（StochasticLut、Dropout など） | 未実装 |
-| HLS 出力、PyTorch/DLPack | 未実装 |
+| PyTorch/DLPack | 未実装 |
 
 BinaryBrain4 の不具合と型による不整合は [binarybrain4-issues.md](binarybrain4-issues.md)
 にまとめている。

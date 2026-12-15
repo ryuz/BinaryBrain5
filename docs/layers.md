@@ -41,6 +41,7 @@ BinaryBrain5 の層は、BinaryBrain4 と同じモデルインターフェース
 | 層 | BinaryBrain4 での対応 | 仕様 |
 |---|---|---|
 | `DenseAffine` | `DenseAffine` | `y = Wx + b`。入力サイズは `set_input_shape`（または最初の forward）で決まり、そこで初期化。`initializer` は BinaryBrain4 と同じ（既定は `±sqrt(1/入力数)` の一様分布、`he`・`xavier`・`normal`・`uniform`） |
+| `DepthwiseDenseAffineQuantize` | `DepthwiseDenseAffineQuantize` | 入力と出力のノードを `depth` 個のグループに分け、グループごとに `y = bQ + WQ·xQ`。`WQ`・`bQ` は `weight_bits` ビット（刻み `weight_scale`）、`xQ` は `input_bits` ビットに符号付き量子化（`clamp` のあと `floor(v / scale + 0.5)·scale`）。backward は量子化をそのまま通す（`dx` は `WQ`、`dW` は `xQ` で計算）。`depth` は `depth_size`、`input_point_size`、`output_shape[0]` の順に決まる。`W()`、`b()`、`dW()`、`db()`、`WQ()`、`bQ()` は `(depth, 出力点数, 入力点数)` / `(depth, 出力点数)` の numpy 配列。`output_bits` は BinaryBrain4 と同じく保存するだけで使わない。コマンド `quantize`。CPU/CUDA。保存形式は BinaryBrain4 と同一 |
 | `ReLU` / `Sigmoid` / `Softmax` | 同名 | 要素ごとの活性化（Softmax はノード方向） |
 | `AveragePooling` | `AveragePooling` | 重なりなし窓、出力サイズは切り上げ |
 | `UpSampling` | `UpSampling` | 各画素を `filter_size` のブロックに広げる（`fill=False` ではブロック中央だけ、他は 0）。backward はブロックの勾配の和。BIT の入力は BIT で出力する。CPU/CUDA |

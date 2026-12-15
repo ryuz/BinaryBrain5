@@ -5,7 +5,11 @@
 - Sigmoid、Softmax、AveragePooling は CPU 実装のみ。
 - BIT 型（`bin_dtype=BIT`）の LUT 層は、GPU では BIT のまま計算する。CPU では
   F32 に展開して計算するため、速度は F32 と変わらない。
-- HLS 出力、PyTorch/DLPack は未対応。保存は `.bb_net` 形式のみで、
+- `binary_low=0, binary_high=1` の `Binarize` は `Binarize_bit_fp32` として保存する
+  （BinaryBrain4 は `Binarize_fp32_fp32` として保存し、読み込むと出力が `±1` に
+  戻る。binarybrain4-issues.md の 2）。そのため、この層を含むネットの保存データは
+  BinaryBrain4 とバイト単位では一致しない。
+- PyTorch/DLPack は未対応。保存は `.bb_net` 形式のみで、
   `write_layers=True`、`.bin` / `.pickle` 形式、`RealToBinary` の深さ方向変調は
   未対応（[fpga.md](fpga.md)）。
 - 実 CUDA デバイスでの全演算の数値一致試験は未完了。
