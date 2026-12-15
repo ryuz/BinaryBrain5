@@ -44,8 +44,12 @@ impl fmt::Display for MemoryError {
 impl std::error::Error for MemoryError {}
 
 struct AlignedBytes {
+    /// `ALIGNMENT`-aligned start of the usable bytes.
     ptr: NonNull<u8>,
     len: usize,
+    /// Start of the underlying allocation (`len + ALIGNMENT` bytes, 16-byte
+    /// aligned), which `ptr` points into.
+    base: NonNull<u8>,
 }
 
 // The allocation is owned exclusively by MemoryState and is protected by its
@@ -58,23 +62,36 @@ impl AlignedBytes {
             return Ok(Self {
                 ptr: NonNull::dangling(),
                 len,
+                base: NonNull::dangling(),
             });
         }
 
-        let layout =
-            Layout::from_size_align(len, ALIGNMENT).map_err(|_| MemoryError::AllocationFailed {
-                size: len,
-                alignment: ALIGNMENT,
-            })?;
-
         // A zeroed allocation makes a newly-created Memory safe to inspect
-        // before its first explicit write while retaining the required alignment.
-        let ptr = unsafe { alloc::alloc_zeroed(layout) };
-        let ptr = NonNull::new(ptr).ok_or(MemoryError::AllocationFailed {
+        // before its first explicit write. The allocation uses the system
+        // allocator's natural 16-byte alignment so that large buffers come
+        // from `calloc`, which maps fresh zero pages instead of clearing the
+        // memory (an aligned `alloc_zeroed` memsets every byte, which made
+        // allocating large device-side frame buffers cost ~0.4 ms/MB). The
+        // usable range is then aligned to `ALIGNMENT` inside the allocation.
+        let layout = Self::layout(len)?;
+        let base = unsafe { alloc::alloc_zeroed(layout) };
+        let base = NonNull::new(base).ok_or(MemoryError::AllocationFailed {
             size: len,
             alignment: ALIGNMENT,
         })?;
-        Ok(Self { ptr, len })
+        let offset = base.as_ptr().align_offset(ALIGNMENT);
+        // SAFETY: offset < ALIGNMENT and the allocation has len + ALIGNMENT bytes.
+        let ptr = unsafe { NonNull::new_unchecked(base.as_ptr().add(offset)) };
+        Ok(Self { ptr, len, base })
+    }
+
+    fn layout(len: usize) -> Result<Layout, MemoryError> {
+        len.checked_add(ALIGNMENT)
+            .and_then(|size| Layout::from_size_align(size, 16).ok())
+            .ok_or(MemoryError::AllocationFailed {
+                size: len,
+                alignment: ALIGNMENT,
+            })
     }
 
     fn as_slice(&self) -> &[u8] {
@@ -95,9 +112,9 @@ impl Drop for AlignedBytes {
         if self.len == 0 {
             return;
         }
-        let layout = Layout::from_size_align(self.len, ALIGNMENT)
-            .expect("AlignedBytes always stores a valid allocation layout");
-        unsafe { alloc::dealloc(self.ptr.as_ptr(), layout) };
+        let layout =
+            Self::layout(self.len).expect("AlignedBytes always stores a valid allocation layout");
+        unsafe { alloc::dealloc(self.base.as_ptr(), layout) };
     }
 }
 

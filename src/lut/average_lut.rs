@@ -21,6 +21,8 @@ pub struct AverageLut {
     seed: u64,
     input_table: Vec<u32>,
     saved_frames: Option<usize>,
+    #[cfg(feature = "cuda")]
+    device_table: Option<super::device::DeviceArray>,
 }
 
 impl AverageLut {
@@ -41,6 +43,8 @@ impl AverageLut {
             seed: 1,
             input_table: Vec::new(),
             saved_frames: None,
+            #[cfg(feature = "cuda")]
+            device_table: None,
         })
     }
 
@@ -74,6 +78,14 @@ impl AverageLut {
     pub fn connection_index(&self, output_node: usize, input_index: usize) -> usize {
         self.input_table[output_node * self.n + input_index] as usize
     }
+
+    #[cfg(feature = "cuda")]
+    fn device_table(&mut self) -> Result<*const i32, LutError> {
+        if self.device_table.is_none() {
+            self.device_table = Some(super::device::upload_table(&self.input_table)?);
+        }
+        self.device_table.as_ref().expect("uploaded").ptr()
+    }
 }
 
 impl Layer for AverageLut {
@@ -94,6 +106,10 @@ impl Layer for AverageLut {
             self.input_table =
                 self.connection
                     .build(input_size, self.output_node_size(), self.n, rng.next_u64());
+            #[cfg(feature = "cuda")]
+            {
+                self.device_table = None;
+            }
         }
         Ok(self.output_shape.clone())
     }
@@ -106,6 +122,30 @@ impl Layer for AverageLut {
         let n = self.n;
         let nodes = self.output_node_size();
         let frames = input.frame_size();
+        #[cfg(feature = "cuda")]
+        if super::device::use_device(input) {
+            let output = super::device::device_buffer(frames, &self.output_shape)?;
+            let table = self.device_table()?;
+            let (x, x_stride) = input.f32_device_ptr()?;
+            let (y, y_stride) = output.f32_device_mut_ptr(true)?;
+            super::device::check(unsafe {
+                crate::cuda::kernels::lut::bb5_average_lut_forward(
+                    x,
+                    x_stride as u64,
+                    table,
+                    n as i32,
+                    self.binarize as i32,
+                    y,
+                    y_stride as u64,
+                    nodes as u64,
+                    frames as u64,
+                )
+            })?;
+            if train {
+                self.saved_frames = Some(frames);
+            }
+            return Ok(output);
+        }
         let output = FrameBuffer::new(frames, self.output_shape.clone(), DType::F32, true)?;
         input.with_f32_host(|x, x_stride| {
             output.with_f32_host_mut(true, |y, y_stride| {
@@ -158,6 +198,27 @@ impl Layer for AverageLut {
         let n = self.n;
         let nodes = self.output_node_size();
         let scale = 1.0 / n as f32;
+        #[cfg(feature = "cuda")]
+        if super::device::use_device(grad_output) {
+            let grad_input = super::device::device_buffer(frames, &self.input_shape)?;
+            let table = self.device_table()?;
+            let (dy, dy_stride) = grad_output.f32_device_ptr()?;
+            let (dx, dx_stride) = grad_input.f32_device_mut_ptr(true)?;
+            super::device::check(unsafe {
+                crate::cuda::kernels::lut::bb5_average_lut_backward(
+                    dy,
+                    dy_stride as u64,
+                    table,
+                    n as i32,
+                    dx,
+                    dx_stride as u64,
+                    node_size(&self.input_shape) as u64,
+                    nodes as u64,
+                    frames as u64,
+                )
+            })?;
+            return Ok(grad_input);
+        }
         let grad_input = zeroed(frames, &self.input_shape)?;
         grad_output.with_f32_host(|dy, dy_stride| {
             grad_input.with_f32_host_mut(true, |dx, dx_stride| {

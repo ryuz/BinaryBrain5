@@ -23,6 +23,8 @@
 mod average_lut;
 mod connection;
 mod convolution;
+#[cfg(feature = "cuda")]
+mod device;
 mod differentiable_lut;
 mod modulation;
 mod optimizer;
@@ -134,3 +136,16 @@ pub(crate) fn require_f32(input: &crate::FrameBuffer) -> Result<(), LutError> {
 
 #[cfg(test)]
 mod tests;
+
+/// Waits until all queued GPU work has finished (no-op without CUDA).
+/// Useful for timing measurements.
+pub fn device_synchronize() -> Result<(), LutError> {
+    #[cfg(feature = "cuda")]
+    {
+        let code = unsafe { crate::cuda::runtime::bb5_cuda_synchronize() };
+        if code != 0 {
+            return Err(LutError::Tensor(TensorError::Cuda { code }));
+        }
+    }
+    Ok(())
+}

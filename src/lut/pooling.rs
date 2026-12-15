@@ -73,6 +73,30 @@ impl Layer for MaxPooling {
         let (channels, h, w, oh, ow) = self.dims();
         let (fh, fw) = (self.filter_h, self.filter_w);
         let frames = input.frame_size();
+        #[cfg(feature = "cuda")]
+        if super::device::use_device(input) {
+            let output = super::device::device_buffer(frames, &output_shape)?;
+            let (x, x_stride) = input.f32_device_ptr()?;
+            let (y, y_stride) = output.f32_device_mut_ptr(true)?;
+            super::device::check(unsafe {
+                crate::cuda::kernels::lut::bb5_lut_max_pooling_forward(
+                    x,
+                    x_stride as u64,
+                    y,
+                    y_stride as u64,
+                    channels as u64,
+                    h as u64,
+                    w as u64,
+                    fh as u64,
+                    fw as u64,
+                    frames as u64,
+                )
+            })?;
+            if train {
+                self.saved_input = Some(input.clone());
+            }
+            return Ok(output);
+        }
         let output = FrameBuffer::new(frames, output_shape, DType::F32, true)?;
         input.with_f32_host(|x, x_stride| {
             output.with_f32_host_mut(true, |y, y_stride| {
@@ -119,6 +143,30 @@ impl Layer for MaxPooling {
                 expected: vec![frames, channels * oh * ow],
                 actual: vec![grad_output.frame_size(), grad_output.node_size()],
             });
+        }
+        #[cfg(feature = "cuda")]
+        if super::device::use_device(&input) && super::device::use_device(grad_output) {
+            let grad_input = super::device::device_buffer(frames, &self.input_shape)?;
+            let (x, x_stride) = input.f32_device_ptr()?;
+            let (dy, dy_stride) = grad_output.f32_device_ptr()?;
+            let (dx, dx_stride) = grad_input.f32_device_mut_ptr(true)?;
+            super::device::check(unsafe {
+                crate::cuda::kernels::lut::bb5_lut_max_pooling_backward(
+                    x,
+                    x_stride as u64,
+                    dy,
+                    dy_stride as u64,
+                    dx,
+                    dx_stride as u64,
+                    channels as u64,
+                    h as u64,
+                    w as u64,
+                    fh as u64,
+                    fw as u64,
+                    frames as u64,
+                )
+            })?;
+            return Ok(grad_input);
         }
         let grad_input = zeroed(frames, &self.input_shape)?;
         input.with_f32_host(|x, x_stride| {

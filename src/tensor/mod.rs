@@ -847,6 +847,36 @@ impl FrameBuffer {
         f(guard.as_ptr().cast(), stride)
     }
 
+    /// Device pointer and element stride of an F32 frame buffer.
+    ///
+    /// The pointer stays valid while `self` (or a clone sharing its storage)
+    /// is alive and not resized. Host data is uploaded first if needed.
+    #[cfg(feature = "cuda")]
+    pub(crate) fn f32_device_ptr(&self) -> Result<(*const f32, usize), TensorError> {
+        self.require_f32()?;
+        let guard = self.storage.memory.lock_device_const()?;
+        Ok((
+            guard.as_ptr().cast(),
+            self.frame_stride / std::mem::size_of::<f32>(),
+        ))
+    }
+
+    /// Mutable device pointer of an F32 frame buffer; marks the device copy
+    /// as the authoritative one. With `overwrite = true` the current contents
+    /// are not uploaded first.
+    #[cfg(feature = "cuda")]
+    pub(crate) fn f32_device_mut_ptr(
+        &self,
+        overwrite: bool,
+    ) -> Result<(*mut f32, usize), TensorError> {
+        self.require_f32()?;
+        let mut guard = self.storage.memory.lock_device(overwrite)?;
+        Ok((
+            guard.as_mut_ptr().cast(),
+            self.frame_stride / std::mem::size_of::<f32>(),
+        ))
+    }
+
     #[cfg(feature = "cuda")]
     pub(crate) fn with_f32_device_mut_ptr<R>(
         &self,

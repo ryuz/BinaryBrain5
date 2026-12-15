@@ -410,3 +410,82 @@ fn adam_matches_binarybrain4_update_and_clears_gradients() {
     }
     assert!(layer.dw().iter().all(|&g| g == 0.0));
 }
+
+#[cfg(feature = "cuda")]
+fn small_lut_cnn() -> Sequential {
+    let conv1 = Convolution2d::new(
+        Box::new(Sequential::from_layers(vec![
+            Box::new(DifferentiableLut::new(vec![48]).unwrap()),
+            Box::new(AverageLut::new(vec![8]).unwrap()),
+        ])),
+        3,
+        3,
+    )
+    .unwrap();
+    let conv2 = Convolution2d::new(
+        Box::new(Sequential::from_layers(vec![
+            Box::new(DifferentiableLut::new(vec![60]).unwrap().with_seed(2)),
+            Box::new(
+                DifferentiableLut::new(vec![10])
+                    .unwrap()
+                    .with_connection(Connection::Serial),
+            ),
+        ])),
+        3,
+        3,
+    )
+    .unwrap();
+    Sequential::from_layers(vec![
+        Box::new(RealToBinary::new(3).unwrap()),
+        Box::new(conv1),
+        Box::new(MaxPooling::new(2, 2).unwrap()),
+        Box::new(conv2),
+        Box::new(BinaryToReal::new(3).unwrap()),
+    ])
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+fn cuda_lut_network_matches_cpu() {
+    if !crate::memory::Memory::new(4, false)
+        .unwrap()
+        .is_device_available()
+    {
+        eprintln!("CUDA device not available; skipped");
+        return;
+    }
+    let (frames, shape) = (16usize, [1usize, 12, 12]);
+    let mut rng = Lcg(11);
+    let x: Vec<f64> = (0..frames * 144).map(|_| rng.next() as f64).collect();
+    let dy: Vec<f64> = (0..frames * 10 * 3 * 3)
+        .map(|_| (rng.next() - 0.5) as f64)
+        .collect();
+    let mut nets = [small_lut_cnn(), small_lut_cnn()];
+    let mut optimizers = [OptimizerAdam::default(), OptimizerAdam::default()];
+    for step in 0..3 {
+        let mut results = Vec::new();
+        for (device, (net, optimizer)) in nets.iter_mut().zip(optimizers.iter_mut()).enumerate() {
+            let host_only = device == 0;
+            let input =
+                FrameBuffer::from_values(frames, shape.to_vec(), DType::F32, x.clone(), host_only)
+                    .unwrap();
+            let grad =
+                FrameBuffer::from_values(frames, vec![10, 3, 3], DType::F32, dy.clone(), host_only)
+                    .unwrap();
+            let y = net.forward(&input, true).unwrap();
+            assert_eq!(y.is_device_available(), !host_only);
+            let dx = net.backward(&grad).unwrap();
+            let mut grads = Vec::new();
+            net.visit_parameters(&mut |_, g| grads.extend_from_slice(g));
+            optimizer.update(net);
+            let mut params = Vec::new();
+            net.visit_parameters(&mut |p, _| params.extend_from_slice(p));
+            results.push((values(&y), values(&dx), grads, params));
+        }
+        let (cpu, gpu) = (&results[0], &results[1]);
+        assert_eq!(cpu.0, gpu.0, "step {step}: forward");
+        assert_close("dx", &gpu.1, &cpu.1, 1.0e-4);
+        assert_close("dW", &gpu.2, &cpu.2, 1.0e-4);
+        assert_close("W", &gpu.3, &cpu.3, 1.0e-3);
+    }
+}

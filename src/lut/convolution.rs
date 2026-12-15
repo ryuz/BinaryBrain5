@@ -79,6 +79,31 @@ impl Convolution2d {
         let (sy, sx) = (self.stride_y, self.stride_x);
         let pixels = oh * ow;
         let frames = input.frame_size() * pixels;
+        #[cfg(feature = "cuda")]
+        if super::device::use_device(input) {
+            let col = super::device::device_buffer(frames, &self.col_shape())?;
+            let (x, x_stride) = input.f32_device_ptr()?;
+            let (y, y_stride) = col.f32_device_mut_ptr(true)?;
+            super::device::check(unsafe {
+                crate::cuda::kernels::lut::bb5_lut_im2col_forward(
+                    x,
+                    x_stride as u64,
+                    y,
+                    y_stride as u64,
+                    c_size as u64,
+                    h as u64,
+                    w as u64,
+                    fh as u64,
+                    fw as u64,
+                    oh as u64,
+                    ow as u64,
+                    sy as u64,
+                    sx as u64,
+                    input.frame_size() as u64,
+                )
+            })?;
+            return Ok(col);
+        }
         let col = FrameBuffer::new(frames, self.col_shape(), DType::F32, true)?;
         input.with_f32_host(|x, x_stride| {
             col.with_f32_host_mut(true, |y, y_stride| {
@@ -124,6 +149,31 @@ impl Convolution2d {
         let (oh, ow) = (self.output_h, self.output_w);
         let (sy, sx) = (self.stride_y, self.stride_x);
         let pixels = oh * ow;
+        #[cfg(feature = "cuda")]
+        if super::device::use_device(grad_col) {
+            let grad_input = super::device::device_buffer(frames, &self.input_shape)?;
+            let (dy, dy_stride) = grad_col.f32_device_ptr()?;
+            let (dx, dx_stride) = grad_input.f32_device_mut_ptr(true)?;
+            super::device::check(unsafe {
+                crate::cuda::kernels::lut::bb5_lut_im2col_backward(
+                    dy,
+                    dy_stride as u64,
+                    dx,
+                    dx_stride as u64,
+                    c_size as u64,
+                    h as u64,
+                    w as u64,
+                    fh as u64,
+                    fw as u64,
+                    oh as u64,
+                    ow as u64,
+                    sy as u64,
+                    sx as u64,
+                    frames as u64,
+                )
+            })?;
+            return Ok(grad_input);
+        }
         let grad_input = zeroed(frames, &self.input_shape)?;
         grad_col.with_f32_host(|dy, dy_stride| {
             grad_input.with_f32_host_mut(true, |dx, dx_stride| {
@@ -163,6 +213,24 @@ fn col2im(
     pixels: usize,
     output_shape: Vec<usize>,
 ) -> Result<FrameBuffer, LutError> {
+    #[cfg(feature = "cuda")]
+    if super::device::use_device(input) {
+        let output = super::device::device_buffer(frames, &output_shape)?;
+        let (x, x_stride) = input.f32_device_ptr()?;
+        let (y, y_stride) = output.f32_device_mut_ptr(true)?;
+        super::device::check(unsafe {
+            crate::cuda::kernels::lut::bb5_lut_col2im_forward(
+                x,
+                x_stride as u64,
+                y,
+                y_stride as u64,
+                channels as u64,
+                pixels as u64,
+                frames as u64,
+            )
+        })?;
+        return Ok(output);
+    }
     let output = FrameBuffer::new(frames, output_shape, DType::F32, true)?;
     input.with_f32_host(|x, x_stride| {
         output.with_f32_host_mut(true, |y, y_stride| {
@@ -189,6 +257,24 @@ fn col2im_backward(
     channels: usize,
     pixels: usize,
 ) -> Result<FrameBuffer, LutError> {
+    #[cfg(feature = "cuda")]
+    if super::device::use_device(grad_output) {
+        let grad_col = super::device::device_buffer(frames * pixels, &[channels])?;
+        let (dy, dy_stride) = grad_output.f32_device_ptr()?;
+        let (dx, dx_stride) = grad_col.f32_device_mut_ptr(true)?;
+        super::device::check(unsafe {
+            crate::cuda::kernels::lut::bb5_lut_col2im_backward(
+                dy,
+                dy_stride as u64,
+                dx,
+                dx_stride as u64,
+                channels as u64,
+                pixels as u64,
+                frames as u64,
+            )
+        })?;
+        return Ok(grad_col);
+    }
     let grad_col = FrameBuffer::new(frames * pixels, vec![channels], DType::F32, true)?;
     grad_output.with_f32_host(|dy, dy_stride| {
         grad_col.with_f32_host_mut(true, |dx, dx_stride| {
