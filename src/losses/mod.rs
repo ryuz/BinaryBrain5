@@ -14,6 +14,7 @@ mod cuda {
             statistics_stride: u64,
             frames: u64,
             nodes: u64,
+            gradient_scale: f64,
         ) -> i32;
     }
 
@@ -28,6 +29,7 @@ mod cuda {
         statistics_stride: usize,
         frames: usize,
         nodes: usize,
+        gradient_scale: f64,
     ) -> i32 {
         unsafe {
             bb5_softmax_cross_entropy_f32(
@@ -41,6 +43,7 @@ mod cuda {
                 statistics_stride as u64,
                 frames as u64,
                 nodes as u64,
+                gradient_scale,
             )
         }
     }
@@ -50,6 +53,7 @@ mod cuda {
 pub enum LossError {
     Tensor(TensorError),
     ShapeMismatch,
+    InvalidMiniBatchSize,
 }
 
 impl std::fmt::Display for LossError {
@@ -57,6 +61,7 @@ impl std::fmt::Display for LossError {
         match self {
             Self::Tensor(e) => write!(f, "{e}"),
             Self::ShapeMismatch => write!(f, "loss inputs have incompatible shapes"),
+            Self::InvalidMiniBatchSize => write!(f, "mini_batch_size must be nonzero"),
         }
     }
 }
@@ -97,11 +102,30 @@ impl LossSoftmaxCrossEntropy {
         }
     }
 
+    /// Calculates the loss and returns the gradient with respect to `y`.
+    ///
+    /// The gradient is `(softmax(y) - t) / mini_batch_size`, matching
+    /// BinaryBrain4, where `mini_batch_size` defaults to the frame size.
     pub fn calculate(
         &mut self,
         y: &FrameBuffer,
         target: &FrameBuffer,
     ) -> Result<FrameBuffer, LossError> {
+        self.calculate_with_mini_batch_size(y, target, y.frame_size())
+    }
+
+    /// Same as [`Self::calculate`] with an explicit `mini_batch_size`, used
+    /// when a mini batch is split into several calls.
+    pub fn calculate_with_mini_batch_size(
+        &mut self,
+        y: &FrameBuffer,
+        target: &FrameBuffer,
+        mini_batch_size: usize,
+    ) -> Result<FrameBuffer, LossError> {
+        if mini_batch_size == 0 {
+            return Err(LossError::InvalidMiniBatchSize);
+        }
+        let gradient_scale = 1.0 / mini_batch_size as f64;
         if y.frame_size() != target.frame_size()
             || y.node_shape() != target.node_shape()
             || y.node_size() == 0
@@ -133,6 +157,7 @@ impl LossSoftmaxCrossEntropy {
                                 statistics_stride,
                                 y.frame_size(),
                                 y.node_size(),
+                                gradient_scale,
                             ))
                         })
                     })
@@ -175,7 +200,7 @@ impl LossSoftmaxCrossEntropy {
                 if t > 0.0 {
                     self.loss -= t * (p + 1.0e-7).ln();
                 }
-                gradient[offset + node] = (target_sum * p - t) / target_sum;
+                gradient[offset + node] = (target_sum * p - t) * gradient_scale;
             }
         }
         Ok(FrameBuffer::from_values(
@@ -185,5 +210,67 @@ impl LossSoftmaxCrossEntropy {
             gradient,
             !(y.is_device_available() || target.is_device_available()),
         )?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// BinaryBrain4 returns `(softmax(y) - t) / mini_batch_size` as gradient.
+    fn check_gradient_scale(host_only: bool) {
+        // FrameBuffer::from_values / to_vec use frame-major values: [frame][node].
+        let frames = 4;
+        let logits = vec![2.0, 0.0, 0.5, 0.0, 2.0, 0.5, 1.0, 1.0, -2.0, -1.0, 3.0, 0.0];
+        let labels = vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        let y = FrameBuffer::from_values(frames, vec![3], DType::F32, logits.clone(), host_only)
+            .unwrap();
+        let t = FrameBuffer::from_values(frames, vec![3], DType::F32, labels.clone(), host_only)
+            .unwrap();
+        for (mini_batch_size, use_default) in [(frames, true), (8, false)] {
+            let mut loss = LossSoftmaxCrossEntropy::new();
+            let gradient = if use_default {
+                loss.calculate(&y, &t).unwrap()
+            } else {
+                loss.calculate_with_mini_batch_size(&y, &t, mini_batch_size)
+                    .unwrap()
+            }
+            .to_vec()
+            .unwrap();
+            for frame in 0..frames {
+                let row = &logits[frame * 3..frame * 3 + 3];
+                let max = row.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                let sum: f64 = row.iter().map(|v| (v - max).exp()).sum();
+                for node in 0..3 {
+                    let index = frame * 3 + node;
+                    let expected =
+                        ((row[node] - max).exp() / sum - labels[index]) / mini_batch_size as f64;
+                    let actual = gradient[index];
+                    assert!(
+                        (actual - expected).abs() < 1.0e-6,
+                        "frame {frame} node {node}: {actual} != {expected}"
+                    );
+                }
+            }
+        }
+        let mut loss = LossSoftmaxCrossEntropy::new();
+        assert!(matches!(
+            loss.calculate_with_mini_batch_size(&y, &t, 0),
+            Err(LossError::InvalidMiniBatchSize)
+        ));
+    }
+
+    #[test]
+    fn softmax_cross_entropy_gradient_is_scaled_by_mini_batch_size() {
+        check_gradient_scale(true);
+    }
+
+    #[cfg(feature = "cuda")]
+    #[test]
+    fn cuda_softmax_cross_entropy_gradient_is_scaled_by_mini_batch_size() {
+        let probe = FrameBuffer::from_values(1, vec![1], DType::F32, vec![0.0], false).unwrap();
+        if probe.is_device_available() {
+            check_gradient_scale(false);
+        }
     }
 }

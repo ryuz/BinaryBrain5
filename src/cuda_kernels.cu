@@ -887,7 +887,7 @@ extern "C" __global__ void bb5_softmax_cross_entropy_kernel(
     const float* target, unsigned long long target_stride,
     float* gradient, unsigned long long gradient_stride,
     float* statistics, unsigned long long statistics_stride,
-    unsigned long long frames, unsigned long long nodes)
+    unsigned long long frames, unsigned long long nodes, double gradient_scale)
 {
     const unsigned long long frame =
         static_cast<unsigned long long>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -915,7 +915,7 @@ extern "C" __global__ void bb5_softmax_cross_entropy_kernel(
             const double label = static_cast<double>(target[node * target_stride + frame]);
             if (label > 0.0) loss -= label * log(probability + 1.0e-7);
             gradient[node * gradient_stride + frame] = static_cast<float>(
-                (target_sum * probability - label) / target_sum);
+                (target_sum * probability - label) * gradient_scale);
         }
     } else {
         for (unsigned long long node = 0; node < nodes; ++node) {
@@ -931,14 +931,14 @@ extern "C" int bb5_softmax_cross_entropy_f32(
     const float* target, unsigned long long target_stride,
     float* gradient, unsigned long long gradient_stride,
     float* statistics, unsigned long long statistics_stride,
-    unsigned long long frames, unsigned long long nodes)
+    unsigned long long frames, unsigned long long nodes, double gradient_scale)
 {
     const unsigned int block_size = 128;
     const unsigned int grid_size =
         static_cast<unsigned int>((frames + block_size - 1) / block_size);
     bb5_softmax_cross_entropy_kernel<<<grid_size, block_size, 0, bb5_cuda_stream()>>>(
         logits, logits_stride, target, target_stride, gradient, gradient_stride,
-        statistics, statistics_stride, frames, nodes);
+        statistics, statistics_stride, frames, nodes, gradient_scale);
     cudaError_t error = cudaGetLastError();
     return error == cudaSuccess ? 0 : static_cast<int>(error);
 }
