@@ -22,11 +22,14 @@ model.add_dense(4, 8, Some(1))?;
 model.add_relu();
 model.add_dense(8, 2, Some(2))?;
 let output = model.forward(&input)?;
-let input_gradient = model.backward(&output_gradient)?;
 model.zero_grad();
-model.step(0.001);
-model.step_adam(0.001, 0.9, 0.999)?;
+let input_gradient = model.backward(&output_gradient)?;
+model.step_adam(0.001, 0.9, 0.999)?; // または SGD: model.step(0.001)?;
 ```
+
+CUDA で学習した層では、デバイス側のパラメータが正となる。
+`DenseAffine` / `Convolution2d` の `weights()`・`bias()`・`gradients()` は
+デバイスから読み戻した値を `Result<Vec<f32>, ModelError>` で返す。
 
 MNIST の IDX ファイルは `MnistDataset::from_idx`、gzip 圧縮版は
 `MnistDataset::from_gzip_idx` で読み込める。

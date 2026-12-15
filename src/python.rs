@@ -812,12 +812,12 @@ impl PyDenseAffine {
         self.inner.output_size()
     }
 
-    fn weights(&self) -> Vec<f32> {
-        self.inner.weights().to_vec()
+    fn weights(&self) -> PyResult<Vec<f32>> {
+        self.inner.weights().map_err(convert_error)
     }
 
-    fn bias(&self) -> Vec<f32> {
-        self.inner.bias().to_vec()
+    fn bias(&self) -> PyResult<Vec<f32>> {
+        self.inner.bias().map_err(convert_error)
     }
 
     fn set_parameters(&mut self, weights: Vec<f32>, bias: Vec<f32>) -> PyResult<()> {
@@ -826,17 +826,16 @@ impl PyDenseAffine {
             .map_err(convert_error)
     }
 
-    fn gradients(&self) -> (Vec<f32>, Vec<f32>) {
-        let (weights, bias) = self.inner.gradients();
-        (weights.to_vec(), bias.to_vec())
+    fn gradients(&self) -> PyResult<(Vec<f32>, Vec<f32>)> {
+        self.inner.gradients().map_err(convert_error)
     }
 
     fn zero_grad(&mut self) {
         self.inner.zero_grad();
     }
 
-    fn step(&mut self, learning_rate: f32) {
-        self.inner.step(learning_rate);
+    fn step(&mut self, learning_rate: f32) -> PyResult<()> {
+        self.inner.step(learning_rate).map_err(convert_error)
     }
 
     fn forward(&mut self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
@@ -1122,12 +1121,12 @@ impl PyConvolution2d {
         self.inner.output_shape()
     }
 
-    fn weights(&self) -> Vec<f32> {
-        self.inner.weights().to_vec()
+    fn weights(&self) -> PyResult<Vec<f32>> {
+        self.inner.weights().map_err(convert_error)
     }
 
-    fn bias(&self) -> Vec<f32> {
-        self.inner.bias().to_vec()
+    fn bias(&self) -> PyResult<Vec<f32>> {
+        self.inner.bias().map_err(convert_error)
     }
 
     fn set_parameters(&mut self, weights: Vec<f32>, bias: Vec<f32>) -> PyResult<()> {
@@ -1136,17 +1135,16 @@ impl PyConvolution2d {
             .map_err(convert_error)
     }
 
-    fn gradients(&self) -> (Vec<f32>, Vec<f32>) {
-        let (weights, bias) = self.inner.gradients();
-        (weights.to_vec(), bias.to_vec())
+    fn gradients(&self) -> PyResult<(Vec<f32>, Vec<f32>)> {
+        self.inner.gradients().map_err(convert_error)
     }
 
     fn zero_grad(&mut self) {
         self.inner.zero_grad();
     }
 
-    fn step(&mut self, learning_rate: f32) {
-        self.inner.step(learning_rate);
+    fn step(&mut self, learning_rate: f32) -> PyResult<()> {
+        self.inner.step(learning_rate).map_err(convert_error)
     }
 
     fn forward(&mut self, input: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
@@ -1277,8 +1275,8 @@ impl PySequential {
         self.inner.zero_grad();
     }
 
-    fn step(&mut self, learning_rate: f32) {
-        self.inner.step(learning_rate);
+    fn step(&mut self, learning_rate: f32) -> PyResult<()> {
+        self.inner.step(learning_rate).map_err(convert_error)
     }
 
     #[pyo3(signature = (learning_rate, beta1=0.9, beta2=0.999))]

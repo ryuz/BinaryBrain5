@@ -127,7 +127,6 @@ mod cuda {
     use std::ffi::c_void;
 
     pub const SUCCESS: i32 = 0;
-    pub const HOST_TO_DEVICE: i32 = 1;
     pub const DEVICE_TO_HOST: i32 = 2;
 
     #[link(name = "cudart")]
@@ -141,7 +140,6 @@ mod cuda {
             size: usize,
             kind: i32,
         ) -> i32;
-        pub fn cudaMemset(destination: *mut c_void, value: i32, size: usize) -> i32;
         pub fn bb5_cuda_prefetch_h2d(
             destination: *mut c_void,
             source: *const c_void,
