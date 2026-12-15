@@ -586,6 +586,33 @@ impl FrameBuffer {
         self.data_type
     }
 
+    /// Return a view with a different logical node shape.
+    ///
+    /// FrameBuffer storage is node-major, so reshaping does not require
+    /// reordering or copying any frame data. Sharing the storage is
+    /// especially important for device-resident buffers: it keeps reshape
+    /// entirely on the device and avoids an implicit device-to-host copy.
+    pub fn reshape(&self, node_shape: Vec<usize>) -> Result<Self, TensorError> {
+        if node_shape.is_empty() || node_shape.iter().any(|size| *size == 0) {
+            return Err(TensorError::InvalidShape);
+        }
+        let node_size = node_shape
+            .iter()
+            .try_fold(1usize, |size, value| size.checked_mul(*value))
+            .ok_or(TensorError::InvalidShape)?;
+        if node_size != self.node_size {
+            return Err(TensorError::InvalidShape);
+        }
+        Ok(Self {
+            storage: self.storage.clone(),
+            data_type: self.data_type,
+            frame_size: self.frame_size,
+            frame_stride: self.frame_stride,
+            node_shape,
+            node_size,
+        })
+    }
+
     pub fn is_device_available(&self) -> bool {
         self.storage.is_device_available()
     }

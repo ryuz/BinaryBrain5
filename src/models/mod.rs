@@ -2230,7 +2230,8 @@ impl AveragePooling2d {
 pub struct Reshape {
     target_shape: Vec<usize>,
     input_shape: Option<Vec<usize>>,
-    cached_input: Option<FrameBuffer>,
+    input_frame_size: Option<usize>,
+    input_dtype: Option<DType>,
 }
 
 impl Reshape {
@@ -2243,7 +2244,8 @@ impl Reshape {
         Ok(Self {
             target_shape,
             input_shape: None,
-            cached_input: None,
+            input_frame_size: None,
+            input_dtype: None,
         })
     }
 
@@ -2260,40 +2262,32 @@ impl Reshape {
         if target_size != input.node_size() {
             return Err(ModelError::ShapeMismatch);
         }
-        let output = FrameBuffer::from_values(
-            input.frame_size(),
-            self.target_shape.clone(),
-            input.dtype(),
-            input.to_vec()?,
-            !input.is_device_available(),
-        )?;
+        let output = input.reshape(self.target_shape.clone())?;
         self.input_shape = Some(input.node_shape().to_vec());
-        self.cached_input = Some(input.deep_clone()?);
+        self.input_frame_size = Some(input.frame_size());
+        self.input_dtype = Some(input.dtype());
         Ok(output)
     }
 
     pub fn backward(&self, gradient: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
-        let input = self
-            .cached_input
+        let input_shape = self
+            .input_shape
             .as_ref()
             .ok_or(ModelError::MissingForwardState)?;
-        if gradient.frame_size() != input.frame_size()
-            || gradient.node_size() != input.node_size()
-            || gradient.dtype() != input.dtype()
+        if gradient.frame_size()
+            != self
+                .input_frame_size
+                .ok_or(ModelError::MissingForwardState)?
+            || gradient.node_size()
+                != input_shape
+                    .iter()
+                    .try_fold(1usize, |size, value| size.checked_mul(*value))
+                    .ok_or(ModelError::ShapeMismatch)?
+            || Some(gradient.dtype()) != self.input_dtype
         {
             return Err(ModelError::ShapeMismatch);
         }
-        FrameBuffer::from_values(
-            gradient.frame_size(),
-            self.input_shape
-                .as_ref()
-                .ok_or(ModelError::MissingForwardState)?
-                .clone(),
-            gradient.dtype(),
-            gradient.to_vec()?,
-            !input.is_device_available(),
-        )
-        .map_err(ModelError::from)
+        gradient.reshape(input_shape.clone()).map_err(ModelError::from)
     }
 }
 
@@ -3186,6 +3180,51 @@ mod tests {
         assert_eq!(
             upsampling.backward(&gradient).unwrap().to_vec().unwrap(),
             vec![4.0, 4.0, 4.0, 4.0]
+        );
+    }
+
+    #[cfg(feature = "cuda")]
+    #[test]
+    fn cuda_reshape_matches_cpu_and_preserves_device_storage() {
+        let values = vec![
+            0.25, -1.5, 2.0, 3.75, -4.5, 5.25, 6.0, -7.0,
+            1.25, -2.5, 3.0, 4.75, -5.5, 6.25, 7.0, -8.0,
+        ];
+        let cpu_input =
+            FrameBuffer::from_values(2, vec![2, 2, 2], DType::F32, values.clone(), true).unwrap();
+        let gpu_input =
+            FrameBuffer::from_values(2, vec![2, 2, 2], DType::F32, values, false).unwrap();
+        if !gpu_input.is_device_available() {
+            return;
+        }
+
+        let mut cpu_reshape = Reshape::new(vec![4, 2]).unwrap();
+        let mut gpu_reshape = Reshape::new(vec![4, 2]).unwrap();
+        let cpu_output = cpu_reshape.forward(&cpu_input).unwrap();
+        let gpu_output = gpu_reshape.forward(&gpu_input).unwrap();
+        assert!(gpu_output.is_device_available());
+        assert_eq!(gpu_output.node_shape(), cpu_output.node_shape());
+        assert_eq!(gpu_output.to_vec().unwrap(), cpu_output.to_vec().unwrap());
+
+        let gradient_values = vec![
+            1.0, -2.0, 0.5, 3.0, -4.0, 5.0, 6.0, -7.0, 2.0, -3.0, 1.5, 4.0, -5.0, 6.0,
+            7.0, -8.0,
+        ];
+        let cpu_gradient =
+            FrameBuffer::from_values(2, vec![4, 2], DType::F32, gradient_values.clone(), true)
+                .unwrap();
+        let gpu_gradient =
+            FrameBuffer::from_values(2, vec![4, 2], DType::F32, gradient_values, false).unwrap();
+        let cpu_input_gradient = cpu_reshape.backward(&cpu_gradient).unwrap();
+        let gpu_input_gradient = gpu_reshape.backward(&gpu_gradient).unwrap();
+        assert!(gpu_input_gradient.is_device_available());
+        assert_eq!(
+            gpu_input_gradient.node_shape(),
+            cpu_input_gradient.node_shape()
+        );
+        assert_eq!(
+            gpu_input_gradient.to_vec().unwrap(),
+            cpu_input_gradient.to_vec().unwrap()
         );
     }
 
