@@ -82,7 +82,11 @@ fn output_buffer_with_shape(
 /// Fully connected affine layer: `y = x W^T + b`.
 #[cfg(feature = "cuda")]
 fn tensor_to_f32_vec(tensor: &Tensor) -> Result<Vec<f32>, ModelError> {
-    Ok(tensor.to_vec()?.into_iter().map(|value| value as f32).collect())
+    Ok(tensor
+        .to_vec()?
+        .into_iter()
+        .map(|value| value as f32)
+        .collect())
 }
 
 pub struct DenseAffine {
@@ -1444,32 +1448,20 @@ impl Sequential {
                 match &mut self.layers[index] {
                     Layer::DenseAffine(layer) if layer.weights_device.is_some() => {
                         if state.first_moment_weights_device.is_none() {
-                            let first_weights = Tensor::with_dtype(
-                                vec![layer.weights.len()],
-                                DType::F32,
-                                false,
-                            )?;
+                            let first_weights =
+                                Tensor::with_dtype(vec![layer.weights.len()], DType::F32, false)?;
                             first_weights.fill(0.0)?;
                             state.first_moment_weights_device = Some(first_weights);
-                            let second_weights = Tensor::with_dtype(
-                                vec![layer.weights.len()],
-                                DType::F32,
-                                false,
-                            )?;
+                            let second_weights =
+                                Tensor::with_dtype(vec![layer.weights.len()], DType::F32, false)?;
                             second_weights.fill(0.0)?;
                             state.second_moment_weights_device = Some(second_weights);
-                            let first_bias = Tensor::with_dtype(
-                                vec![layer.bias.len()],
-                                DType::F32,
-                                false,
-                            )?;
+                            let first_bias =
+                                Tensor::with_dtype(vec![layer.bias.len()], DType::F32, false)?;
                             first_bias.fill(0.0)?;
                             state.first_moment_bias_device = Some(first_bias);
-                            let second_bias = Tensor::with_dtype(
-                                vec![layer.bias.len()],
-                                DType::F32,
-                                false,
-                            )?;
+                            let second_bias =
+                                Tensor::with_dtype(vec![layer.bias.len()], DType::F32, false)?;
                             second_bias.fill(0.0)?;
                             state.second_moment_bias_device = Some(second_bias);
                         }
@@ -1488,32 +1480,20 @@ impl Sequential {
                     }
                     Layer::Convolution2d(layer) if layer.weights_device.is_some() => {
                         if state.first_moment_weights_device.is_none() {
-                            let first_weights = Tensor::with_dtype(
-                                vec![layer.weights.len()],
-                                DType::F32,
-                                false,
-                            )?;
+                            let first_weights =
+                                Tensor::with_dtype(vec![layer.weights.len()], DType::F32, false)?;
                             first_weights.fill(0.0)?;
                             state.first_moment_weights_device = Some(first_weights);
-                            let second_weights = Tensor::with_dtype(
-                                vec![layer.weights.len()],
-                                DType::F32,
-                                false,
-                            )?;
+                            let second_weights =
+                                Tensor::with_dtype(vec![layer.weights.len()], DType::F32, false)?;
                             second_weights.fill(0.0)?;
                             state.second_moment_weights_device = Some(second_weights);
-                            let first_bias = Tensor::with_dtype(
-                                vec![layer.bias.len()],
-                                DType::F32,
-                                false,
-                            )?;
+                            let first_bias =
+                                Tensor::with_dtype(vec![layer.bias.len()], DType::F32, false)?;
                             first_bias.fill(0.0)?;
                             state.first_moment_bias_device = Some(first_bias);
-                            let second_bias = Tensor::with_dtype(
-                                vec![layer.bias.len()],
-                                DType::F32,
-                                false,
-                            )?;
+                            let second_bias =
+                                Tensor::with_dtype(vec![layer.bias.len()], DType::F32, false)?;
                             second_bias.fill(0.0)?;
                             state.second_moment_bias_device = Some(second_bias);
                         }
@@ -2243,7 +2223,9 @@ impl Reshape {
         {
             return Err(ModelError::ShapeMismatch);
         }
-        gradient.reshape(input_shape.clone()).map_err(ModelError::from)
+        gradient
+            .reshape(input_shape.clone())
+            .map_err(ModelError::from)
     }
 }
 
@@ -2422,7 +2404,8 @@ mod tests {
             assert!((actual - expected).abs() < 1.0e-6);
         }
         for (actual, expected) in convolution
-            .gradients().unwrap()
+            .gradients()
+            .unwrap()
             .0
             .iter()
             .copied()
@@ -2553,15 +2536,72 @@ mod tests {
         let mut cpu = DenseAffine::new(2, 2).unwrap();
         let mut gpu = DenseAffine::new(2, 2).unwrap();
         let parameters = (vec![0.2, -0.3, 0.4, 0.1], vec![0.05, -0.02]);
-        cpu.set_parameters(parameters.0.clone(), parameters.1.clone()).unwrap();
+        cpu.set_parameters(parameters.0.clone(), parameters.1.clone())
+            .unwrap();
         gpu.set_parameters(parameters.0, parameters.1).unwrap();
         for (values, gradient_values) in inputs.iter().zip(output_gradients.iter()) {
-            let cpu_input = FrameBuffer::from_values(
-                2, vec![2], DType::F32, values.clone(), true,
-            ).unwrap();
-            let gpu_input = FrameBuffer::from_values(
-                2, vec![2], DType::F32, values.clone(), false,
-            ).unwrap();
+            let cpu_input =
+                FrameBuffer::from_values(2, vec![2], DType::F32, values.clone(), true).unwrap();
+            let gpu_input =
+                FrameBuffer::from_values(2, vec![2], DType::F32, values.clone(), false).unwrap();
+            if !gpu_input.is_device_available() {
+                return;
+            }
+            cpu.zero_grad();
+            gpu.zero_grad();
+            cpu.forward(&cpu_input).unwrap();
+            gpu.forward(&gpu_input).unwrap();
+            let cpu_gradient =
+                FrameBuffer::from_values(2, vec![2], DType::F32, gradient_values.clone(), true)
+                    .unwrap();
+            let gpu_gradient =
+                FrameBuffer::from_values(2, vec![2], DType::F32, gradient_values.clone(), false)
+                    .unwrap();
+            cpu.backward(&cpu_gradient).unwrap();
+            gpu.backward(&gpu_gradient).unwrap();
+            let gpu_weights = gpu.grad_weights_device.as_ref().unwrap().to_vec().unwrap();
+            let gpu_bias = gpu.grad_bias_device.as_ref().unwrap().to_vec().unwrap();
+            for (actual, expected) in gpu_weights.iter().zip(cpu.grad_weights.iter()) {
+                assert!(
+                    (actual - *expected as f64).abs() < 1.0e-5,
+                    "{actual} != {expected}"
+                );
+            }
+            for (actual, expected) in gpu_bias.iter().zip(cpu.grad_bias.iter()) {
+                assert!(
+                    (actual - *expected as f64).abs() < 1.0e-5,
+                    "{actual} != {expected}"
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "cuda")]
+    #[test]
+    fn cuda_convolution_gradients_match_cpu_across_batches() {
+        let inputs = [
+            vec![0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9],
+            vec![-0.2, 0.5, 1.0, 0.25, -0.75, 0.4, 0.8, 0.1, -0.3],
+            vec![1.0, -0.5, 0.25, 0.75, 0.2, -0.1, 0.6, 0.9, -0.8],
+        ];
+        let output_gradients = [
+            vec![0.5, -0.25, 0.75, -0.5],
+            vec![-0.2, 0.4, -0.6, 0.8],
+            vec![0.1, 0.3, -0.7, 0.2],
+        ];
+        let mut cpu = Convolution2d::new(1, 1, 2, 2).unwrap();
+        let mut gpu = Convolution2d::new(1, 1, 2, 2).unwrap();
+        let parameters = (vec![0.1, 0.2, -0.1, 0.3], vec![0.05]);
+        cpu.set_parameters(parameters.0.clone(), parameters.1.clone())
+            .unwrap();
+        gpu.set_parameters(parameters.0, parameters.1).unwrap();
+        for (values, gradient_values) in inputs.iter().zip(output_gradients.iter()) {
+            let cpu_input =
+                FrameBuffer::from_values(1, vec![1, 3, 3], DType::F32, values.clone(), true)
+                    .unwrap();
+            let gpu_input =
+                FrameBuffer::from_values(1, vec![1, 3, 3], DType::F32, values.clone(), false)
+                    .unwrap();
             if !gpu_input.is_device_available() {
                 return;
             }
@@ -2570,177 +2610,142 @@ mod tests {
             cpu.forward(&cpu_input).unwrap();
             gpu.forward(&gpu_input).unwrap();
             let cpu_gradient = FrameBuffer::from_values(
-                2, vec![2], DType::F32, gradient_values.clone(), true,
-            ).unwrap();
+                1,
+                vec![1, 2, 2],
+                DType::F32,
+                gradient_values.clone(),
+                true,
+            )
+            .unwrap();
             let gpu_gradient = FrameBuffer::from_values(
-                2, vec![2], DType::F32, gradient_values.clone(), false,
-            ).unwrap();
+                1,
+                vec![1, 2, 2],
+                DType::F32,
+                gradient_values.clone(),
+                false,
+            )
+            .unwrap();
             cpu.backward(&cpu_gradient).unwrap();
             gpu.backward(&gpu_gradient).unwrap();
             let gpu_weights = gpu.grad_weights_device.as_ref().unwrap().to_vec().unwrap();
             let gpu_bias = gpu.grad_bias_device.as_ref().unwrap().to_vec().unwrap();
             for (actual, expected) in gpu_weights.iter().zip(cpu.grad_weights.iter()) {
-                assert!((actual - *expected as f64).abs() < 1.0e-5, "{actual} != {expected}");
+                assert!(
+                    (actual - *expected as f64).abs() < 1.0e-5,
+                    "{actual} != {expected}"
+                );
             }
             for (actual, expected) in gpu_bias.iter().zip(cpu.grad_bias.iter()) {
-                assert!((actual - *expected as f64).abs() < 1.0e-5, "{actual} != {expected}");
+                assert!(
+                    (actual - *expected as f64).abs() < 1.0e-5,
+                    "{actual} != {expected}"
+                );
             }
         }
     }
 
     #[cfg(feature = "cuda")]
     #[test]
-    fn cuda_convolution_gradients_match_cpu_across_batches() {
-            let inputs = [
-                vec![0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9],
-                vec![-0.2, 0.5, 1.0, 0.25, -0.75, 0.4, 0.8, 0.1, -0.3],
-                vec![1.0, -0.5, 0.25, 0.75, 0.2, -0.1, 0.6, 0.9, -0.8],
-            ];
-            let output_gradients = [
-                vec![0.5, -0.25, 0.75, -0.5],
-                vec![-0.2, 0.4, -0.6, 0.8],
-                vec![0.1, 0.3, -0.7, 0.2],
-            ];
-            let mut cpu = Convolution2d::new(1, 1, 2, 2).unwrap();
-            let mut gpu = Convolution2d::new(1, 1, 2, 2).unwrap();
-            let parameters = (vec![0.1, 0.2, -0.1, 0.3], vec![0.05]);
-            cpu.set_parameters(parameters.0.clone(), parameters.1.clone()).unwrap();
-            gpu.set_parameters(parameters.0, parameters.1).unwrap();
-            for (values, gradient_values) in inputs.iter().zip(output_gradients.iter()) {
-                let cpu_input = FrameBuffer::from_values(
-                    1, vec![1, 3, 3], DType::F32, values.clone(), true,
-                ).unwrap();
-                let gpu_input = FrameBuffer::from_values(
-                    1, vec![1, 3, 3], DType::F32, values.clone(), false,
-                ).unwrap();
-                if !gpu_input.is_device_available() {
-                    return;
-                }
-                cpu.zero_grad();
-                gpu.zero_grad();
-                cpu.forward(&cpu_input).unwrap();
-                gpu.forward(&gpu_input).unwrap();
-                let cpu_gradient = FrameBuffer::from_values(
-                    1, vec![1, 2, 2], DType::F32, gradient_values.clone(), true,
-                ).unwrap();
-                let gpu_gradient = FrameBuffer::from_values(
-                    1, vec![1, 2, 2], DType::F32, gradient_values.clone(), false,
-                ).unwrap();
-                cpu.backward(&cpu_gradient).unwrap();
-                gpu.backward(&gpu_gradient).unwrap();
-                let gpu_weights = gpu.grad_weights_device.as_ref().unwrap().to_vec().unwrap();
-                let gpu_bias = gpu.grad_bias_device.as_ref().unwrap().to_vec().unwrap();
-                for (actual, expected) in gpu_weights.iter().zip(cpu.grad_weights.iter()) {
-                    assert!((actual - *expected as f64).abs() < 1.0e-5, "{actual} != {expected}");
-                }
-                for (actual, expected) in gpu_bias.iter().zip(cpu.grad_bias.iter()) {
-                    assert!((actual - *expected as f64).abs() < 1.0e-5, "{actual} != {expected}");
-                }
-            }
-        }
-
-    #[cfg(feature = "cuda")]
-    #[test]
     fn cuda_sequential_adam_matches_cpu_across_batches() {
-            let mut cpu_layer = DenseAffine::new(2, 2).unwrap();
-            let mut gpu_layer = DenseAffine::new(2, 2).unwrap();
-            cpu_layer
-                .set_parameters(vec![0.2, -0.3, 0.4, 0.1], vec![0.05, -0.02])
-                .unwrap();
-            gpu_layer
-                .set_parameters(vec![0.2, -0.3, 0.4, 0.1], vec![0.05, -0.02])
-                .unwrap();
-            let mut cpu = Sequential {
-                layers: vec![Layer::DenseAffine(cpu_layer)],
-                adam_step: 0,
-                adam_states: vec![None],
-            };
-            let mut gpu = Sequential {
-                layers: vec![Layer::DenseAffine(gpu_layer)],
-                adam_step: 0,
-                adam_states: vec![None],
-            };
-            let batches = [
-                (vec![1.0, 2.0, 3.0, 4.0], vec![0.5, -0.25, 0.75, -0.5]),
-                (vec![-1.0, 0.5, 2.0, -3.0], vec![-0.2, 0.4, -0.6, 0.8]),
-                (vec![0.25, -2.0, 1.5, 0.75], vec![0.1, 0.3, -0.7, 0.2]),
-            ];
-            for (values, gradient_values) in batches {
-                let cpu_input =
-                    FrameBuffer::from_values(2, vec![2], DType::F32, values.clone(), true).unwrap();
-                let gpu_input =
-                    FrameBuffer::from_values(2, vec![2], DType::F32, values, false).unwrap();
-                if !gpu_input.is_device_available() {
-                    return;
-                }
-                cpu.zero_grad();
-                gpu.zero_grad();
-                cpu.forward(&cpu_input).unwrap();
-                gpu.forward(&gpu_input).unwrap();
-                let cpu_gradient = FrameBuffer::from_values(
-                    2, vec![2], DType::F32, gradient_values.clone(), true,
-                ).unwrap();
-                let gpu_gradient =
-                    FrameBuffer::from_values(2, vec![2], DType::F32, gradient_values, false).unwrap();
-                cpu.backward(&cpu_gradient).unwrap();
-                gpu.backward(&gpu_gradient).unwrap();
-                cpu.step_adam(0.001, 0.9, 0.999).unwrap();
-                gpu.step_adam(0.001, 0.9, 0.999).unwrap();
-                let cpu_output = cpu.forward(&cpu_input).unwrap().to_vec().unwrap();
-                let gpu_output = gpu.forward(&gpu_input).unwrap().to_vec().unwrap();
-                for (actual, expected) in gpu_output.iter().zip(cpu_output.iter()) {
-                    assert!((actual - expected).abs() < 2.0e-4, "{actual} != {expected}");
-                }
+        let mut cpu_layer = DenseAffine::new(2, 2).unwrap();
+        let mut gpu_layer = DenseAffine::new(2, 2).unwrap();
+        cpu_layer
+            .set_parameters(vec![0.2, -0.3, 0.4, 0.1], vec![0.05, -0.02])
+            .unwrap();
+        gpu_layer
+            .set_parameters(vec![0.2, -0.3, 0.4, 0.1], vec![0.05, -0.02])
+            .unwrap();
+        let mut cpu = Sequential {
+            layers: vec![Layer::DenseAffine(cpu_layer)],
+            adam_step: 0,
+            adam_states: vec![None],
+        };
+        let mut gpu = Sequential {
+            layers: vec![Layer::DenseAffine(gpu_layer)],
+            adam_step: 0,
+            adam_states: vec![None],
+        };
+        let batches = [
+            (vec![1.0, 2.0, 3.0, 4.0], vec![0.5, -0.25, 0.75, -0.5]),
+            (vec![-1.0, 0.5, 2.0, -3.0], vec![-0.2, 0.4, -0.6, 0.8]),
+            (vec![0.25, -2.0, 1.5, 0.75], vec![0.1, 0.3, -0.7, 0.2]),
+        ];
+        for (values, gradient_values) in batches {
+            let cpu_input =
+                FrameBuffer::from_values(2, vec![2], DType::F32, values.clone(), true).unwrap();
+            let gpu_input =
+                FrameBuffer::from_values(2, vec![2], DType::F32, values, false).unwrap();
+            if !gpu_input.is_device_available() {
+                return;
+            }
+            cpu.zero_grad();
+            gpu.zero_grad();
+            cpu.forward(&cpu_input).unwrap();
+            gpu.forward(&gpu_input).unwrap();
+            let cpu_gradient =
+                FrameBuffer::from_values(2, vec![2], DType::F32, gradient_values.clone(), true)
+                    .unwrap();
+            let gpu_gradient =
+                FrameBuffer::from_values(2, vec![2], DType::F32, gradient_values, false).unwrap();
+            cpu.backward(&cpu_gradient).unwrap();
+            gpu.backward(&gpu_gradient).unwrap();
+            cpu.step_adam(0.001, 0.9, 0.999).unwrap();
+            gpu.step_adam(0.001, 0.9, 0.999).unwrap();
+            let cpu_output = cpu.forward(&cpu_input).unwrap().to_vec().unwrap();
+            let gpu_output = gpu.forward(&gpu_input).unwrap().to_vec().unwrap();
+            for (actual, expected) in gpu_output.iter().zip(cpu_output.iter()) {
+                assert!((actual - expected).abs() < 2.0e-4, "{actual} != {expected}");
             }
         }
+    }
 
     #[cfg(feature = "cuda")]
     #[test]
     fn cuda_sequential_dense_relu_adam_matches_cpu() {
-            let mut cpu = Sequential::new();
-            let mut gpu = Sequential::new();
-            cpu.add_dense(2, 3, Some(11)).unwrap();
-            cpu.add_relu();
-            cpu.add_dense(3, 2, Some(17)).unwrap();
-            gpu.add_dense(2, 3, Some(11)).unwrap();
-            gpu.add_relu();
-            gpu.add_dense(3, 2, Some(17)).unwrap();
-            let batches = [
-                (vec![1.0, 0.5, -0.5, 2.0], vec![0.4, -0.2, 0.1, -0.3]),
-                (vec![-1.0, 2.0, 0.25, -0.75], vec![-0.1, 0.5, -0.4, 0.2]),
-                (vec![2.0, -1.5, 0.75, 0.5], vec![0.2, -0.6, 0.3, -0.1]),
-            ];
-            for (values, gradient_values) in batches {
-                let cpu_input =
-                    FrameBuffer::from_values(2, vec![2], DType::F32, values.clone(), true).unwrap();
-                let gpu_input =
-                    FrameBuffer::from_values(2, vec![2], DType::F32, values, false).unwrap();
-                if !gpu_input.is_device_available() {
-                    return;
-                }
-                cpu.zero_grad();
-                gpu.zero_grad();
-                let cpu_output = cpu.forward(&cpu_input).unwrap();
-                let gpu_output = gpu.forward(&gpu_input).unwrap();
-                let cpu_gradient =
-                    FrameBuffer::from_values(2, vec![2], DType::F32, gradient_values.clone(), true)
-                        .unwrap();
-                let gpu_gradient =
-                    FrameBuffer::from_values(2, vec![2], DType::F32, gradient_values, false).unwrap();
-                cpu.backward(&cpu_gradient).unwrap();
-                gpu.backward(&gpu_gradient).unwrap();
-                cpu.step_adam(0.001, 0.9, 0.999).unwrap();
-                gpu.step_adam(0.001, 0.9, 0.999).unwrap();
-                let cpu_next = cpu.forward(&cpu_input).unwrap().to_vec().unwrap();
-                let gpu_next = gpu.forward(&gpu_input).unwrap().to_vec().unwrap();
-                let gpu_host_next = gpu.forward(&cpu_input).unwrap().to_vec().unwrap();
-                for (actual, expected) in gpu_next.iter().zip(cpu_next.iter()) {
-                    assert!((actual - expected).abs() < 5.0e-5, "{actual} != {expected}");
-                }
-                for (actual, expected) in gpu_host_next.iter().zip(cpu_next.iter()) {
-                    assert!((actual - expected).abs() < 5.0e-5, "{actual} != {expected}");
-                }
-                let _ = (cpu_output, gpu_output);
+        let mut cpu = Sequential::new();
+        let mut gpu = Sequential::new();
+        cpu.add_dense(2, 3, Some(11)).unwrap();
+        cpu.add_relu();
+        cpu.add_dense(3, 2, Some(17)).unwrap();
+        gpu.add_dense(2, 3, Some(11)).unwrap();
+        gpu.add_relu();
+        gpu.add_dense(3, 2, Some(17)).unwrap();
+        let batches = [
+            (vec![1.0, 0.5, -0.5, 2.0], vec![0.4, -0.2, 0.1, -0.3]),
+            (vec![-1.0, 2.0, 0.25, -0.75], vec![-0.1, 0.5, -0.4, 0.2]),
+            (vec![2.0, -1.5, 0.75, 0.5], vec![0.2, -0.6, 0.3, -0.1]),
+        ];
+        for (values, gradient_values) in batches {
+            let cpu_input =
+                FrameBuffer::from_values(2, vec![2], DType::F32, values.clone(), true).unwrap();
+            let gpu_input =
+                FrameBuffer::from_values(2, vec![2], DType::F32, values, false).unwrap();
+            if !gpu_input.is_device_available() {
+                return;
+            }
+            cpu.zero_grad();
+            gpu.zero_grad();
+            let cpu_output = cpu.forward(&cpu_input).unwrap();
+            let gpu_output = gpu.forward(&gpu_input).unwrap();
+            let cpu_gradient =
+                FrameBuffer::from_values(2, vec![2], DType::F32, gradient_values.clone(), true)
+                    .unwrap();
+            let gpu_gradient =
+                FrameBuffer::from_values(2, vec![2], DType::F32, gradient_values, false).unwrap();
+            cpu.backward(&cpu_gradient).unwrap();
+            gpu.backward(&gpu_gradient).unwrap();
+            cpu.step_adam(0.001, 0.9, 0.999).unwrap();
+            gpu.step_adam(0.001, 0.9, 0.999).unwrap();
+            let cpu_next = cpu.forward(&cpu_input).unwrap().to_vec().unwrap();
+            let gpu_next = gpu.forward(&gpu_input).unwrap().to_vec().unwrap();
+            let gpu_host_next = gpu.forward(&cpu_input).unwrap().to_vec().unwrap();
+            for (actual, expected) in gpu_next.iter().zip(cpu_next.iter()) {
+                assert!((actual - expected).abs() < 5.0e-5, "{actual} != {expected}");
+            }
+            for (actual, expected) in gpu_host_next.iter().zip(cpu_next.iter()) {
+                assert!((actual - expected).abs() < 5.0e-5, "{actual} != {expected}");
+            }
+            let _ = (cpu_output, gpu_output);
         }
     }
 
@@ -2749,18 +2754,22 @@ mod tests {
     fn cuda_cnn_sequential_adam_matches_cpu() {
         let mut cpu = Sequential::new();
         let mut gpu = Sequential::new();
-        cpu.add_convolution(1, 2, 3, 3, 1, 1, "valid", Some(3)).unwrap();
+        cpu.add_convolution(1, 2, 3, 3, 1, 1, "valid", Some(3))
+            .unwrap();
         cpu.add_relu();
         cpu.add_max_pooling(2, 2).unwrap();
-        cpu.add_convolution(2, 2, 3, 3, 1, 1, "valid", Some(4)).unwrap();
+        cpu.add_convolution(2, 2, 3, 3, 1, 1, "valid", Some(4))
+            .unwrap();
         cpu.add_relu();
         cpu.add_max_pooling(2, 2).unwrap();
         cpu.add_reshape(vec![72]).unwrap();
         cpu.add_dense(72, 2, Some(5)).unwrap();
-        gpu.add_convolution(1, 2, 3, 3, 1, 1, "valid", Some(3)).unwrap();
+        gpu.add_convolution(1, 2, 3, 3, 1, 1, "valid", Some(3))
+            .unwrap();
         gpu.add_relu();
         gpu.add_max_pooling(2, 2).unwrap();
-        gpu.add_convolution(2, 2, 3, 3, 1, 1, "valid", Some(4)).unwrap();
+        gpu.add_convolution(2, 2, 3, 3, 1, 1, "valid", Some(4))
+            .unwrap();
         gpu.add_relu();
         gpu.add_max_pooling(2, 2).unwrap();
         gpu.add_reshape(vec![72]).unwrap();
@@ -2813,15 +2822,16 @@ mod tests {
         let mut cpu = Sequential::new();
         let mut gpu = Sequential::new();
         for model in [&mut cpu, &mut gpu] {
-            model.add_convolution(1, 2, 3, 3, 1, 1, "valid", Some(3)).unwrap();
+            model
+                .add_convolution(1, 2, 3, 3, 1, 1, "valid", Some(3))
+                .unwrap();
             model.add_relu();
             model.add_max_pooling(2, 2).unwrap();
             model.add_reshape(vec![2]).unwrap();
             model.add_dense(2, 2, Some(5)).unwrap();
         }
         let values = vec![
-            0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4,
-            1.5, 1.6,
+            0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6,
         ];
         let cpu_input =
             FrameBuffer::from_values(1, vec![1, 4, 4], DType::F32, values.clone(), true).unwrap();
@@ -2859,8 +2869,7 @@ mod tests {
         let values = vec![-2.0, -0.5, 0.0, 0.25, 3.0, -1.0];
         let cpu_input =
             FrameBuffer::from_values(2, vec![3], DType::F32, values.clone(), true).unwrap();
-        let gpu_input =
-            FrameBuffer::from_values(2, vec![3], DType::F32, values, false).unwrap();
+        let gpu_input = FrameBuffer::from_values(2, vec![3], DType::F32, values, false).unwrap();
         if !gpu_input.is_device_available() {
             return;
         }
@@ -2898,8 +2907,12 @@ mod tests {
         let mut gpu_relu = ReLU::new();
         let mut cpu_pool = MaxPooling2d::new(2, 2).unwrap();
         let mut gpu_pool = MaxPooling2d::new(2, 2).unwrap();
-        let cpu_output = cpu_pool.forward(&cpu_relu.forward(&cpu_input).unwrap()).unwrap();
-        let gpu_output = gpu_pool.forward(&gpu_relu.forward(&gpu_input).unwrap()).unwrap();
+        let cpu_output = cpu_pool
+            .forward(&cpu_relu.forward(&cpu_input).unwrap())
+            .unwrap();
+        let gpu_output = gpu_pool
+            .forward(&gpu_relu.forward(&gpu_input).unwrap())
+            .unwrap();
         assert_eq!(cpu_output.to_vec().unwrap(), gpu_output.to_vec().unwrap());
     }
 
@@ -2908,10 +2921,14 @@ mod tests {
     fn cuda_cnn_repeated_fixed_batch_adam_matches_cpu() {
         fn make_model() -> Sequential {
             let mut model = Sequential::new();
-            model.add_convolution(1, 16, 3, 3, 1, 1, "valid", Some(1)).unwrap();
+            model
+                .add_convolution(1, 16, 3, 3, 1, 1, "valid", Some(1))
+                .unwrap();
             model.add_relu();
             model.add_max_pooling(2, 2).unwrap();
-            model.add_convolution(16, 32, 3, 3, 1, 1, "valid", Some(2)).unwrap();
+            model
+                .add_convolution(16, 32, 3, 3, 1, 1, "valid", Some(2))
+                .unwrap();
             model.add_relu();
             model.add_max_pooling(2, 2).unwrap();
             model.add_reshape(vec![32 * 6 * 6]).unwrap();
@@ -2923,8 +2940,7 @@ mod tests {
             .map(|i| ((i * 13 % 101) as f64 / 101.0) - 0.5)
             .collect();
         let cpu_input =
-            FrameBuffer::from_values(4, vec![1, 28, 28], DType::F32, values.clone(), true)
-                .unwrap();
+            FrameBuffer::from_values(4, vec![1, 28, 28], DType::F32, values.clone(), true).unwrap();
         let gpu_input =
             FrameBuffer::from_values(4, vec![1, 28, 28], DType::F32, values, false).unwrap();
         if !gpu_input.is_device_available() {
@@ -2950,11 +2966,16 @@ mod tests {
             let cpu_gradient = cpu_loss.calculate(&cpu_output, &cpu_target).unwrap();
             let gpu_gradient = gpu_loss.calculate(&gpu_output, &gpu_target).unwrap();
             let gradient_diff = cpu_gradient
-                .to_vec().unwrap().into_iter()
+                .to_vec()
+                .unwrap()
+                .into_iter()
                 .zip(gpu_gradient.to_vec().unwrap())
                 .map(|(cpu, gpu)| (cpu - gpu).abs())
                 .fold(0.0, f64::max);
-            assert!(gradient_diff.is_finite(), "step {step} gradient diff {gradient_diff}");
+            assert!(
+                gradient_diff.is_finite(),
+                "step {step} gradient diff {gradient_diff}"
+            );
             cpu.backward(&cpu_gradient).unwrap();
             gpu.backward(&gpu_gradient).unwrap();
             cpu.step_adam(0.001, 0.9, 0.999).unwrap();
@@ -3143,8 +3164,8 @@ mod tests {
     #[test]
     fn cuda_reshape_matches_cpu_and_preserves_device_storage() {
         let values = vec![
-            0.25, -1.5, 2.0, 3.75, -4.5, 5.25, 6.0, -7.0,
-            1.25, -2.5, 3.0, 4.75, -5.5, 6.25, 7.0, -8.0,
+            0.25, -1.5, 2.0, 3.75, -4.5, 5.25, 6.0, -7.0, 1.25, -2.5, 3.0, 4.75, -5.5, 6.25, 7.0,
+            -8.0,
         ];
         let cpu_input =
             FrameBuffer::from_values(2, vec![2, 2, 2], DType::F32, values.clone(), true).unwrap();
@@ -3163,8 +3184,7 @@ mod tests {
         assert_eq!(gpu_output.to_vec().unwrap(), cpu_output.to_vec().unwrap());
 
         let gradient_values = vec![
-            1.0, -2.0, 0.5, 3.0, -4.0, 5.0, 6.0, -7.0, 2.0, -3.0, 1.5, 4.0, -5.0, 6.0,
-            7.0, -8.0,
+            1.0, -2.0, 0.5, 3.0, -4.0, 5.0, 6.0, -7.0, 2.0, -3.0, 1.5, 4.0, -5.0, 6.0, 7.0, -8.0,
         ];
         let cpu_gradient =
             FrameBuffer::from_values(2, vec![4, 2], DType::F32, gradient_values.clone(), true)
@@ -3302,8 +3322,12 @@ mod tests {
         }
 
         const FRAMES: usize = 4;
-        let input: Vec<f64> = (0..FRAMES * 36).map(|i| ((i * 7) % 11) as f64 / 11.0).collect();
-        let gradient: Vec<f64> = (0..FRAMES * 3).map(|i| ((i * 5) % 7) as f64 / 7.0 - 0.5).collect();
+        let input: Vec<f64> = (0..FRAMES * 36)
+            .map(|i| ((i * 7) % 11) as f64 / 11.0)
+            .collect();
+        let gradient: Vec<f64> = (0..FRAMES * 3)
+            .map(|i| ((i * 5) % 7) as f64 / 7.0 - 0.5)
+            .collect();
         for use_adam in [false, true] {
             let mut results = Vec::new();
             for host_only in [true, false] {
@@ -3334,22 +3358,37 @@ mod tests {
                         model.step(0.01).unwrap();
                     }
                 }
-                let x =
-                    FrameBuffer::from_values(FRAMES, vec![1, 6, 6], DType::F32, input.clone(), host_only)
-                        .unwrap();
+                let x = FrameBuffer::from_values(
+                    FRAMES,
+                    vec![1, 6, 6],
+                    DType::F32,
+                    input.clone(),
+                    host_only,
+                )
+                .unwrap();
                 let output = model.forward(&x).unwrap().to_vec().unwrap();
                 results.push((parameters(&model), output));
             }
             let initial = parameters(&build());
             assert!(
-                results[0].0.iter().zip(&initial).any(|(a, b)| (a - b).abs() > 1.0e-6),
+                results[0]
+                    .0
+                    .iter()
+                    .zip(&initial)
+                    .any(|(a, b)| (a - b).abs() > 1.0e-6),
                 "parameters must change (adam={use_adam})"
             );
             for (cpu, gpu) in results[0].0.iter().zip(&results[1].0) {
-                assert!((cpu - gpu).abs() < 1.0e-5, "adam={use_adam}: parameter {cpu} != {gpu}");
+                assert!(
+                    (cpu - gpu).abs() < 1.0e-5,
+                    "adam={use_adam}: parameter {cpu} != {gpu}"
+                );
             }
             for (cpu, gpu) in results[0].1.iter().zip(&results[1].1) {
-                assert!((cpu - gpu).abs() < 1.0e-5, "adam={use_adam}: output {cpu} != {gpu}");
+                assert!(
+                    (cpu - gpu).abs() < 1.0e-5,
+                    "adam={use_adam}: output {cpu} != {gpu}"
+                );
             }
         }
     }
