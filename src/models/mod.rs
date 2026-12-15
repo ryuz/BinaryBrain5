@@ -46,9 +46,11 @@ impl From<TensorError> for ModelError {
     }
 }
 
+/// The input of a real-valued layer as F32. BIT inputs become `-1` / `+1`
+/// as in BinaryBrain4 (`FrameBuffer::ConvertTo`, `BB_BINARY_LO/HI`).
 fn f32_model_input(buffer: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
     if buffer.dtype() == DType::Bit {
-        return Ok(buffer.to_f32()?);
+        return Ok(buffer.bit_to_f32_levels(-1.0, 1.0)?);
     }
     require_f32(buffer)?;
     Ok(buffer.clone())
@@ -561,16 +563,47 @@ impl DenseAffine {
 }
 
 /// Rectified linear activation with a straight derivative at positive inputs.
+///
+/// As in BinaryBrain4 (`ReLU` derives from `Binarize`), the binary mode
+/// (`bin_dtype=BIT`, or the `binary true` command for FP32) runs the layer
+/// as `Binarize`: `y = x > 0` (BIT `0` / `1`, FP32 `-1` / `+1`) with the
+/// hard-tanh backward on `[-1, 1]`.
 #[derive(Default)]
 pub struct ReLU {
     cached_input: Option<FrameBuffer>,
     /// Node shape of the last input (saved by serialization).
     shape: Vec<usize>,
+    /// BIT output (`ReLU_bit_fp32`); always in the binary mode.
+    bit_dtype: bool,
+    binary_mode: bool,
+    binarize: Option<crate::layers::Binarize>,
+    /// The last training forward ran in the binary mode.
+    binary_forward: bool,
 }
 
 impl ReLU {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// BIT output (BinaryBrain4 `ReLU<Bit, float>`).
+    pub fn with_bit_dtype(mut self, bit: bool) -> Self {
+        self.bit_dtype = bit;
+        self.binary_mode = bit;
+        self.binarize = None;
+        self
+    }
+
+    pub fn binary_mode(&self) -> bool {
+        self.binary_mode || self.bit_dtype
+    }
+
+    fn binarize(&mut self) -> &mut crate::layers::Binarize {
+        let bit = self.bit_dtype;
+        self.binarize.get_or_insert_with(|| {
+            let layer = crate::layers::Binarize::new();
+            if bit { layer.with_bit_output() } else { layer }
+        })
     }
 
     fn forward_impl(&mut self, input: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
@@ -1231,7 +1264,69 @@ macro_rules! shape_preserving_layer {
     };
 }
 
-shape_preserving_layer!(ReLU, "ReLU", "ReLU_fp32_fp32", true);
+impl Layer for ReLU {
+    fn name(&self) -> &'static str {
+        "ReLU"
+    }
+
+    fn set_input_shape(&mut self, input_shape: &[usize]) -> Result<Vec<usize>, LayerError> {
+        self.shape = input_shape.to_vec();
+        Ok(input_shape.to_vec())
+    }
+
+    fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LayerError> {
+        if self.shape.as_slice() != input.node_shape() {
+            self.shape = input.node_shape().to_vec();
+        }
+        if self.binary_mode() {
+            self.binary_forward = train;
+            let input = f32_model_input(input)?;
+            return self.binarize().forward(&input, train);
+        }
+        self.binary_forward = false;
+        Ok(self.forward_impl(input)?)
+    }
+
+    fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
+        if self.binary_forward {
+            self.binary_forward = false;
+            return self.binarize().backward(grad_output);
+        }
+        Ok(self.backward_impl(grad_output)?)
+    }
+
+    fn command(&mut self, args: &[&str]) {
+        if let ["binary", value] = args
+            && !self.bit_dtype
+            && let Some(value) = crate::layers::eval_bool(value)
+        {
+            self.binary_mode = value;
+        }
+    }
+
+    fn dump_object(&self, w: &mut ObjectWriter) -> Result<(), LayerError> {
+        w.header(if self.bit_dtype {
+            "ReLU_bit_fp32"
+        } else {
+            "ReLU_fp32_fp32"
+        });
+        w.i64(1);
+        w.binarize_base(&self.shape, 0.0, -1.0, 1.0);
+        w.bool(self.binary_mode());
+        Ok(())
+    }
+
+    fn load_object(&mut self, r: &mut ObjectReader<'_>) -> Result<(), LayerError> {
+        let name = r.expect_header(&["ReLU_fp32_fp32", "ReLU_bit_fp32"])?;
+        r.version(&[1])?;
+        let (shape, ..) = r.binarize_base()?;
+        let binary_mode = r.bool()?;
+        *self = ReLU::new().with_bit_dtype(name == "ReLU_bit_fp32");
+        self.binary_mode = binary_mode || self.bit_dtype;
+        self.shape = shape;
+        Ok(())
+    }
+}
 shape_preserving_layer!(Sigmoid, "Sigmoid", "Sigmoid_fp32_fp32", true);
 shape_preserving_layer!(Softmax, "Softmax", "Softmax_fp32", false);
 

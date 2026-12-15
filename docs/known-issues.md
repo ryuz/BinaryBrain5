@@ -10,7 +10,7 @@
   戻る。binarybrain4-issues.md の 2）。そのため、この層を含むネットの保存データは
   BinaryBrain4 とバイト単位では一致しない。
 - PyTorch/DLPack は未対応。保存は `.bb_net` 形式のみで、
-  `write_layers=True`、`.bin` / `.pickle` 形式、`RealToBinary` の深さ方向変調は
+  `write_layers=True`、`.bin` / `.pickle` 形式、`RealToBinary` の値生成器は
   未対応（[fpga.md](fpga.md)）。
 - 実 CUDA デバイスでの全演算の数値一致試験は未完了。
 - Python API はクラス名と主な引数を BinaryBrain4 に合わせているが、完全互換ではない（[compatibility.md](compatibility.md)）。

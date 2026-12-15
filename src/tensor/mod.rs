@@ -638,6 +638,53 @@ impl FrameBuffer {
         self.convert_dtype(DType::F32)
     }
 
+    /// A BIT frame buffer as F32 with the values `lo` (bit 0) and `hi`
+    /// (bit 1), on the same side. BinaryBrain4 converts BIT to FP32 as
+    /// `-1` / `+1` (`BB_BINARY_LO` / `BB_BINARY_HI`) when a real-valued layer
+    /// takes a BIT input.
+    pub fn bit_to_f32_levels(&self, lo: f32, hi: f32) -> Result<Self, TensorError> {
+        if self.data_type != DType::Bit {
+            return Err(TensorError::UnsupportedDType(format!("{:?}", self.data_type)));
+        }
+        let host_only = !self.is_device_available();
+        let output = Self::new(self.frame_size, self.node_shape.clone(), DType::F32, host_only)?;
+        #[cfg(feature = "cuda")]
+        if !host_only {
+            let (x, x_stride, _) = self.binary_device_ptr()?;
+            let (y, y_stride, _) = output.binary_device_mut_ptr(true)?;
+            let code = unsafe {
+                crate::cuda::kernels::lut::bb5_bit_to_levels(
+                    x,
+                    x_stride as u64,
+                    y.cast(),
+                    y_stride as u64,
+                    self.node_size as u64,
+                    self.frame_size as u64,
+                    lo,
+                    hi,
+                )
+            };
+            if code != 0 {
+                return Err(TensorError::Cuda { code });
+            }
+            return Ok(output);
+        }
+        let frames = self.frame_size;
+        let stride = self.frame_stride;
+        let guard = self.storage.memory.lock_const()?;
+        let bits: &[u8] = &guard;
+        output.with_f32_host_mut(true, |y, y_stride| {
+            for node in 0..self.node_size {
+                let row = &bits[node * stride..];
+                for frame in 0..frames {
+                    y[node * y_stride + frame] =
+                        if (row[frame / 8] >> (frame % 8)) & 1 != 0 { hi } else { lo };
+                }
+            }
+        })?;
+        Ok(output)
+    }
+
     /// The frame buffer as BIT (`value > 0` is 1): a shallow clone when it
     /// already is BIT.
     pub fn to_bit(&self) -> Result<Self, TensorError> {

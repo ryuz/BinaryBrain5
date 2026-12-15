@@ -73,6 +73,10 @@ FP32 型では `RealToBinary`・`AverageLut` は 2 値を `±1` で扱うが、
 BIT 型では整合している。
 
 BinaryBrain5 は LUT 層の 2 値を BIT 型の仕様（`0/1`、多数決）にそろえる。
+FP32 型の `RealToBinary` も `0/1` を出力するため、その直後に `DenseAffine` を
+置くと、`±1` を受け取る BinaryBrain4 とは結果が異なる。BIT 型では
+BinaryBrain4 と同じく `DenseAffine` などの FP32 層が BIT を `±1` に展開する
+ため一致する（Cifar10DenseCnn の 2 値パターンは BIT 型）。
 
 ### 7. `MaxPooling` の backward が型で異なる
 
@@ -219,4 +223,13 @@ BinaryBrain5 は任意の N で同じ式を使う。
 最大 0.086 ずれた。
 
 BinaryBrain5 は CPU・GPU とも host 版の式で丸める。
+
+### 23. `Cifar10DenseCnn.ipynb` の `depth=` パターンが深さ方向変調を使わない
+
+学習パターンの `depth=3`・`depth=7`・`depth=15` は `frame_modulation_size`
+だけを指定し、`depth_modulation_size` を渡していない。そのため `frame=3`・
+`frame=7`・`frame=15` と同じ学習になり、深さ方向変調の比較になっていない。
+
+BinaryBrain5 の `examples/cifar10_dense_cnn.py` は `depth=D` を
+`depth_modulation_size=D`、`frame_modulation_size=1` として実行する。
 

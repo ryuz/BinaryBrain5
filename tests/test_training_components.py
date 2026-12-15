@@ -357,3 +357,44 @@ def test_hls_network_trains_and_writes_hls():
     other.set_input_shape([3, 4])
     other.loads(net[3].dumps())
     np.testing.assert_array_equal(other.W(), net[3].W())
+
+
+def test_cifar10_style_binary_dense_cnn_trains_and_round_trips():
+    # BinaryBrain4 Cifar10DenseCnn: RealToBinary with depth modulation, BIT
+    # convolutions of DenseAffine + BN + ReLU(bin_dtype=BIT), "binary true".
+    bit = bb.DType.BIT
+
+    def conv(ch, fs):
+        return bb.Convolution2d(
+            bb.Sequential([bb.DenseAffine([ch]), bb.BatchNormalization(), bb.ReLU(bin_dtype=bit)]),
+            filter_size=fs, fw_dtype=bit)
+
+    def make():
+        net = bb.Sequential([
+            bb.RealToBinary(frame_modulation_size=3, depth_modulation_size=5, bin_dtype=bit),
+            bb.Sequential([conv(8, (3, 3)), bb.MaxPooling(filter_size=(2, 2), fw_dtype=bit),
+                           conv(4, (3, 3))]),
+            bb.BinaryToReal(frame_integration_size=3, bin_dtype=bit),
+        ])
+        assert net.set_input_shape([3, 8, 8]) == [4, 1, 1]
+        net.send_command("binary true")
+        return net
+
+    net = make()
+    rng = np.random.default_rng(5)
+    x = bb.FrameBuffer.from_numpy(rng.random((8, 3, 8, 8)).astype(np.float32))
+    t = bb.FrameBuffer.from_numpy(np.identity(4, dtype=np.float32)[rng.integers(0, 4, 8)])
+    loss = bb.LossSoftmaxCrossEntropy()
+    opt = bb.OptimizerAdam()
+    opt.set_variables(net.get_parameters(), net.get_gradients())
+    for _ in range(3):
+        y = net.forward(x, train=True)
+        net.backward(loss.calculate(y, t))
+        opt.update()
+    y = net.forward(x, train=False).to_numpy()
+    # Each output is the mean of 3 binary frames.
+    np.testing.assert_array_equal(y * 3, np.round(y * 3))
+    other = make()
+    other.loads(net.dumps())
+    np.testing.assert_array_equal(other.forward(x, train=False).to_numpy(), y)
+    assert other.dumps() == net.dumps()

@@ -713,6 +713,7 @@ layer_methods!(PyRealToBinary {
     #[pyo3(signature = (
         frame_modulation_size=1,
         *,
+        depth_modulation_size=1,
         input_range_lo=0.0,
         input_range_hi=1.0,
         bin_dtype=None,
@@ -720,6 +721,7 @@ layer_methods!(PyRealToBinary {
     ))]
     fn new(
         frame_modulation_size: usize,
+        depth_modulation_size: usize,
         input_range_lo: f32,
         input_range_hi: f32,
         bin_dtype: Option<&Bound<'_, PyAny>>,
@@ -727,6 +729,7 @@ layer_methods!(PyRealToBinary {
     ) -> PyResult<Self> {
         let bit = binary_dtype_arg(bin_dtype)?.unwrap_or(false);
         let layer = RealToBinary::new(frame_modulation_size)
+            .and_then(|layer| layer.with_depth_modulation_size(depth_modulation_size))
             .and_then(|layer| layer.with_input_range(input_range_lo, input_range_hi))
             .map_err(convert_error)?
             .with_bit_dtype(bit);
@@ -1314,7 +1317,35 @@ macro_rules! simple_layer {
     };
 }
 
-simple_layer!(PyReLU, "ReLU", ReLU, "Rectified linear unit.");
+#[pyclass(name = "ReLU")]
+pub struct PyReLU {
+    inner: Shared<ReLU>,
+}
+
+layer_methods!(PyReLU {
+    /// Rectified linear unit. As in BinaryBrain4, `bin_dtype=DType.BIT` (or
+    /// `send_command("binary true")` for FP32) makes it a `Binarize`
+    /// (`x > 0`, hard-tanh backward).
+    #[new]
+    #[pyo3(signature = (*, input_shape=None, name=None, bin_dtype=None, real_dtype=None))]
+    fn new(
+        input_shape: Option<Vec<usize>>,
+        name: Option<String>,
+        bin_dtype: Option<&Bound<'_, PyAny>>,
+        real_dtype: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let bit = binary_dtype_arg(bin_dtype)?.unwrap_or(false);
+        real_dtype_arg(real_dtype)?;
+        let mut layer = ReLU::new().with_bit_dtype(bit);
+        if let Some(shape) = input_shape {
+            layer.set_input_shape(&shape).map_err(convert_error)?;
+        }
+        Ok(Self {
+            inner: named(Shared::new(layer), name.as_deref()),
+        })
+    }
+});
+
 simple_layer!(PySigmoid, "Sigmoid", Sigmoid, "Element-wise sigmoid.");
 simple_layer!(
     PySoftmax,
