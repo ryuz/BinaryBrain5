@@ -16,6 +16,8 @@ fn main() {
         compile_cuda_kernels(&cuda_root);
         println!("cargo:rerun-if-env-changed=CUDA_PATH");
         println!("cargo:rerun-if-env-changed=CUDA_HOME");
+        println!("cargo:rerun-if-env-changed=BB5_CUDA_ARCH");
+        println!("cargo:rerun-if-env-changed=NVCC");
     }
 }
 
@@ -24,10 +26,13 @@ fn cuda_root() -> std::path::PathBuf {
         return path.into();
     }
 
+    // The system default toolkit first (CUDA 13, as BinaryBrain4 is built),
+    // then explicit CUDA 13 / 12 installations.
     for path in [
-        "/usr/local/cuda-12.8",
-        "/usr/local/cuda-12.6",
         "/usr/local/cuda",
+        "/usr/local/cuda-13",
+        "/usr/local/cuda-12",
+        "/usr/local/cuda-12.8",
     ] {
         if std::path::Path::new(path).is_dir() {
             return path.into();
@@ -51,25 +56,41 @@ fn compile_cuda_kernels(cuda_root: &std::path::Path) {
     sources.sort();
     assert!(!sources.is_empty(), "no CUDA sources found in cuda/");
 
+    // GPU architectures: machine code for every architecture the toolkit
+    // supports plus PTX of the newest one (`-arch=all`, as BinaryBrain4's
+    // setup.py), so that no PTX JIT is needed at run time. BB5_CUDA_ARCH
+    // overrides it, e.g. `native` for faster local builds or `sm_120`.
+    let arch = std::env::var("BB5_CUDA_ARCH").unwrap_or_else(|_| "all".into());
+
+    // nvcc runs in parallel, one process per file.
+    let jobs: Vec<_> = sources
+        .iter()
+        .map(|source| {
+            let stem = source.file_stem().expect("CUDA source has a file name");
+            let object = std::path::Path::new(&out_dir)
+                .join(stem)
+                .with_extension("o");
+            let mut command = std::process::Command::new(&nvcc);
+            command.args(["-c", "-Xcompiler", "-fPIC"]);
+            command.arg(format!("-arch={arch}"));
+            if stem == "lut" {
+                // The per node LUT kernels reproduce the host (and
+                // BinaryBrain4) float operation order bit for bit: no fused
+                // multiply-add.
+                command.arg("--fmad=false");
+            }
+            let child = command
+                .arg(source)
+                .arg("-o")
+                .arg(&object)
+                .spawn()
+                .expect("failed to invoke nvcc; install CUDA or set NVCC");
+            (source, object, child)
+        })
+        .collect();
     let mut objects = Vec::new();
-    for source in &sources {
-        let stem = source.file_stem().expect("CUDA source has a file name");
-        let object = std::path::Path::new(&out_dir)
-            .join(stem)
-            .with_extension("o");
-        let mut command = std::process::Command::new(&nvcc);
-        command.args(["-c", "-Xcompiler", "-fPIC"]);
-        if stem == "lut" {
-            // The per node LUT kernels reproduce the host (and BinaryBrain4)
-            // float operation order bit for bit: no fused multiply-add.
-            command.arg("--fmad=false");
-        }
-        let status = command
-            .arg(source)
-            .arg("-o")
-            .arg(&object)
-            .status()
-            .expect("failed to invoke nvcc; install CUDA or set NVCC");
+    for (source, object, mut child) in jobs {
+        let status = child.wait().expect("failed to wait for nvcc");
         assert!(
             status.success(),
             "nvcc failed to compile {}",
@@ -92,6 +113,13 @@ fn compile_cuda_kernels(cuda_root: &std::path::Path) {
         std::path::Path::new(&out_dir).display()
     );
     println!("cargo:rustc-link-lib=static=bb5_cuda_kernels");
+    // The CUDA runtime is linked statically, as nvcc (and BinaryBrain4) do by
+    // default: the shared libcudart.so.13 JIT-compiles PTX at start up, which
+    // breaks with a mismatched libnvidia-ptxjitcompiler (seen on WSL2).
+    println!("cargo:rustc-link-lib=static=cudart_static");
     println!("cargo:rustc-link-lib=dylib=cublas");
+    println!("cargo:rustc-link-lib=dylib=dl");
+    println!("cargo:rustc-link-lib=dylib=rt");
+    println!("cargo:rustc-link-lib=dylib=pthread");
     println!("cargo:rustc-link-lib=dylib=stdc++");
 }
