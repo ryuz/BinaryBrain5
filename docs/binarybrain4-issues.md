@@ -208,3 +208,15 @@ x の値によらず誤り、入力 `[40]`・出力 `[30]` で host 版と dx �
 
 BinaryBrain5 は任意の N で同じ式を使う。
 
+### 22. CUDA 版の量子化が負の値を 0 方向に丸める（確認済み）
+
+`Tensor::Quantize`（`DepthwiseDenseAffineQuantize` の `WQ`・`bQ` と入力の量子化）
+は、host 版が `floor(v / scale + 0.5)` で丸めるのに対し、CUDA 版
+（`kernal_Tensor_Quantize`）は `(int)(v / scale + 0.5)` で丸める。`int` への変換は
+0 方向の切り捨てなので、負の値は 1 段階大きくなる（例: `-2.3` 段 → `-2` 段に
+なるべきところが `-1` 段）。CUDA 版は `host_only` にしても、テンソルが GPU に
+あれば使われる。重み 640 個の `MnistDifferentiableLutHls` で、出力が参照実装と
+最大 0.086 ずれた。
+
+BinaryBrain5 は CPU・GPU とも host 版の式で丸める。
+

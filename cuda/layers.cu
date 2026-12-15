@@ -203,6 +203,91 @@ __global__ void bn_backward_kernel(
     }
 }
 
+
+// ---- DepthwiseDenseAffineQuantize ----------------------------------------
+// Signed quantization with BinaryBrain4's host arithmetic (bb/Utility.h):
+// clamp, floor(v / scale + 0.5) * scale. bits == 0: no quantization.
+__device__ __forceinline__ float quantize_signed(float v, int bits, float scale)
+{
+    if (bits <= 0) return v;
+    const float lo = static_cast<float>(-(1 << (bits - 1))) * scale;
+    const float hi = static_cast<float>((1 << (bits - 1)) - 1) * scale;
+    v = fminf(fmaxf(v, lo), hi);
+    const int i = static_cast<int>(floorf(__fadd_rn(__fdiv_rn(v, scale), 0.5f)));
+    return __fmul_rn(static_cast<float>(i), scale);
+}
+
+__global__ void quantize_signed_kernel(
+    const float* x, u64 x_stride, float* y, u64 y_stride, u64 frames, int bits, float scale)
+{
+    const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const u64 node = blockIdx.y;
+    if (frame < frames) y[node * y_stride + frame] = quantize_signed(x[node * x_stride + frame], bits, scale);
+}
+
+// y[d*op+o] = bQ + sum_i x[d*ip+i] * WQ[d][o][i] (host order: bias first).
+__global__ void depthwise_dense_forward_kernel(
+    const float* x, u64 x_stride, float* y, u64 y_stride, const float* w, const float* b,
+    u64 op, u64 ip, int bits, float scale, u64 frames)
+{
+    const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const u64 out_node = blockIdx.y;
+    if (frame >= frames) return;
+    const u64 d = out_node / op;
+    float acc = quantize_signed(b[out_node], bits, scale);
+    for (u64 i = 0; i < ip; ++i) {
+        const float wq = quantize_signed(w[out_node * ip + i], bits, scale);
+        acc = __fadd_rn(acc, __fmul_rn(x[(d * ip + i) * x_stride + frame], wq));
+    }
+    y[out_node * y_stride + frame] = acc;
+}
+
+// dx[d*ip+i] = sum_o dy[d*op+o] * WQ[d][o][i].
+__global__ void depthwise_dense_backward_dx_kernel(
+    const float* dy, u64 dy_stride, float* dx, u64 dx_stride, const float* w, u64 op, u64 ip,
+    int bits, float scale, u64 frames)
+{
+    const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const u64 in_node = blockIdx.y;
+    if (frame >= frames) return;
+    const u64 d = in_node / ip, i = in_node % ip;
+    float acc = 0.0f;
+    for (u64 o = 0; o < op; ++o) {
+        const u64 out_node = d * op + o;
+        const float wq = quantize_signed(w[out_node * ip + i], bits, scale);
+        acc = __fadd_rn(acc, __fmul_rn(dy[out_node * dy_stride + frame], wq));
+    }
+    dx[in_node * dx_stride + frame] = acc;
+}
+
+// Block k < op*depth*ip: dW[k] += sum_f dy[out] * x[in]; the next op*depth
+// blocks: db[out] += sum_f dy[out].
+__global__ void depthwise_dense_backward_dw_kernel(
+    const float* x, u64 x_stride, const float* dy, u64 dy_stride, float* dw, float* db,
+    u64 op, u64 ip, u64 weights, u64 frames)
+{
+    __shared__ float buf[kReduceThreads];
+    const u64 k = blockIdx.x;
+    const bool is_bias = k >= weights;
+    const u64 out_node = is_bias ? k - weights : k / ip;
+    const u64 in_node = is_bias ? 0 : (out_node / op) * ip + k % ip;
+    float acc = 0.0f;
+    for (u64 f = threadIdx.x; f < frames; f += blockDim.x) {
+        const float g = dy[out_node * dy_stride + f];
+        acc += is_bias ? g : g * x[in_node * x_stride + f];
+    }
+    buf[threadIdx.x] = acc;
+    __syncthreads();
+    for (unsigned s = blockDim.x / 2; s > 0; s >>= 1) {
+        if (threadIdx.x < s) buf[threadIdx.x] += buf[threadIdx.x + s];
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) {
+        if (is_bias) db[out_node] += buf[0];
+        else dw[k] += buf[0];
+    }
+}
+
 }  // namespace
 
 extern "C" int bb5_binarize_forward(
@@ -267,5 +352,42 @@ extern "C" int bb5_bn_backward(
     if (nodes == 0 || frames == 0) return 0;
     bn_backward_kernel<<<static_cast<unsigned>(nodes), kReduceThreads, 0, bb5_cuda_stream()>>>(
         x, x_stride, dy, dy_stride, dx, dx_stride, gamma, dgamma, dbeta, mean, rstd, frames);
+    return launch_status();
+}
+
+extern "C" int bb5_quantize_signed(
+    const float* x, u64 x_stride, float* y, u64 y_stride, u64 nodes, u64 frames, int bits,
+    float scale)
+{
+    if (nodes == 0 || frames == 0) return 0;
+    quantize_signed_kernel<<<frame_grid(frames, nodes), kThreads, 0, bb5_cuda_stream()>>>(
+        x, x_stride, y, y_stride, frames, bits, scale);
+    return launch_status();
+}
+
+extern "C" int bb5_depthwise_dense_forward(
+    const float* x, u64 x_stride, float* y, u64 y_stride, const float* w, const float* b,
+    u64 depth, u64 op, u64 ip, int bits, float scale, u64 frames)
+{
+    if (depth * op == 0 || frames == 0) return 0;
+    depthwise_dense_forward_kernel<<<frame_grid(frames, depth * op), kThreads, 0,
+                                     bb5_cuda_stream()>>>(
+        x, x_stride, y, y_stride, w, b, op, ip, bits, scale, frames);
+    return launch_status();
+}
+
+extern "C" int bb5_depthwise_dense_backward(
+    const float* x, u64 x_stride, const float* dy, u64 dy_stride, float* dx, u64 dx_stride,
+    const float* w, float* dw, float* db, u64 depth, u64 op, u64 ip, int bits, float scale,
+    u64 frames)
+{
+    if (depth * ip == 0 || frames == 0) return 0;
+    depthwise_dense_backward_dx_kernel<<<frame_grid(frames, depth * ip), kThreads, 0,
+                                         bb5_cuda_stream()>>>(
+        dy, dy_stride, dx, dx_stride, w, op, ip, bits, scale, frames);
+    const u64 weights = depth * op * ip;
+    depthwise_dense_backward_dw_kernel<<<static_cast<unsigned>(weights + depth * op),
+                                         kReduceThreads, 0, bb5_cuda_stream()>>>(
+        x, x_stride, dy, dy_stride, dw, db, op, ip, weights, frames);
     return launch_status();
 }

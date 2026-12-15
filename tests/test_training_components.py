@@ -318,3 +318,42 @@ def test_stochastic_lut_network_trains_and_round_trips():
     other.loads(net.dumps())
     assert other.dumps() == net.dumps()
     np.testing.assert_array_equal(other.forward(x, train=False).to_numpy(), net.forward(x, train=False).to_numpy())
+
+
+def test_hls_network_trains_and_writes_hls():
+    import io
+    net = bb.Sequential([
+        bb.Binarize(binary_th=0.5, binary_low=0.0, binary_high=1.0),
+        bb.DifferentiableLut([24]),
+        bb.DifferentiableLut([3, 4]),
+        bb.DepthwiseDenseAffineQuantize([3]),
+    ])
+    net.set_input_shape([1, 6, 6])
+    net.send_command("binary true")
+    rng = np.random.default_rng(3)
+    x = bb.FrameBuffer.from_numpy(rng.random((16, 1, 6, 6)).astype(np.float32))
+    loss = bb.LossSoftmaxCrossEntropy()
+    opt = bb.OptimizerAdam(learning_rate=0.01)
+    opt.set_variables(net.get_parameters(), net.get_gradients())
+    t = bb.FrameBuffer.from_numpy(np.identity(3, dtype=np.float32)[rng.integers(0, 3, 16)])
+    w0 = net[3].W().copy()
+    net.backward(loss.calculate(net.forward(x, train=True), t))
+    opt.update()
+    assert not np.array_equal(w0, net[3].W())
+    wq = net[3].WQ()
+    assert wq.shape == (3, 1, 4) and net[3].bQ().shape == (3, 1)
+    np.testing.assert_array_equal(wq * 256, np.round(wq * 256))
+    lut = net[2]
+    assert lut.get_node_connection_size(0) == 6 and lut.get_lut_table_size(0) == 64
+    assert lut.get_input_node_size() == 24 and lut.get_output_node_size() == 12
+    f = io.StringIO()
+    bb.dump_hls_lut_layer(f, "L2", lut)
+    text = f.getvalue()
+    assert text == bb.make_hls_lut_layer("L2", lut)
+    assert "inline ap_uint<12> L2(ap_uint<24> in_data)" in text
+    table = "".join(str(int(lut.get_lut_table(5, i))) + "," for i in range(64))
+    assert "table[64] = {" + table + "};" in text
+    other = bb.DepthwiseDenseAffineQuantize([3])
+    other.set_input_shape([3, 4])
+    other.loads(net[3].dumps())
+    np.testing.assert_array_equal(other.W(), net[3].W())

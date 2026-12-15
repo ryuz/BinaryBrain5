@@ -1175,3 +1175,138 @@ fn real_mode_differentiable_lut_gpu_matches_cpu() {
         close(&dw, &dw_gpu, 1e-3, "dW");
     }
 }
+
+#[test]
+fn quantize_signed_rounds_half_up_and_clamps() {
+    use crate::layers::quantize_signed;
+    let s = 1.0 / 256.0;
+    assert_eq!(quantize_signed(2.4 * s, 8, s), 2.0 * s);
+    assert_eq!(quantize_signed(2.5 * s, 8, s), 3.0 * s);
+    // Negative values round half up as in BinaryBrain4's host version
+    // (not toward zero as its CUDA version does).
+    assert_eq!(quantize_signed(-2.3 * s, 8, s), -2.0 * s);
+    assert_eq!(quantize_signed(-2.7 * s, 8, s), -3.0 * s);
+    assert_eq!(quantize_signed(1.0, 8, s), 127.0 * s);
+    assert_eq!(quantize_signed(-1.0, 8, s), -128.0 * s);
+}
+
+#[test]
+fn depthwise_dense_affine_quantize_matches_reference() {
+    use crate::layers::{
+        DepthwiseDenseAffineQuantize, DepthwiseDenseAffineQuantizeConfig, quantize_signed,
+    };
+    let (depth, ip, op, frames) = (3usize, 5usize, 2usize, 37usize);
+    let config = DepthwiseDenseAffineQuantizeConfig {
+        output_shape: vec![depth * op],
+        depth_size: depth,
+        input_bits: 6,
+        input_scale: 1.0 / 32.0,
+        ..Default::default()
+    };
+    let mut rng = Lcg(5);
+    let x: Vec<f32> = (0..frames * depth * ip)
+        .map(|_| rng.next() * 2.0 - 1.0)
+        .collect();
+    let dy: Vec<f32> = (0..frames * depth * op).map(|_| rng.next() - 0.5).collect();
+    let mut results = Vec::new();
+    for host_only in [true, false] {
+        let mut layer = DepthwiseDenseAffineQuantize::new(config.clone()).unwrap();
+        layer.set_input_shape(&[depth * ip]).unwrap();
+        let w: Vec<f32> = (0..depth * op * ip)
+            .map(|_| rng.next() * 0.2 - 0.1)
+            .collect();
+        let b: Vec<f32> = (0..depth * op).map(|_| rng.next() * 0.2 - 0.1).collect();
+        layer.set_parameters(&w, &b).unwrap();
+        let input = FrameBuffer::from_values(
+            frames,
+            vec![depth * ip],
+            DType::F32,
+            x.iter().map(|&v| v as f64).collect(),
+            host_only,
+        )
+        .unwrap();
+        let y = values(&layer.forward(&input, true).unwrap());
+        let grad = FrameBuffer::from_values(
+            frames,
+            vec![depth * op],
+            DType::F32,
+            dy.iter().map(|&v| v as f64).collect(),
+            host_only,
+        )
+        .unwrap();
+        let dx = values(&layer.backward(&grad).unwrap());
+        let (dw, db) = layer.gradients().unwrap();
+
+        let qw = |k: usize| quantize_signed(w[k], 8, 1.0 / 256.0);
+        let qx = |f: usize, n: usize| quantize_signed(x[f * depth * ip + n], 6, 1.0 / 32.0);
+        for f in 0..frames {
+            for d in 0..depth {
+                for o in 0..op {
+                    let out = d * op + o;
+                    let mut expected = quantize_signed(b[out], 8, 1.0 / 256.0);
+                    for i in 0..ip {
+                        expected += qx(f, d * ip + i) * qw(out * ip + i);
+                    }
+                    let got = y[f * depth * op + out];
+                    assert!((got - expected).abs() < 1e-6, "y {got} vs {expected}");
+                }
+                for i in 0..ip {
+                    let expected: f32 = (0..op)
+                        .map(|o| dy[f * depth * op + d * op + o] * qw((d * op + o) * ip + i))
+                        .sum();
+                    let got = dx[f * depth * ip + d * ip + i];
+                    assert!((got - expected).abs() < 1e-6, "dx {got} vs {expected}");
+                }
+            }
+        }
+        for out in 0..depth * op {
+            let d = out / op;
+            let expected: f32 = (0..frames).map(|f| dy[f * depth * op + out]).sum();
+            assert!(
+                (db[out] - expected).abs() < 1e-5,
+                "db {} vs {expected}",
+                db[out]
+            );
+            for i in 0..ip {
+                let expected: f32 = (0..frames)
+                    .map(|f| dy[f * depth * op + out] * qx(f, d * ip + i))
+                    .sum();
+                let got = dw[out * ip + i];
+                assert!((got - expected).abs() < 1e-5, "dW {got} vs {expected}");
+            }
+        }
+        results.push(layer.quantized_weights().unwrap());
+
+        // Round trip through the BinaryBrain4 object format.
+        let data = dump_layer(&layer).unwrap();
+        let mut other = DepthwiseDenseAffineQuantize::new(DepthwiseDenseAffineQuantizeConfig {
+            output_shape: vec![1],
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(DepthwiseDenseAffineQuantize::new(Default::default()).is_err());
+        load_layer(&mut other, &data).unwrap();
+        assert_eq!(dump_layer(&other).unwrap(), data);
+        assert_eq!(other.dims(), (depth, op, ip));
+    }
+    assert_eq!(results[0].len(), depth * op * ip);
+}
+
+#[test]
+fn hls_lut_layer_text_matches_binarybrain4_format() {
+    let lut = LutTable {
+        input_shape: vec![4],
+        output_shape: vec![1],
+        n: 2,
+        connections: vec![3, 1],
+        table: vec![false, true, true, false],
+    };
+    let text = hls::make_hls_lut_table("L", &lut);
+    let expected = "\ninline ap_uint<1> L_lut_0(\n        ap_uint<1> in_data0,\n        \
+ap_uint<1> in_data1)\n{\n    #pragma HLS inline\n\n    ap_uint<2> index;\n    index[0] = \
+in_data0;\n    index[1] = in_data1;\n    \n    const ap_uint<1> table[4] = {0,1,1,0,};\n    \
+#pragma HLS bind_storage variable=table type=ROM_1P impl=LUTRAM\n    return table[index];\n}\n\n\
+\ninline ap_uint<1> L(ap_uint<4> in_data)\n{\n    ap_uint<1>  out_data;\n    out_data[0] = \
+L_lut_0(in_data[3],in_data[1]);\n    return out_data;\n}\n\n";
+    assert_eq!(text, expected);
+}

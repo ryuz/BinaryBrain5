@@ -31,9 +31,11 @@ mod average_lut;
 mod binary_lut;
 mod connection;
 mod convolution;
+mod depthwise_dense;
 #[cfg(feature = "cuda")]
 mod device;
 mod differentiable_lut;
+pub mod hls;
 mod modulation;
 mod normalization;
 pub mod object;
@@ -53,6 +55,9 @@ pub use average_lut::AverageLut;
 pub use binary_lut::{BinaryLut, LutTable};
 pub use connection::Connection;
 pub use convolution::{BorderMode, Convolution2d};
+pub use depthwise_dense::{
+    DepthwiseDenseAffineQuantize, DepthwiseDenseAffineQuantizeConfig, quantize_signed,
+};
 pub use differentiable_lut::DifferentiableLut;
 pub use modulation::{BinaryToReal, RealToBinary};
 pub use normalization::BatchNormalization;

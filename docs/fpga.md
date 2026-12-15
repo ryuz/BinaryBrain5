@@ -120,6 +120,23 @@ backward は 0 を返す。N は 1〜6 で、CPU と CUDA の両方で動く。
   LUT-MLP（`""`、`"RTL"`、`"7SERIES"`）と LUT-CNN の 2 ブロック（`""`、`"RTL"`）
   が同一だった。
 
+## HLS 出力
+
+| Python | Rust（`binarybrain5::layers::hls`） | 内容 |
+|---|---|---|
+| `bb.make_hls_lut_layer(name, lut)` | `make_hls_lut_layer` | LUT 層 1 つを C++ 高位合成用の関数にする（LUT ごとの関数と、層全体の `ap_uint<出力数> name(ap_uint<入力数> in_data)`） |
+| `bb.dump_hls_lut_layer(f, name, lut)` | ― | 上の結果をストリームに書く |
+
+- `lut` は LUT 層（`DifferentiableLut`、`AverageLut`、`BinaryLut`）。テーブルは
+  Verilog 出力と同じ `lut_table`（BinaryBrain4 `GetLutTable`）から作る。
+- 生成される文字列は BinaryBrain4 の `binarybrain.hls` と完全に一致する
+  （同じパラメータの 3 層で確認）。
+- LUT 層には BinaryBrain4 と同じ `get_node_connection_size`、
+  `get_lut_table_size`、`get_lut_table`、`get_input_shape`、`get_output_shape`、
+  `get_input_node_size`、`get_output_node_size` もある。`get_lut_table` は呼ぶ
+  たびに層全体のテーブルを計算するので、全ノードを読むときは HLS / Verilog
+  出力の関数を使う方が速い。
+
 ### RTL シミュレーションでの確認
 
 MNIST の LUT-MLP サンプルで、出力した Verilog を Verilator 5.052 で
@@ -143,6 +160,9 @@ python examples/mnist_differentiable_lut_simple.py --data-path ../data \
 # 保存した最新の状態から学習を続ける
 python examples/mnist_differentiable_lut_simple.py --data-path ../data \
     --save-path ./runs/lut_simple --load
+
+# HLS: LUT 層 3 つと 8 ビット量子化の全結合層を data/MnistDifferentiableLutHls/ に出力
+python examples/mnist_differentiable_lut_hls.py --data-path ../data
 
 # LUT-CNN: 3 つの畳み込みブロックを MnistLutCnnCnv0..2 として出力
 python examples/mnist_lut_cnn.py --data-path ../data --save-path ./runs/lut_cnn \
