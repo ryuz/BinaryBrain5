@@ -36,6 +36,9 @@ pub struct DifferentiableLut {
     connection: Connection,
     batch_norm: bool,
     binary_mode: bool,
+    /// BinaryBrain4 `lut_binarize`: the LUT tables are used as
+    /// `W > 0.5 ? 1 : 0` (the parameters themselves stay real).
+    lut_binarize: bool,
     momentum: f32,
     gamma: f32,
     beta: f32,
@@ -59,6 +62,10 @@ pub struct DifferentiableLut {
     /// Binary mode: per node and pattern LUT outputs of the last training
     /// forward (W does not change before the matching backward).
     saved_table: Option<Vec<f32>>,
+    /// Real mode on the GPU: LUT outputs before the batch normalization of
+    /// the last training forward.
+    #[cfg(feature = "cuda")]
+    saved_raw: Option<FrameBuffer>,
     #[cfg(feature = "cuda")]
     device_table: Option<super::device::DeviceArray>,
     /// Binary mode on the GPU: parameters and statistics live on the device
@@ -106,6 +113,7 @@ impl DifferentiableLut {
             connection: Connection::Random,
             batch_norm: true,
             binary_mode: true,
+            lut_binarize: false,
             parameter_lock: false,
             momentum: 0.0,
             gamma: 0.3,
@@ -124,6 +132,8 @@ impl DifferentiableLut {
             saved_input: None,
             saved_patterns: None,
             saved_table: None,
+            #[cfg(feature = "cuda")]
+            saved_raw: None,
             #[cfg(feature = "cuda")]
             device: None,
             #[cfg(feature = "cuda")]
@@ -148,6 +158,26 @@ impl DifferentiableLut {
     pub fn with_batch_norm(mut self, batch_norm: bool) -> Self {
         self.batch_norm = batch_norm;
         self
+    }
+
+    /// BinaryBrain4 `lut_binarize`: use the LUT tables as `W > 0.5 ? 1 : 0`.
+    pub fn with_lut_binarize(mut self, lut_binarize: bool) -> Self {
+        self.lut_binarize = lut_binarize;
+        self
+    }
+
+    /// The LUT tables as the forward and the input gradient use them
+    /// (binarized with `lut_binarize`).
+    fn lut_weights(&self) -> std::borrow::Cow<'_, [f32]> {
+        if self.lut_binarize {
+            self.w
+                .iter()
+                .map(|&v| if v > 0.5 { 1.0 } else { 0.0 })
+                .collect::<Vec<f32>>()
+                .into()
+        } else {
+            self.w.as_slice().into()
+        }
     }
 
     /// Binary mode (BinaryBrain4 `binarize`): binarized inputs and outputs.
@@ -330,6 +360,7 @@ impl DifferentiableLut {
             self.rstd = device.rstd.to_vec(nodes)?;
             // A pending backward would need the device patterns.
             self.saved_patterns = None;
+            self.saved_raw = None;
         }
         Ok(())
     }
@@ -428,7 +459,7 @@ impl DifferentiableLut {
         }
         let mut table = vec![0.0f32; nodes * size];
         let out = SharedMut(table.as_mut_ptr());
-        let w_all = &self.w;
+        let w_all = &*self.lut_weights();
         let (a, b) = (&a, &b);
         for_item_ranges(nodes, |range| {
             let mut acc = [0.0f32; 64];
@@ -678,6 +709,7 @@ impl DifferentiableLut {
                 self.gamma,
                 self.beta,
                 frames as u64,
+                i32::from(self.lut_binarize),
             )
         })?;
         // BIT output for `bin_dtype=BIT`; the levels are then 0 / 1.
@@ -753,7 +785,8 @@ impl DifferentiableLut {
         let mut coefficients = vec![0.0f32; nodes * size * n];
         let coefficients_out = SharedMut(coefficients.as_mut_ptr());
         let dw_out = SharedMut(self.dw.as_mut_ptr());
-        let w_all = &self.w;
+        let lut_weights = self.lut_weights().into_owned();
+        let w_all = &lut_weights;
         let (scale_ref, offset_ref) = (&scale, &offset);
         for_item_ranges(nodes, |range| {
             let mut g = [0.0f64; 64];
@@ -957,6 +990,7 @@ impl DifferentiableLut {
                 hi,
                 self.gamma,
                 frames as u64,
+                i32::from(self.lut_binarize),
             )
         })?;
         let grad_input = super::device::device_buffer(frames, &self.input_shape)?;
@@ -989,12 +1023,13 @@ impl DifferentiableLut {
         let size = self.table_size();
         let frames = input.frame_size();
         let mut outputs = vec![0.0f32; nodes * frames];
+        let w_all = &*self.lut_weights();
         input.with_f32_host(|x, stride| {
             let out = SharedMut(outputs.as_mut_ptr());
             for_frame_ranges(frames, |range| {
                 let mut xv = [0.0f32; 6];
                 for node in 0..nodes {
-                    let w = &self.w[node * size..(node + 1) * size];
+                    let w = &w_all[node * size..(node + 1) * size];
                     let inputs = &self.input_table[node * n..(node + 1) * n];
                     for frame in range.clone() {
                         for (j, &input) in inputs.iter().enumerate() {
@@ -1015,6 +1050,10 @@ impl DifferentiableLut {
         input: &FrameBuffer,
         train: bool,
     ) -> Result<FrameBuffer, LayerError> {
+        #[cfg(feature = "cuda")]
+        if super::device::use_device(input) {
+            return self.forward_real_device(input, train);
+        }
         let nodes = self.output_node_size();
         let frames = input.frame_size();
         let outputs = self.lut_outputs(input)?;
@@ -1055,11 +1094,122 @@ impl DifferentiableLut {
         Ok(output)
     }
 
+    /// Real mode on the GPU (`bb5_stochastic_lut_forward`).
+    #[cfg(feature = "cuda")]
+    fn forward_real_device(
+        &mut self,
+        input: &FrameBuffer,
+        train: bool,
+    ) -> Result<FrameBuffer, LayerError> {
+        use super::device::check;
+        use crate::cuda::kernels::lut as k;
+        let nodes = self.output_node_size();
+        let frames = input.frame_size();
+        self.ensure_device()?;
+        let input_table = self.device_table()?;
+        let clamp = std::mem::take(&mut self.clamp_pending);
+        let device = self.device.as_ref().expect("device state");
+        if clamp {
+            check(unsafe { k::bb5_clamp_unit(device.w.mut_ptr_keep()?, self.w.len() as u64) })?;
+        }
+        let raw = super::device::device_buffer(frames, &self.output_shape)?;
+        let output = super::device::device_buffer(frames, &self.output_shape)?;
+        let (x, x_stride) = input.f32_device_ptr()?;
+        let (r, r_stride) = raw.f32_device_mut_ptr(true)?;
+        let (y, y_stride) = output.f32_device_mut_ptr(true)?;
+        check(unsafe {
+            k::bb5_stochastic_lut_forward(
+                x,
+                x_stride as u64,
+                input_table,
+                device.w.ptr()?,
+                r,
+                r_stride as u64,
+                y,
+                y_stride as u64,
+                device.mean.mut_ptr_keep()?,
+                device.rstd.mut_ptr_keep()?,
+                device.running_mean.mut_ptr_keep()?,
+                device.running_var.mut_ptr_keep()?,
+                nodes as u64,
+                self.n as i32,
+                i32::from(self.lut_binarize),
+                i32::from(self.batch_norm),
+                i32::from(train),
+                self.momentum,
+                self.gamma,
+                self.beta,
+                frames as u64,
+            )
+        })?;
+        if train {
+            self.saved_raw = Some(raw);
+        }
+        Ok(output)
+    }
+
+    /// Real mode backward on the GPU (`bb5_stochastic_lut_backward`).
+    #[cfg(feature = "cuda")]
+    fn backward_real_device(
+        &mut self,
+        input: &FrameBuffer,
+        raw: FrameBuffer,
+        grad_output: &FrameBuffer,
+    ) -> Result<FrameBuffer, LayerError> {
+        use super::device::check;
+        use crate::cuda::kernels::lut as k;
+        let nodes = self.output_node_size();
+        let frames = input.frame_size();
+        let input_table = self.device_table()?;
+        let device = self.device.as_ref().expect("device state");
+        let grad_input = super::device::device_buffer(frames, &self.input_shape)?;
+        let dyl = super::device::device_buffer(frames, &self.output_shape)?;
+        let (x, x_stride) = input.f32_device_ptr()?;
+        let (r, r_stride) = raw.f32_device_ptr()?;
+        let (dy, dy_stride) = grad_output.f32_device_ptr()?;
+        let (l, l_stride) = dyl.f32_device_mut_ptr(true)?;
+        let (dx, dx_stride) = grad_input.f32_device_mut_ptr(true)?;
+        check(unsafe {
+            k::bb5_stochastic_lut_backward(
+                x,
+                x_stride as u64,
+                input_table,
+                device.w.ptr()?,
+                r,
+                r_stride as u64,
+                dy,
+                dy_stride as u64,
+                l,
+                l_stride as u64,
+                device.mean.ptr()?,
+                device.rstd.ptr()?,
+                device.dw.mut_ptr_keep()?,
+                dx,
+                dx_stride as u64,
+                node_size(&self.input_shape) as u64,
+                nodes as u64,
+                self.n as i32,
+                i32::from(self.lut_binarize),
+                i32::from(self.batch_norm),
+                self.gamma,
+                self.beta,
+                frames as u64,
+            )
+        })?;
+        Ok(grad_input)
+    }
+
     fn backward_real(
         &mut self,
         input: &FrameBuffer,
         grad_output: &FrameBuffer,
     ) -> Result<FrameBuffer, LayerError> {
+        #[cfg(feature = "cuda")]
+        if let Some(raw) = self.saved_raw.take()
+            && self.device.is_some()
+        {
+            return self.backward_real_device(input, raw, grad_output);
+        }
         let n = self.n;
         let nodes = self.output_node_size();
         let size = self.table_size();
@@ -1069,6 +1219,7 @@ impl DifferentiableLut {
         let x_values = input_values(input)?;
         let dy_values = input_values(grad_output)?;
         let reciprocal_frames = 1.0 / frames as f32;
+        let lut_weights = self.lut_weights().into_owned();
         grad_input.with_f32_host_mut(false, |dx, dx_stride| {
             for node in 0..nodes {
                 let values = &outputs[node * frames..(node + 1) * frames];
@@ -1100,7 +1251,7 @@ impl DifferentiableLut {
                 } else {
                     dyl.copy_from_slice(dy);
                 }
-                let w = &self.w[node * size..(node + 1) * size];
+                let w = &lut_weights[node * size..(node + 1) * size];
                 let dw = &mut self.dw[node * size..(node + 1) * size];
                 let inputs = &self.input_table[node * n..(node + 1) * n];
                 let mut xv = [0.0f32; 6];
@@ -1174,7 +1325,7 @@ impl Layer for DifferentiableLut {
         };
         self.ensure_input_shape(input)?;
         #[cfg(feature = "cuda")]
-        if !(self.binary_mode && super::device::use_device(input)) {
+        if !super::device::use_device(input) {
             self.pull_to_host()?;
         }
         self.clamp_if_pending();
@@ -1246,6 +1397,11 @@ impl Layer for DifferentiableLut {
                     self.binary_mode = value;
                 }
             }
+            ["lut_binarize", value] => {
+                if let Some(value) = super::eval_bool(value) {
+                    self.lut_binarize = value;
+                }
+            }
             ["batch_norm", value] => {
                 if let Some(value) = super::eval_bool(value) {
                     self.batch_norm = value;
@@ -1277,6 +1433,11 @@ impl Layer for DifferentiableLut {
         if self.clamp_pending {
             for value in &mut w {
                 *value = value.clamp(0.0, 1.0);
+            }
+        }
+        if self.lut_binarize {
+            for value in &mut w {
+                *value = if *value > 0.5 { 1.0 } else { 0.0 };
             }
         }
         let mean = self.running_mean()?;
@@ -1337,7 +1498,7 @@ impl Layer for DifferentiableLut {
         w.i64(1);
         w.model_base("");
         w.bool(false); // host_only
-        w.bool(false); // lut_binarize
+        w.bool(self.lut_binarize);
         w.bool(self.binary_mode);
         w.bool(self.batch_norm);
         w.bool(self.clamp_pending);
@@ -1369,11 +1530,7 @@ impl Layer for DifferentiableLut {
         r.version(&[1])?;
         r.model_base()?;
         r.bool()?; // host_only
-        if r.bool()? {
-            return Err(LayerError::InvalidParameter(
-                "DifferentiableLut object: lut_binarize is not supported".into(),
-            ));
-        }
+        let lut_binarize = r.bool()?;
         let binary_mode = r.bool()?;
         let batch_norm = r.bool()?;
         let clamp_pending = r.bool()?;
@@ -1413,6 +1570,7 @@ impl Layer for DifferentiableLut {
         self.input_shape.clear();
         self.set_input_shape(&input_shape)?;
         self.bit_dtype = bit;
+        self.lut_binarize = lut_binarize;
         self.binary_mode = binary_mode;
         self.batch_norm = batch_norm;
         self.clamp_pending = clamp_pending;

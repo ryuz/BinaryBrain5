@@ -154,6 +154,9 @@ pub struct Convolution2d {
     padding_same: bool,
     border_mode: BorderMode,
     border_value: f32,
+    /// BinaryBrain4 `ConvolutionIm2Col` frame sizes of the last forward
+    /// (saved in the object; 1 before any forward).
+    im2col_frames: (usize, usize),
     input_shape: Vec<usize>,
     output_channels: usize,
     output_h: usize,
@@ -192,6 +195,7 @@ impl Convolution2d {
             padding_same: false,
             border_mode: BorderMode::Reflect101,
             border_value: 0.0,
+            im2col_frames: (1, 1),
             input_shape: Vec::new(),
             output_channels: 0,
             output_h: 0,
@@ -554,6 +558,7 @@ impl Layer for Convolution2d {
             self.set_input_shape(input.node_shape())?;
         }
         let frames = input.frame_size();
+        self.im2col_frames = (frames, frames * self.output_h * self.output_w);
         let col = self.im2col(input)?;
         let sub_output = self.layer.forward(&col, train)?;
         if sub_output.node_size() != self.output_channels {
@@ -640,8 +645,8 @@ impl Layer for Convolution2d {
         w.i64(1);
         w.model_base("");
         w.bool(false); // host_only
-        w.index(1); // input_frame_size
-        w.index(1); // output_frame_size
+        w.index(self.im2col_frames.0); // input_frame_size
+        w.index(self.im2col_frames.1); // output_frame_size
         for value in [
             c,
             h,
@@ -680,8 +685,7 @@ impl Layer for Convolution2d {
         r.version(&[1])?;
         r.model_base()?;
         r.bool()?; // host_only
-        r.index()?;
-        r.index()?;
+        let im2col_frames = (r.index()?, r.index()?);
         let (c, h, w) = (r.index()?, r.index()?, r.index()?);
         let (fh, fw) = (r.index()?, r.index()?);
         let (sy, sx) = (r.index()?, r.index()?);
@@ -717,6 +721,7 @@ impl Layer for Convolution2d {
         self.padding_same = padding == "same";
         self.border_mode = border_mode;
         self.border_value = border_value;
+        self.im2col_frames = im2col_frames;
         self.input_shape.clear();
         if self.padding_same || (h >= fh && w >= fw) {
             self.set_input_shape(&[c, h, w])?;

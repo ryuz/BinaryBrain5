@@ -42,6 +42,7 @@ mod parallel;
 mod pooling;
 mod random;
 mod sequential;
+mod stochastic;
 mod storage;
 mod switcher;
 mod upsampling;
@@ -59,6 +60,7 @@ pub use object::{ObjectReader, ObjectWriter};
 pub use optimizer::OptimizerAdam;
 pub use pooling::MaxPooling;
 pub use sequential::{Sequential, Shared};
+pub use stochastic::{Reduce, StochasticMaxPooling};
 pub use storage::{
     dump_layer, get_date_string, get_latest_path, load_layer, load_models, load_networks,
     save_models, save_networks,

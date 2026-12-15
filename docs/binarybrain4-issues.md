@@ -155,3 +155,51 @@ Python の `Convolution2d.set_input_shape` では、`"same"` の出力幅が
 （filter 4×3、stride (1, 2) で再現）。
 
 BinaryBrain5 は縦横それぞれの stride で計算する。
+
+### 17. `StochasticMaxPooling2x2` の CUDA backward で奇数サイズの端の勾配が 0 になる（確認済み）
+
+CUDA kernel は窓の値を `in_sig = 1 - x` として保持し、画像外の要素を `0` で
+初期化している。そのため、入力の高さか幅が奇数で窓が画像からはみ出すと、
+窓内の他の要素への勾配（`dy * Π in_sig`）が 0 になる。host 版は画像外を `1`
+として扱い、正しく計算する。入力 `[2, 5, 7]` で、CUDA と host の dx の差は
+最大 3.0。
+
+BinaryBrain5 は画像外の要素を積から除く（host 版と同じ）。
+
+### 18. 2x2 以外の `StochasticMaxPooling` は backward が未実装（確認済み）
+
+`StochasticMaxPooling::Backward` の汎用版は「未着手」のコメントとともに
+`BB_ASSERT(0)` で止まる（filter 3x3 で再現）。
+
+BinaryBrain5 は任意の窓サイズで `dy * Π_{j≠i}(1 - x_j)` を計算する。
+
+### 19. `StochasticMaxPooling2x2` を読み込むと入力形状が逆順になる（確認済み）
+
+`LoadObjectData` は幅・高さ・チャネルの順に保存した値から入力形状を作るが、
+`[w, h, c]` の順のまま設定している。読み込み直後に
+`make_verilog_lut_cnv_layers` を呼ぶと、プーリングのチャネル数を誤った
+Verilog（`M_TDATA_WIDTH = 12` など）が出力される。一度 forward すれば
+正しい形状に戻る。
+
+BinaryBrain5 は `[c, h, w]` の順で復元する。
+
+### 20. 確率的 LUT（LUT2/4/6）の CUDA backward で、入力 0 が 0 か 1 のとき全入力の勾配が 0 になる（確認済み）
+
+`StochasticLut.cuh` の LUT6・LUT4・LUT2 特殊化は、各入力の dx を書く前に
+`if ( xp[0] == 0 || xp[0] == 1 ) { dx = 0; }` としている。添字が `i` でなく
+`0` なので、入力 0 が飽和しているだけで全入力の勾配が 0 になる。host 版には
+この判定がない。MNIST の画素は 0 と 1 が多いため影響が大きく、
+`MnistStochasticLutCnn` の 1 ステップ目で第 1 層の dx が host 版と最大 1e-1
+ずれる（勾配の絶対値の最大は 1e-1 程度）。汎用版（N=5 など）は正しい。
+
+BinaryBrain5 は host 版と同じく判定を行わない（x は [0, 1] に clamp して計算）。
+
+### 21. 確率的 LUT2 の CUDA backward が誤った式を使う（確認済み）
+
+LUT2 特殊化の `NodeBackward` は LUT4 版の式を流用しており、
+`dW[0] += x10 * x00 * dy` のように 2 入力の積を 2 つ掛けている。dW と dx は
+x の値によらず誤り、入力 `[40]`・出力 `[30]` で host 版と dx が最大 1.45
+ずれる。
+
+BinaryBrain5 は任意の N で同じ式を使う。
+

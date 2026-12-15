@@ -292,3 +292,29 @@ def test_sequential_can_be_subclassed():
     net.set_input_shape([30])
     x = bb.FrameBuffer.from_numpy(np.zeros((8, 30), np.float32))
     assert net.forward(x).to_numpy().shape == (8, 10)
+
+
+def test_stochastic_lut_network_trains_and_round_trips():
+    net = bb.Sequential([
+        bb.Convolution2d(bb.Sequential([bb.DifferentiableLut([12], batch_norm=False, binarize=False)]),
+                         filter_size=(3, 3)),
+        bb.StochasticMaxPooling(filter_size=(2, 2)),
+        bb.Reduce([3]),
+    ])
+    net.set_input_shape([1, 6, 6])
+    net.send_command("lut_binarize true")
+    x = bb.FrameBuffer.from_numpy(np.random.default_rng(2).random((8, 1, 6, 6)).astype(np.float32))
+    y = net.forward(x, train=True)
+    assert y.to_numpy().shape == (8, 3)
+    dx = net.backward(bb.FrameBuffer.from_numpy(np.ones((8, 3), np.float32)))
+    assert dx.to_numpy().shape == (8, 1, 6, 6)
+    other = bb.Sequential([
+        bb.Convolution2d(bb.Sequential([bb.DifferentiableLut([12], batch_norm=False, binarize=False)]),
+                         filter_size=(3, 3)),
+        bb.StochasticMaxPooling(filter_size=(2, 2)),
+        bb.Reduce([3]),
+    ])
+    other.set_input_shape([1, 6, 6])
+    other.loads(net.dumps())
+    assert other.dumps() == net.dumps()
+    np.testing.assert_array_equal(other.forward(x, train=False).to_numpy(), net.forward(x, train=False).to_numpy())

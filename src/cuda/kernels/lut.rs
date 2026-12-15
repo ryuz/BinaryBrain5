@@ -11,6 +11,103 @@ use std::ffi::c_void;
 
 #[link(name = "bb5_cuda_kernels", kind = "static")]
 unsafe extern "C" {
+    pub(crate) fn bb5_stochastic_lut_forward(
+        x: *const f32,
+        x_stride: u64,
+        input_table: *const i32,
+        w: *const f32,
+        raw: *mut f32,
+        raw_stride: u64,
+        y: *mut f32,
+        y_stride: u64,
+        mean: *mut f32,
+        rstd: *mut f32,
+        running_mean: *mut f32,
+        running_var: *mut f32,
+        nodes: u64,
+        n: i32,
+        lut_binarize: i32,
+        batch_norm: i32,
+        train: i32,
+        momentum: f32,
+        gamma: f32,
+        beta: f32,
+        frames: u64,
+    ) -> i32;
+    pub(crate) fn bb5_stochastic_lut_backward(
+        x: *const f32,
+        x_stride: u64,
+        input_table: *const i32,
+        w: *const f32,
+        raw: *const f32,
+        raw_stride: u64,
+        dy: *const f32,
+        dy_stride: u64,
+        dyl: *mut f32,
+        dyl_stride: u64,
+        mean: *const f32,
+        rstd: *const f32,
+        dw: *mut f32,
+        dx: *mut f32,
+        dx_stride: u64,
+        input_nodes: u64,
+        nodes: u64,
+        n: i32,
+        lut_binarize: i32,
+        batch_norm: i32,
+        gamma: f32,
+        beta: f32,
+        frames: u64,
+    ) -> i32;
+    pub(crate) fn bb5_clamp_unit(values: *mut f32, len: u64) -> i32;
+    pub(crate) fn bb5_stochastic_max_pooling_forward(
+        x: *const f32,
+        x_stride: u64,
+        y: *mut f32,
+        y_stride: u64,
+        c: u64,
+        h: u64,
+        w: u64,
+        fh: u64,
+        fw: u64,
+        oh: u64,
+        ow: u64,
+        frames: u64,
+    ) -> i32;
+    pub(crate) fn bb5_stochastic_max_pooling_backward(
+        x: *const f32,
+        x_stride: u64,
+        dy: *const f32,
+        dy_stride: u64,
+        dx: *mut f32,
+        dx_stride: u64,
+        c: u64,
+        h: u64,
+        w: u64,
+        fh: u64,
+        fw: u64,
+        oh: u64,
+        ow: u64,
+        frames: u64,
+    ) -> i32;
+    pub(crate) fn bb5_reduce_forward(
+        x: *const f32,
+        x_stride: u64,
+        y: *mut f32,
+        y_stride: u64,
+        outputs: u64,
+        mux: u64,
+        frames: u64,
+    ) -> i32;
+    pub(crate) fn bb5_reduce_backward(
+        dy: *const f32,
+        dy_stride: u64,
+        dx: *mut f32,
+        dx_stride: u64,
+        outputs: u64,
+        mux: u64,
+        frames: u64,
+    ) -> i32;
     pub(crate) fn bb5_upsampling_forward(
         x: *const c_void,
         x_stride: u64,
@@ -187,6 +284,7 @@ unsafe extern "C" {
         gamma: f32,
         beta: f32,
         frames: u64,
+        lut_binarize: i32,
     ) -> i32;
     pub(crate) fn bb5_lut_node_backward(
         w: *const f32,
@@ -206,6 +304,7 @@ unsafe extern "C" {
         hi: f32,
         gamma: f32,
         frames: u64,
+        lut_binarize: i32,
     ) -> i32;
     pub(crate) fn bb5_layers_adam_update(
         params: *mut f32,

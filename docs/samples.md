@@ -5,6 +5,7 @@
 | `examples/mnist_lut_cnn.py` | LUT-Network CNN（全層 LUT） | `samples/python/mnist/MnistDifferentiableLutCnn.ipynb` |
 | `examples/mnist_differentiable_lut_simple.py` | LUT-Network MLP（全層 LUT） | `samples/python/mnist/MnistDifferentiableLutSimple.py` |
 | `examples/mnist_dense.py` | FP32 MLP | `samples/python/mnist/MnistDenseAffine.ipynb` |
+| `examples/mnist_stochastic_lut_cnn.py` | 確率的 LUT-CNN（非 2 値 DifferentiableLut + StochasticMaxPooling + Reduce）。学習後に BinaryLut（BIT 型）へ変換して評価 | `samples/python/mnist/MnistStochasticLutCnn.ipynb` |
 | `examples/mnist_dense_cnn.py` | FP32 CNN（DenseAffine を Convolution2d で畳み込み） | `samples/cpp/mnist/MnistDenseCnn.cpp`（DenseAffine + BatchNormalization + ReLU） |
 | `examples/lut_cnn_model.py` | LUT-CNN のネットワーク定義（ノートブックと同一） | — |
 | `examples/mnist_data.py` | MNIST の読み込み・ミニバッチ・学習ループ（各サンプル共通） | — |
@@ -48,6 +49,7 @@ BinaryBrain4（4.3.2、GPU）の値は同じネットワーク・同じデータ
 | `mnist_differentiable_lut_simple.py` | 4 | 0.895, 0.867, 0.892, 0.892 | 0.895, 0.858, 0.890, 0.890 | 1.7〜1.8 s / 5.3 s |
 | `mnist_dense.py` | 4 | 0.972, 0.971, 0.976, 0.976 | 0.972, 0.974, 0.976, 0.976 | 0.5〜0.9 s / 5.2 s |
 | `mnist_dense_cnn.py` | 4 | 0.989, 0.987, 0.992, 0.993 | 0.987（1 エポック） | 3.3〜3.7 s / 5.1 s |
+| `mnist_stochastic_lut_cnn.py`（ミニバッチ 32） | 4 | 0.931, 0.947, 0.953, 0.957。BinaryLut 変換後 0.939 | 0.705, 0.790, 0.856, 0.852。BinaryLut 変換後 0.806（記録） | 16 s / 約 110 s |
 
 精度はどのサンプルも BinaryBrain4 と同水準。LUT ネットワークのエポックごとの
 ばらつきは、Python 既定の `momentum=0.0` で推論用 BN 統計が最後のミニバッチ
@@ -63,6 +65,12 @@ BinaryBrain4（4.3.2、GPU）の値は同じネットワーク・同じデータ
 | `mnist_differentiable_lut_simple.py` | 558 it/s | 328 it/s |
 | `mnist_dense.py` | 2088 it/s | 177 it/s |
 | `mnist_lut_cnn.py` | 11.7 it/s（BIT 型。F32 型は 9.5 it/s） | 4.27 it/s |
+| `mnist_stochastic_lut_cnn.py`（ミニバッチ 32） | 115 it/s | 17.1 it/s |
+
+`mnist_stochastic_lut_cnn.py` の精度が BinaryBrain4 より高いのは、
+BinaryBrain4 の GPU 版 backward の不具合（[binarybrain4-issues.md](binarybrain4-issues.md)
+の 20・21）のため。同じ初期値から学習すると、BinaryBrain5 は BinaryBrain4 の
+CPU 実行と 1 ステップ目の勾配が 1e-9 の差で一致し、GPU 実行とは一致しない。
 
 以前は FP32 CNN が約 35 倍、LUT-MLP が約 8 倍遅かった。計測（nsys と層別
 タイマー）で判明した原因と対策は次の通り（詳細は [cuda.md](cuda.md)）。
