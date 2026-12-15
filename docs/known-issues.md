@@ -21,3 +21,7 @@
   により異常終了する。BinaryBrain5 は cudart を静的リンクし、全アーキテクチャの
   機械語を埋め込むため影響を受けない。開発環境では 2026-12-15 に 560.35 の残骸を
   退避して解消済み。
+- `send_command("binary false")` は RealToBinary / BinaryToReal では無視する
+  （非 2 値モードの変調は未実装）。
+- `get_parameters()` が対象にするのは `OptimizerAdam.update()` 時点のパラメータ
+  （BinaryBrain4 では `get_parameters()` を呼んだ時点）。

@@ -28,7 +28,8 @@ BinaryBrain5 の層は、BinaryBrain4 と同じモデルインターフェース
 
 | 層 | BinaryBrain4 での対応 | 仕様 |
 |---|---|---|
-| `Sequential` | `Sequential` | 順に forward、逆順に backward |
+| `Sequential` | `Sequential` | 順に forward、逆順に backward。Python でサブクラス化できる（`super().__init__([...])`、`forward` などの上書き） |
+| `Switcher` | `Switcher` | 名前付きモデルの辞書（`Switcher({"dense": ..., "lut": ...}, init_model_name="dense")`）。forward・backward・パラメータは現在のモデルのもの。全モデルの出力形状は一致している必要がある。`switch_model(name)` か `send_command("switch_model name")` で切り替える。保存形式は BinaryBrain4 の Python 版と同じ |
 | `Convolution2d` | `Convolution2d` | im2col → 任意のサブネットワーク（LUT でも DenseAffine でもよい）→ col2im。引数は BinaryBrain4 と同じ（`filter_size=(1, 1)`、`stride`、`padding="valid"`/`"same"`、`border_mode="reflect_101"`/`"reflect"`/`"replicate"`/`"wrap"`/`"constant"`、`border_value`）。`"same"` の出力は `ceil(入力 / stride)`、窓の起点は `(filter - 1) / 2` だけ左上にずらす。画像の外は境界モードで読み、その位置には勾配を返さない（BinaryBrain4 と同じ） |
 | `MaxPooling` | `MaxPooling` | 重なりなし窓、出力サイズは切り上げ。forward は窓内最大（0/1 なら OR）。backward は FP32 型（既定）では窓内で最初の最大値へ、`fw_dtype=DType.BIT` では最初の 1 へ勾配を渡し、全 0 の窓では捨てる |
 | `OptimizerAdam` | `OptimizerAdam` | `lr_t = lr*sqrt(1-β2^t)/(1-β1^t)`、`p -= lr_t*m/(sqrt(v)+1e-7)`。更新後に勾配をクリア。host のパラメータは CPU で、device のパラメータは CUDA カーネルで更新 |
@@ -104,6 +105,29 @@ BinaryBrain4 の FP32 型の 2 値表現（`-1` / `+1`）は使わない（理�
   計算する。
 - `MaxPooling` の backward は `fw_dtype` で切り替える。`Binarize` は
   BinaryBrain4 と同じく、既定（FP32 型）では `-1` / `+1` を出力する。
+
+### コマンドと名前
+
+`send_command(command, send_to="all")` は BinaryBrain4 と同じく、コンテナから
+下位の層へ再帰的に伝わる。`send_to` には層の種類名（`"BatchNormalization"`
+など）かインスタンス名を指定できる。`Switcher` は現在のモデルにだけ伝える。
+全層のコンストラクタで `name=` を受け付け、`get_name()` / `set_name()` で
+読み書きできる。
+
+| コマンド | 対象 | 動作（BinaryBrain4 と同じ） |
+|---|---|---|
+| `parameter_lock true/false` | DifferentiableLut、DenseAffine、BatchNormalization | パラメータを optimizer に渡さない。BatchNormalization は forward を推論モードにし、backward を `dy * gamma / sqrt(running_var + 1e-7)` とする。DifferentiableLut は backward の BN 部分で `running_mean` と `1 / sqrt(running_var + 1e-7)` を使う |
+| `switch_model name` | Switcher | 現在のモデルを切り替える |
+| `binary true/false` | DifferentiableLut（BIT 型以外）、AverageLut | 2 値モードの切り替え |
+| `batch_norm`、`momentum` | DifferentiableLut | 設定の変更 |
+
+その他のコマンドは無視する。`binary` コマンドは RealToBinary / BinaryToReal
+には未対応（[known-issues.md](known-issues.md)）。
+
+`get_parameters()` は BinaryBrain4 では呼んだ時点の変数を集めるが、
+BinaryBrain5 では `OptimizerAdam.update()` の時点の対象（ロック状態、Switcher
+の現在のモデル）を更新する。`set_variables` の後でロックやモデルを切り替えな
+ければ同じ結果になる。
 
 ## 使い方（Python）
 

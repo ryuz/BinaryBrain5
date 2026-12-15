@@ -985,3 +985,46 @@ fn convolution_same_padding_matches_reference() {
         }
     }
 }
+
+#[test]
+fn switcher_runs_the_current_model_and_takes_commands() {
+    use crate::layers::{Switcher, send_command};
+    let mut switcher = Switcher::new();
+    switcher.insert(
+        "a",
+        Box::new(DifferentiableLut::new(vec![4]).unwrap().with_seed(1)),
+    );
+    switcher.insert(
+        "b",
+        Box::new(Binarize::new().with_threshold(2.0)),
+    );
+    assert!(switcher.set_input_shape(&[12]).is_err()); // [4] vs [12]
+    switcher.insert(
+        "b",
+        Box::new(DifferentiableLut::new(vec![4]).unwrap().with_batch_norm(false)),
+    );
+    assert_eq!(switcher.set_input_shape(&[12]).unwrap(), vec![4]);
+    let input = FrameBuffer::from_values(
+        2,
+        vec![12],
+        DType::F32,
+        (0..24).map(|i| (i % 3 == 0) as u8 as f64).collect(),
+        true,
+    )
+    .unwrap();
+    assert!(switcher.forward(&input, false).is_err());
+    let mut outputs = Vec::new();
+    for name in ["a", "b"] {
+        send_command(&mut switcher, &format!("switch_model {name}"), "all");
+        assert_eq!(switcher.current_model_name(), Some(name));
+        outputs.push(switcher.forward(&input, false).unwrap().to_vec().unwrap());
+    }
+    // parameter_lock reaches the current model only.
+    send_command(&mut switcher, "parameter_lock true", "all");
+    let mut count = 0;
+    switcher.visit_parameters(&mut |_| count += 1);
+    assert_eq!(count, 0);
+    switcher.switch_model("a");
+    switcher.visit_parameters(&mut |_| count += 1);
+    assert_eq!(count, 1);
+}

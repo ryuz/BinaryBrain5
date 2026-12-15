@@ -42,6 +42,9 @@ pub struct DifferentiableLut {
     unbinarize_bias: f32,
     seed: u64,
     bit_dtype: bool,
+    /// BinaryBrain4 `parameter_lock`: no parameters for the optimizer, and
+    /// the backward uses the running statistics.
+    parameter_lock: bool,
     input_table: Vec<u32>,
     w: Vec<f32>,
     dw: Vec<f32>,
@@ -103,6 +106,7 @@ impl DifferentiableLut {
             connection: Connection::Random,
             batch_norm: true,
             binary_mode: true,
+            parameter_lock: false,
             momentum: 0.0,
             gamma: 0.3,
             beta: 0.5,
@@ -275,6 +279,42 @@ impl DifferentiableLut {
             return device.running_var.to_vec(self.running_var.len());
         }
         Ok(self.running_var.clone())
+    }
+
+    /// With `parameter_lock`, BinaryBrain4's backward replaces the batch
+    /// statistics by `mean = running_mean`,
+    /// `rstd = 1 / sqrt(running_var + 1e-7)` (the backward mask included).
+    fn use_running_stats_for_backward(&mut self) -> Result<(), LayerError> {
+        let nodes = self.output_node_size();
+        #[cfg(feature = "cuda")]
+        if let Some(device) = &mut self.device {
+            use super::device::DeviceArray;
+            let mean: Vec<f32> = device.running_mean.to_vec(nodes)?;
+            let var: Vec<f32> = device.running_var.to_vec(nodes)?;
+            let rstd: Vec<f32> = var.iter().map(|v| 1.0 / (v + 1.0e-7).sqrt()).collect();
+            let table: Vec<f32> = device.table.to_vec(nodes * 64)?;
+            let size = 1usize << self.n;
+            let mut mask = vec![1u8; nodes * 64];
+            for node in 0..nodes {
+                for p in 0..size {
+                    let t =
+                        (table[node * 64 + p] - mean[node]) * rstd[node] * self.gamma + self.beta;
+                    mask[node * 64 + p] = u8::from(t > 0.0 && t < 1.0);
+                }
+            }
+            device.mean = DeviceArray::from_slice(&mean)?;
+            device.rstd = DeviceArray::from_slice(&rstd)?;
+            device.mask = DeviceArray::from_slice(&mask)?;
+            return Ok(());
+        }
+        self.mean = self.running_mean.clone();
+        self.rstd = self
+            .running_var
+            .iter()
+            .map(|v| 1.0 / (v + 1.0e-7).sqrt())
+            .collect();
+        let _ = nodes;
+        Ok(())
     }
 
     /// Moves the device resident state back to the host (no-op without it).
@@ -1165,6 +1205,9 @@ impl Layer for DifferentiableLut {
         }
         // BinaryBrain4 clamps the parameters at the next forward pass.
         self.clamp_pending = true;
+        if self.parameter_lock && self.batch_norm {
+            self.use_running_stats_for_backward()?;
+        }
         if self.binary_mode {
             self.backward_binary(&input, grad_output)
         } else {
@@ -1173,6 +1216,9 @@ impl Layer for DifferentiableLut {
     }
 
     fn visit_parameters(&mut self, visitor: &mut dyn FnMut(super::Parameter<'_>)) {
+        if self.parameter_lock {
+            return;
+        }
         #[cfg(feature = "cuda")]
         if let Some(device) = &self.device {
             if let (Ok(value), Ok(grad)) = (device.w.mut_ptr_keep(), device.dw.mut_ptr_keep()) {
@@ -1188,6 +1234,30 @@ impl Layer for DifferentiableLut {
             value: &mut self.w,
             grad: &mut self.dw,
         });
+    }
+
+    /// BinaryBrain4 `DifferentiableLutN::CommandProc`.
+    fn command(&mut self, args: &[&str]) {
+        super::parameter_lock_command(args, &mut self.parameter_lock);
+        match args {
+            // BinaryBrain4 ignores `binary` for BIT layers.
+            ["binary", value] if !self.bit_dtype => {
+                if let Some(value) = super::eval_bool(value) {
+                    self.binary_mode = value;
+                }
+            }
+            ["batch_norm", value] => {
+                if let Some(value) = super::eval_bool(value) {
+                    self.batch_norm = value;
+                }
+            }
+            ["momentum", value] => {
+                if let Ok(value) = value.parse() {
+                    self.momentum = value;
+                }
+            }
+            _ => {}
+        }
     }
 
     /// BinaryBrain4 `SparseModel::GetLutTable`: every input pattern is passed

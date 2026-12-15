@@ -239,3 +239,56 @@ def test_bit_dtype_lut_network_matches_fp32():
         assert hidden.dtype == ("bit" if dtype == bb.DType.BIT else "f32")
         outputs.append(net.forward(fb(x), train=False).to_numpy())
     assert np.array_equal(outputs[0], outputs[1])
+
+
+def test_parameter_lock_keeps_parameters():
+    net = bb.Sequential([bb.DifferentiableLut([16]), bb.DenseAffine([8]), bb.BatchNormalization()])
+    net.set_input_shape([24])
+    x = bb.FrameBuffer.from_numpy((np.random.default_rng(0).random((32, 24)) > 0.5).astype(np.float32))
+    net.send_command("parameter_lock true")
+    net[2].send_command("parameter_lock false")
+    before = [net[0].W().copy(), net[1].W().copy(), net[2].gamma().copy()]
+    optimizer = bb.OptimizerAdam()
+    optimizer.set_variables(net.get_parameters(), net.get_gradients())
+    y = net.forward(x, train=True)
+    net.backward(bb.FrameBuffer.from_numpy(np.ones((32, 8), np.float32)))
+    optimizer.update()
+    assert np.array_equal(net[0].W(), before[0])
+    assert np.array_equal(net[1].W(), before[1])
+    assert not np.array_equal(net[2].gamma(), before[2])
+
+
+def test_switcher_switches_models_and_round_trips():
+    lut = bb.DifferentiableLut([10], name="lut0")
+    dense = bb.Sequential([bb.DenseAffine([10]), bb.BatchNormalization(), bb.Binarize()])
+    switcher = bb.Switcher({"lut": lut, "dense": dense}, init_model_name="dense")
+    net = bb.Sequential([switcher])
+    assert net.set_input_shape([30]) == [10]
+    assert switcher.get_current_model_name() == "dense"
+    net.send_command("switch_model lut")
+    assert switcher.get_current_model() is lut and switcher["dense"] is dense
+    x = bb.FrameBuffer.from_numpy((np.random.default_rng(1).random((16, 30)) > 0.5).astype(np.float32))
+    np.testing.assert_array_equal(net.forward(x, train=False).to_numpy(), lut.forward(x, train=False).to_numpy())
+    data = switcher.dumps()
+    other = bb.Switcher({"lut": bb.DifferentiableLut([10]),
+                         "dense": bb.Sequential([bb.DenseAffine([10]), bb.BatchNormalization(), bb.Binarize()])})
+    other.set_input_shape([30])
+    other.loads(data)
+    assert other.get_current_model_name() == "lut" and other.dumps() == data
+    assert lut.get_name() == "lut0" and dense.get_name() == "Sequential"
+
+
+def test_sequential_can_be_subclassed():
+    class Net(bb.Sequential):
+        def __init__(self):
+            self.lut = bb.DifferentiableLut([10])
+            super().__init__([self.lut], name="net")
+
+        def forward(self, x, train=True):
+            return self.lut.forward(x, train)
+
+    net = Net()
+    assert len(net) == 1 and net.get_name() == "net" and net[0] is net.lut
+    net.set_input_shape([30])
+    x = bb.FrameBuffer.from_numpy(np.zeros((8, 30), np.float32))
+    assert net.forward(x).to_numpy().shape == (8, 10)

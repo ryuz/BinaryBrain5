@@ -269,19 +269,16 @@ impl Convolution2d {
     }
 
     fn im2col(&self, input: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
-        let (c_size, h, w) = (
-            self.input_shape[0],
-            self.input_shape[1],
-            self.input_shape[2],
-        );
+        let c_size = self.input_shape[0];
         let (fh, fw) = (self.filter_h, self.filter_w);
         let (oh, ow) = (self.output_h, self.output_w);
-        let (sy, sx) = (self.stride_y, self.stride_x);
-        let (off_y, off_x) = self.offsets();
         let pixels = oh * ow;
         let frames = input.frame_size() * pixels;
         #[cfg(feature = "cuda")]
         if super::device::use_device(input) {
+            let (h, w) = (self.input_shape[1], self.input_shape[2]);
+            let (sy, sx) = (self.stride_y, self.stride_x);
+            let (off_y, off_x) = self.offsets();
             // The columns have the input type (BIT stays BIT).
             let col =
                 super::device::binary_device_buffer(frames, &self.col_shape(), input.is_bit())?;
@@ -609,6 +606,10 @@ impl Layer for Convolution2d {
 
     fn visit_layers(&self, visitor: &mut dyn FnMut(&dyn Layer)) {
         visitor(self.layer.as_ref());
+    }
+
+    fn visit_layers_mut(&mut self, visitor: &mut dyn FnMut(&mut dyn Layer)) {
+        visitor(self.layer.as_mut());
     }
 
     fn filter2d(&self) -> Option<Filter2dInfo> {

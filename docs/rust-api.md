@@ -46,6 +46,20 @@ let text = verilog::make_verilog_lut_layers("MnistLutSimple", &net, "")?;
 let lut = BinaryLut::from_layer(&trained_lut_layer)?; // 推論用 LUT に変換
 ```
 
+蒸留などでモデルを差し替えるときは `Switcher` を使う。コマンドは
+`send_command` で下位の層へ伝わる。
+
+```rust
+use binarybrain5::{Switcher, send_command};
+
+let mut switcher = Switcher::new();
+switcher.insert("dense", Box::new(dense_net));
+switcher.insert("lut", Box::new(lut_net));
+switcher.switch_model("dense");
+send_command(&mut net, "switch_model lut", "all");
+send_command(&mut net, "parameter_lock true", "BatchNormalization");
+```
+
 MNIST の IDX ファイルは `MnistDataset::from_idx`、gzip 圧縮版は
 `MnistDataset::from_gzip_idx` で読み込める。
 画像は `f32` の `[0, 1]` に正規化され、`batch` は FrameBuffer とラベルを返す。

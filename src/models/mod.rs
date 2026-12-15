@@ -112,6 +112,8 @@ pub struct DenseAffine {
     bias: Vec<f32>,
     grad_weights: Vec<f32>,
     grad_bias: Vec<f32>,
+    /// BinaryBrain4 `parameter_lock`: no parameters for the optimizer.
+    parameter_lock: bool,
     cached_input: Option<FrameBuffer>,
     #[cfg(feature = "cuda")]
     weights_device: Option<Tensor>,
@@ -142,6 +144,7 @@ impl DenseAffine {
             bias: vec![0.0; output_size],
             grad_weights: vec![0.0; input_size * output_size],
             grad_bias: vec![0.0; output_size],
+            parameter_lock: false,
             cached_input: None,
             #[cfg(feature = "cuda")]
             weights_device: None,
@@ -1071,7 +1074,14 @@ impl Layer for DenseAffine {
         Ok(grad_input.reshape(self.input_shape.clone())?)
     }
 
+    fn command(&mut self, args: &[&str]) {
+        crate::layers::parameter_lock_command(args, &mut self.parameter_lock);
+    }
+
     fn visit_parameters(&mut self, visitor: &mut dyn FnMut(Parameter<'_>)) {
+        if self.parameter_lock {
+            return;
+        }
         #[cfg(feature = "cuda")]
         if let (Some(w), Some(b), Some(dw), Some(db)) = (
             &self.weights_device,
