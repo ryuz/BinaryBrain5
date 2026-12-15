@@ -8,6 +8,7 @@
 //! cargo run --release --features cuda --example mnist_lut_cnn -- --data-path ../data/MNIST/raw
 //! cargo run --release --example mnist_lut_cnn -- --device cpu --epochs 1
 //! cargo run --release --features cuda --example mnist_lut_cnn -- --profile --max-steps 20
+//! cargo run --release --features cuda --example mnist_lut_cnn -- --net simple --profile
 //! ```
 
 use binarybrain5::{
@@ -82,52 +83,78 @@ fn conv(layers: Vec<Box<dyn Layer>>, filter: usize) -> Box<dyn Layer> {
     Box::new(Convolution2d::new(Box::new(Sequential::from_layers(layers)), filter, filter).unwrap())
 }
 
-fn make_network(modulation: usize, profile: Option<Profile>) -> Sequential {
-    use Connection::{Random, Serial};
-    let layers: Vec<(&str, Box<dyn Layer>)> = vec![
+/// BinaryBrain4 MnistDifferentiableLutSimple network (`--net simple`).
+fn simple_layers(modulation: usize) -> Vec<(&'static str, Box<dyn Layer>)> {
+    use Connection::Random;
+    vec![
         (
             "RealToBinary",
             Box::new(RealToBinary::new(modulation).unwrap()),
         ),
-        ("conv1", conv(vec![dlut(36 * 6, Random), average(36)], 3)),
-        (
-            "conv2",
-            conv(vec![dlut(2 * 36 * 6, Random), average(2 * 36)], 3),
-        ),
-        (
-            "pool1",
-            Box::new(MaxPooling::new(2, 2).unwrap().with_binary(true)),
-        ),
-        (
-            "conv3",
-            conv(vec![dlut(2 * 36 * 6, Random), average(2 * 36)], 3),
-        ),
-        (
-            "conv4",
-            conv(vec![dlut(4 * 36 * 6, Random), average(4 * 36)], 3),
-        ),
-        (
-            "pool2",
-            Box::new(MaxPooling::new(2, 2).unwrap().with_binary(true)),
-        ),
-        (
-            "conv5",
-            conv(
-                vec![
-                    dlut(6 * 128, Random),
-                    average(128),
-                    dlut(6 * 6 * 10, Random),
-                    dlut(6 * 10, Serial),
-                    average(10),
-                ],
-                4,
-            ),
-        ),
+        ("lut0", dlut(6 * 6 * 64, Random)),
+        ("lut1", dlut(6 * 64, Random)),
+        ("lut2", dlut(64, Random)),
+        ("lut3", dlut(6 * 6 * 10, Random)),
+        ("lut4", dlut(6 * 10, Random)),
+        ("lut5", dlut(10, Random)),
         (
             "BinaryToReal",
             Box::new(BinaryToReal::new(modulation).unwrap()),
         ),
-    ];
+    ]
+}
+
+fn make_network(simple: bool, profile: Option<Profile>) -> Sequential {
+    use Connection::{Random, Serial};
+    let modulation = if simple { 15 } else { 7 };
+    let layers: Vec<(&str, Box<dyn Layer>)> = if simple {
+        simple_layers(modulation)
+    } else {
+        vec![
+            (
+                "RealToBinary",
+                Box::new(RealToBinary::new(modulation).unwrap()),
+            ),
+            ("conv1", conv(vec![dlut(36 * 6, Random), average(36)], 3)),
+            (
+                "conv2",
+                conv(vec![dlut(2 * 36 * 6, Random), average(2 * 36)], 3),
+            ),
+            (
+                "pool1",
+                Box::new(MaxPooling::new(2, 2).unwrap().with_binary(true)),
+            ),
+            (
+                "conv3",
+                conv(vec![dlut(2 * 36 * 6, Random), average(2 * 36)], 3),
+            ),
+            (
+                "conv4",
+                conv(vec![dlut(4 * 36 * 6, Random), average(4 * 36)], 3),
+            ),
+            (
+                "pool2",
+                Box::new(MaxPooling::new(2, 2).unwrap().with_binary(true)),
+            ),
+            (
+                "conv5",
+                conv(
+                    vec![
+                        dlut(6 * 128, Random),
+                        average(128),
+                        dlut(6 * 6 * 10, Random),
+                        dlut(6 * 10, Serial),
+                        average(10),
+                    ],
+                    4,
+                ),
+            ),
+            (
+                "BinaryToReal",
+                Box::new(BinaryToReal::new(modulation).unwrap()),
+            ),
+        ]
+    };
     if let Some(profile) = &profile {
         let mut entries = profile.lock().unwrap();
         for (name, _) in &layers {
@@ -154,6 +181,7 @@ struct Args {
     host_only: bool,
     max_steps: Option<usize>,
     profile: bool,
+    simple: bool,
 }
 
 fn parse_args() -> Args {
@@ -164,6 +192,7 @@ fn parse_args() -> Args {
         host_only: false,
         max_steps: None,
         profile: false,
+        simple: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -174,6 +203,7 @@ fn parse_args() -> Args {
             "--device" => args.host_only = it.next().expect("--device value") == "cpu",
             "--max-steps" => args.max_steps = Some(it.next().expect("value").parse().unwrap()),
             "--profile" => args.profile = true,
+            "--net" => args.simple = it.next().expect("--net value") == "simple",
             other => panic!("unknown argument {other}"),
         }
     }
@@ -226,7 +256,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         dir.join("t10k-labels-idx1-ubyte"),
     )?;
     let profile: Option<Profile> = args.profile.then(|| Arc::new(Mutex::new(Vec::new())));
-    let mut net = make_network(7, profile.clone());
+    let mut net = make_network(args.simple, profile.clone());
     let mut optimizer = OptimizerAdam::default();
     let mut loss = LossSoftmaxCrossEntropy::new();
     let mut metrics = MetricsCategoricalAccuracy::new();

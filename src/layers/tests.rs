@@ -202,7 +202,7 @@ fn reference_lut(
     let mut dx = vec![0.0f32; frames * inputs];
     let mut dw = vec![0.0f32; nodes * size];
     for node in 0..nodes {
-        let w = &layer.w()[node * size..(node + 1) * size];
+        let w = &layer.w().unwrap()[node * size..(node + 1) * size];
         let xs: Vec<Vec<f32>> = (0..frames)
             .map(|f| {
                 (0..n)
@@ -329,7 +329,7 @@ fn differentiable_lut_binary_path_matches_per_frame_reference() {
         assert_eq!(values(&y), expected.y, "forward (batch_norm={batch_norm})");
         let dx = layer.backward(&buffer(frames, &[nodes], &dy)).unwrap();
         assert_close("dx", &values(&dx), &expected.dx, 1.0e-4);
-        assert_close("dW", layer.dw(), &expected.dw, 1.0e-4);
+        assert_close("dW", &layer.dw().unwrap(), &expected.dw, 1.0e-4);
     }
 }
 
@@ -345,7 +345,10 @@ fn differentiable_lut_inference_uses_running_statistics() {
     layer.set_w(&[0.0, 0.2, 0.6, 1.0]).unwrap();
     let x = buffer(4, &[2], &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
     layer.forward(&x, true).unwrap();
-    let (mean, var) = (layer.running_mean()[0], layer.running_var()[0]);
+    let (mean, var) = (
+        layer.running_mean().unwrap()[0],
+        layer.running_var().unwrap()[0],
+    );
     // running = 0.5 * initial + 0.5 * batch statistic (initial mean 0, var 1).
     let lut = |x0: f32, x1: f32| {
         let w = [0.0, 0.2, 0.6, 1.0];
@@ -422,18 +425,18 @@ fn adam_matches_binarybrain4_update_and_clears_gradients() {
     let x = buffer(1, &[2], &[1.0, 0.0]);
     layer.forward(&x, true).unwrap();
     layer.backward(&buffer(1, &[1], &[1.0])).unwrap();
-    let grads = layer.dw().to_vec();
+    let grads = layer.dw().unwrap();
     let mut adam = OptimizerAdam::default();
     adam.update(&mut layer).unwrap();
     // First step: lr_t = lr * sqrt(1 - b2) / (1 - b1), m = 0.1 g, v = 0.001 g^2.
     let lr_t = 0.001f32 * (1.0f32 - 0.999).sqrt() / (1.0 - 0.9);
-    for (w, g) in layer.w().iter().zip(&grads) {
+    for (w, g) in layer.w().unwrap().iter().zip(&grads) {
         let m = 0.1 * g;
         let v = 0.001 * g * g;
         let expected = 0.5 - lr_t * m / (v.sqrt() + 1.0e-7);
         assert!((w - expected).abs() < 1.0e-7);
     }
-    assert!(layer.dw().iter().all(|&g| g == 0.0));
+    assert!(layer.dw().unwrap().iter().all(|&g| g == 0.0));
 }
 
 #[test]

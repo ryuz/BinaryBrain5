@@ -13,13 +13,19 @@ CUDA の呼出しは `src/cuda/` に集約し、他のモジュールは `extern
 | `src/cuda/runtime.rs` | `cuda/runtime.cu` | CUDA Runtime（確保・転送）、共有ストリーム、プリフェッチ |
 | `src/cuda/kernels/tensor.rs` | `cuda/tensor.cu` | Tensor 加算・ゼロクリア |
 | `src/cuda/kernels/lut.rs` | `cuda/lut.cu` | DifferentiableLut / AverageLut / RealToBinary / BinaryToReal / MaxPooling / Convolution2d（im2col・col2im）/ Adam |
-| `src/cuda/kernels/models.rs` | `cuda/models.cu` | DenseAffine / ReLU |
+| `src/cuda/kernels/models.rs` | `cuda/models.cu` | DenseAffine（cuBLAS SGEMM）/ ReLU |
 | `src/cuda/kernels/losses.rs` | `cuda/losses.cu` | Softmax Cross Entropy |
 | `src/cuda/kernels/metrics.rs` | `cuda/metrics.cu` | Categorical Accuracy |
 | — | `cuda/common.cuh` | ストリーム宣言、共有の静的カーネル |
 
 `build.rs` は `cuda/*.cu` をファイルごとに nvcc でコンパイルし、
-`libbb5_cuda_kernels.a` にまとめてリンクする。
+`libbb5_cuda_kernels.a` にまとめてリンクする。cuBLAS（`libcublas`）は動的に
+リンクし、ビルドに使った CUDA の `lib64` を rpath に入れる（CUDA 12.8 の
+`libcublas.so.12` が既定のローダーパスにない環境があるため）。
+
+`cuda/lut.cu` は `--fmad=false` でコンパイルする。DifferentiableLut の
+ノード単位カーネル（パターン表、BN 統計、出力ビット、backward の係数）を
+host 実装と同じ浮動小数点演算順序にし、CPU/GPU で結果をビット一致させるため。
 
 ### Rust 製カーネルへの置換方針
 
@@ -47,8 +53,23 @@ CUDA の呼出しは `src/cuda/` に集約し、他のモジュールは `extern
 - Softmax Cross Entropy、Categorical Accuracy、Adam（device パラメータ）
 - Host/Device 同期と明示的な device guard
 
-CUDA で学習した DenseAffine ではデバイス側のパラメータが正となり、
-`weights()` などはデバイスから読み戻す。
+CUDA で学習した DenseAffine と 2 値モードの DifferentiableLut では
+デバイス側のパラメータ（DifferentiableLut は W・dW・BN 統計も）が正となり、
+`weights()`、`w()`、`running_mean()` などはデバイスから読み戻す。
+DifferentiableLut を host 入力で実行するか `set_w()` などで書き換えると、
+状態は host に戻る。
+
+## 性能上の設計
+
+- 2 値モードの DifferentiableLut は 1 ステップの host 処理を持たない。
+  パターン表（ノード×64 パターン）、BN 統計、出力ビット、backward のマスク・
+  係数・dW はノードごとに 1 ブロックのカーネルで計算する。
+- DenseAffine は cuBLAS SGEMM（TF32 は使わない）で
+  `Y = X·Wᵀ`、`dX = dY·W`、`dW += Xᵀ·dY` を計算する。
+- デバイス上で作られる FrameBuffer は host メモリを確保しない
+  （host 側は最初の host アクセス時に遅延確保する）。以前は数十 MB の
+  im2col バッファごとに host メモリのゼロクリアが走り、FP32 CNN の
+  ステップ時間の大半を占めていた。
 
 非 2 値モードの DifferentiableLut、Sigmoid/Softmax 層、AveragePooling、
 UpSampling の CUDA 対応は今後の段階で追加する（現在は host で計算する）。

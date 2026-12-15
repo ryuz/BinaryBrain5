@@ -211,7 +211,7 @@ layer_methods!(PyDifferentiableLut {
     #[allow(non_snake_case)]
     fn W<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let layer = self.inner.lock();
-        to_numpy_2d(py, layer.w(), 1 << layer.n())
+        to_numpy_2d(py, &layer.w().map_err(convert_error)?, 1 << layer.n())
     }
 
     #[allow(non_snake_case)]
@@ -223,7 +223,7 @@ layer_methods!(PyDifferentiableLut {
     #[allow(non_snake_case)]
     fn dW<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let layer = self.inner.lock();
-        to_numpy_2d(py, layer.dw(), 1 << layer.n())
+        to_numpy_2d(py, &layer.dw().map_err(convert_error)?, 1 << layer.n())
     }
 
     fn get_node_connection_index(&self, output_node: usize, input_index: usize) -> usize {
@@ -244,14 +244,14 @@ layer_methods!(PyDifferentiableLut {
 
     fn get_running_mean<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let layer = self.inner.lock();
-        let values = layer.running_mean();
-        to_numpy_2d(py, values, values.len()).and_then(|a| a.call_method1("reshape", (-1,)))
+        let values = layer.running_mean().map_err(convert_error)?;
+        to_numpy_2d(py, &values, values.len()).and_then(|a| a.call_method1("reshape", (-1,)))
     }
 
     fn get_running_var<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let layer = self.inner.lock();
-        let values = layer.running_var();
-        to_numpy_2d(py, values, values.len()).and_then(|a| a.call_method1("reshape", (-1,)))
+        let values = layer.running_var().map_err(convert_error)?;
+        to_numpy_2d(py, &values, values.len()).and_then(|a| a.call_method1("reshape", (-1,)))
     }
 
     fn set_running_stats(
