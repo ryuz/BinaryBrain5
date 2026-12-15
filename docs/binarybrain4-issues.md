@@ -126,3 +126,32 @@ host 版は誤差が NaN の要素を損失に加えないが、CUDA 版は加�
 なる）。
 
 BinaryBrain5 は CPU・GPU とも、host 版と同じく NaN の要素を加えない。
+
+### 14. `padding="same"` で stride が 2 以上のとき backward が誤る（確認済み）
+
+`ConvolutionIm2Col::Backward`（host 版・CUDA 版とも）は、`fy` を `y % stride` から
+`stride` 刻みでたどる。そのうえで `iy = y - fy + y_offset` を `iy / stride` で
+出力位置に変換している。`y_offset = (filter - 1) / 2` が stride の倍数でないと、
+`iy` が stride で割り切れない。その結果、正しくない出力位置の勾配を集めてしまう。
+
+確認結果: filter 3×3、stride 2 の `"same"` で、dx が numpy の参照実装と一致
+しなかった（全境界モード、FP32・BIT とも）。forward は一致した。
+
+BinaryBrain5 は、`(iy + offset - fy)` が stride で割り切れる位置だけから勾配を
+集める（参照実装と一致する）。
+
+### 15. Python の `Convolution2d` / `ConvolutionIm2Col` で `border_value` が効かない（確認済み）
+
+C++ の `CreatePy` に `border_value` 引数がない。そのため Python で
+`border_value` を指定しても、`"constant"` 境界の値は常に 0 になる。
+
+BinaryBrain5 は指定された `border_value` を使う。保存形式にも書く。
+
+### 16. `padding="same"` の出力幅を `stride[0]` で計算している（確認済み）
+
+Python の `Convolution2d.set_input_shape` では、`"same"` の出力幅が
+`(input_w + stride[1] - 1) // stride[0]` になっている（正しくは `stride[1]`）。
+縦横で stride が異なると col2im のサイズが合わず、`BB_ASSERT` で停止する
+（filter 4×3、stride (1, 2) で再現）。
+
+BinaryBrain5 は縦横それぞれの stride で計算する。

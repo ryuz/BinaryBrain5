@@ -876,3 +876,112 @@ fn cuda_binarize_and_hardtanh_match_cpu() {
     }
     assert_eq!(outputs[0], outputs[1]);
 }
+
+/// `padding="same"`: every border mode on CPU and CUDA against a direct
+/// reference (outside pixels read through the border rule; only direct reads
+/// get gradients).
+#[test]
+fn convolution_same_padding_matches_reference() {
+    let (c, h, w, frames) = (2usize, 5usize, 6usize, 7usize);
+    let mut rng = Lcg(9);
+    let x: Vec<f32> = (0..frames * c * h * w).map(|_| rng.next()).collect();
+    let modes = [
+        BorderMode::Constant,
+        BorderMode::Reflect,
+        BorderMode::Reflect101,
+        BorderMode::Replicate,
+        BorderMode::Wrap,
+    ];
+    let device = crate::memory::Memory::new(4, false)
+        .map(|m| m.is_device_available())
+        .unwrap_or(false);
+    for ((fh, fw), (sy, sx)) in [
+        ((3, 3), (1, 1)),
+        ((2, 2), (1, 1)),
+        ((3, 3), (2, 2)),
+        ((4, 3), (1, 2)),
+    ] {
+        for mode in modes {
+            let (oh, ow) = (h.div_ceil(sy), w.div_ceil(sx));
+            let n = c * fh * fw;
+            let dy: Vec<f32> = (0..frames * n * oh * ow)
+                .map(|_| rng.next() - 0.5)
+                .collect();
+            // Reference.
+            let mut y_ref = vec![0.0f32; frames * n * oh * ow];
+            let mut dx_ref = vec![0.0f32; frames * c * h * w];
+            let (off_y, off_x) = ((fh as isize - 1) / 2, (fw as isize - 1) / 2);
+            for f in 0..frames {
+                for ci in 0..c {
+                    for fy in 0..fh {
+                        for fx in 0..fw {
+                            let node = (ci * fh + fy) * fw + fx;
+                            for oy in 0..oh {
+                                for ox in 0..ow {
+                                    let out = f * n * oh * ow + (node * oh + oy) * ow + ox;
+                                    let iy = (oy * sy) as isize - off_y + fy as isize;
+                                    let ix = (ox * sx) as isize - off_x + fx as isize;
+                                    let inside =
+                                        iy >= 0 && iy < h as isize && ix >= 0 && ix < w as isize;
+                                    let src = if inside {
+                                        Some((ix, iy))
+                                    } else {
+                                        mode.map_for_test(ix, iy, w as isize, h as isize)
+                                    };
+                                    y_ref[out] = match src {
+                                        Some((sx_, sy_)) => {
+                                            x[f * c * h * w
+                                                + (ci * h + sy_ as usize) * w
+                                                + sx_ as usize]
+                                        }
+                                        None => 0.25,
+                                    };
+                                    if inside {
+                                        dx_ref[f * c * h * w
+                                            + (ci * h + iy as usize) * w
+                                            + ix as usize] += dy[out];
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for host_only in [true, false] {
+                if !host_only && !device {
+                    continue;
+                }
+                let mut conv =
+                    Convolution2d::with_stride(Box::new(Sequential::new()), fh, fw, sy, sx)
+                        .unwrap()
+                        .with_padding("same", mode, 0.25)
+                        .unwrap();
+                let input = FrameBuffer::from_values(
+                    frames,
+                    vec![c, h, w],
+                    DType::F32,
+                    x.iter().map(|&v| v as f64).collect(),
+                    host_only,
+                )
+                .unwrap();
+                let y = conv.forward(&input, true).unwrap();
+                assert_eq!(y.node_shape(), &[n, oh, ow]);
+                assert_eq!(
+                    values(&y),
+                    y_ref,
+                    "{mode:?} {fh}x{fw} stride {sy},{sx} host_only={host_only}"
+                );
+                let grad = FrameBuffer::from_values(
+                    frames,
+                    vec![n, oh, ow],
+                    DType::F32,
+                    dy.iter().map(|&v| v as f64).collect(),
+                    host_only,
+                )
+                .unwrap();
+                let dx = values(&conv.backward(&grad).unwrap());
+                assert_close("dx", &dx, &dx_ref, 1e-5);
+            }
+        }
+    }
+}

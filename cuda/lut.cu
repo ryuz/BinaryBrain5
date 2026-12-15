@@ -524,44 +524,83 @@ __global__ void adam_kernel(float* p, float* g, float* m, float* v, u64 n, float
 
 struct ConvShape {
     u64 channels, h, w, fh, fw, oh, ow, sy, sx;
+    long long off_y, off_x;  // "same" padding: (fh - 1) / 2, (fw - 1) / 2
+    int border;              // 0 constant, 1 reflect, 2 reflect_101, 3 replicate, 4 wrap
+    float border_value;
 };
 
-// col frame = input_frame * (oh * ow) + oy * ow + ox, col node = (c * fh + fy) * fw + fx
+// BinaryBrain4 ConvolutionIm2Col border rule: maps an outside position into
+// the image, or returns false for the constant border.
+__device__ __forceinline__ bool conv_border(int mode, long long& x, long long& y, long long w,
+                                            long long h)
+{
+    switch (mode) {
+    case 1:
+        if (x < 0) x = -x - 1;
+        if (y < 0) y = -y - 1;
+        if (x >= w) x = (w - 1) - (x - w);
+        if (y >= h) y = (h - 1) - (y - h);
+        return true;
+    case 2:
+        if (x < 0) x = -x;
+        if (y < 0) y = -y;
+        if (x >= w) x = (w - 2) - (x - w);
+        if (y >= h) y = (h - 2) - (y - h);
+        return true;
+    case 3:
+        if (x < 0) x = 0;
+        if (y < 0) y = 0;
+        if (x >= w) x = w - 1;
+        if (y >= h) y = h - 1;
+        return true;
+    case 4:
+        if (x < 0) x += w;
+        if (y < 0) y += h;
+        if (x >= w) x -= w;
+        if (y >= h) y -= h;
+        return true;
+    }
+    return false;
+}
+
+// Input node of column `col_node` at output pixel `pixel`; false for the
+// constant border.
+__device__ __forceinline__ bool im2col_source(const ConvShape& s, u64 col_node, u64 pixel,
+                                              u64& node)
+{
+    const u64 c = col_node / (s.fh * s.fw);
+    const long long fy = static_cast<long long>((col_node / s.fw) % s.fh);
+    const long long fx = static_cast<long long>(col_node % s.fw);
+    long long iy = static_cast<long long>((pixel / s.ow) * s.sy) - s.off_y + fy;
+    long long ix = static_cast<long long>((pixel % s.ow) * s.sx) - s.off_x + fx;
+    const long long h = static_cast<long long>(s.h), w = static_cast<long long>(s.w);
+    if (iy < 0 || iy >= h || ix < 0 || ix >= w) {
+        if (!conv_border(s.border, ix, iy, w, h)) return false;
+    }
+    node = (c * s.h + static_cast<u64>(iy)) * s.w + static_cast<u64>(ix);
+    return true;
+}
+
+// col frame = input_frame * (oh * ow) + oy * ow + ox, col node = (c * fh + fy) * fw + fx.
 // `x` and `col` have the same type (`bit`).
 __global__ void im2col_forward_kernel(
     const void* x, u64 x_stride, void* col, u64 col_stride, int bit, ConvShape s, u64 col_frames)
 {
     const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
     const u64 col_node = blockIdx.y;
-    if (bit) {
-        bool v = false;
-        if (frame < col_frames) {
-            const u64 pixels = s.oh * s.ow;
-            const u64 pixel = frame % pixels;
-            const u64 c = col_node / (s.fh * s.fw);
-            const u64 fy = (col_node / s.fw) % s.fh;
-            const u64 fx = col_node % s.fw;
-            const u64 iy = (pixel / s.ow) * s.sy + fy;
-            const u64 ix = (pixel % s.ow) * s.sx + fx;
-            v = bin_get(x, x_stride, 1, (c * s.h + iy) * s.w + ix, frame / pixels);
-        }
-        bin_put(col, col_stride, 1, col_node, frame, col_frames, v);
-        return;
-    }
-    if (frame >= col_frames) return;
     const u64 pixels = s.oh * s.ow;
-    const u64 input_frame = frame / pixels;
-    const u64 pixel = frame % pixels;
-    const u64 c = col_node / (s.fh * s.fw);
-    const u64 fy = (col_node / s.fw) % s.fh;
-    const u64 fx = col_node % s.fw;
-    const u64 iy = (pixel / s.ow) * s.sy + fy;
-    const u64 ix = (pixel % s.ow) * s.sx + fx;
-    static_cast<float*>(col)[col_node * col_stride + frame] =
-        static_cast<const float*>(x)[((c * s.h + iy) * s.w + ix) * x_stride + input_frame];
+    float value = 0.0f;
+    if (frame < col_frames) {
+        u64 node;
+        value = im2col_source(s, col_node, frame % pixels, node)
+                    ? value_get(x, x_stride, bit, node, frame / pixels)
+                    : s.border_value;
+    }
+    value_put(col, col_stride, bit, col_node, frame, col_frames, value);
 }
 
-// Gathers the gradient of every window position covering an input pixel.
+// Gathers the gradient of every window position reading an input pixel
+// directly (border copies get no gradient, as BinaryBrain4).
 __global__ void im2col_backward_kernel(
     const float* dcol, u64 dcol_stride, float* dx, u64 dx_stride, ConvShape s, u64 frames)
 {
@@ -569,17 +608,19 @@ __global__ void im2col_backward_kernel(
     const u64 node = blockIdx.y;
     if (frame >= frames) return;
     const u64 c = node / (s.h * s.w);
-    const u64 iy = (node / s.w) % s.h;
-    const u64 ix = node % s.w;
+    const long long iy = static_cast<long long>((node / s.w) % s.h);
+    const long long ix = static_cast<long long>(node % s.w);
     const u64 pixels = s.oh * s.ow;
     float sum = 0.0f;
     for (u64 fy = 0; fy < s.fh; ++fy) {
-        if (iy < fy || (iy - fy) % s.sy != 0) continue;
-        const u64 oy = (iy - fy) / s.sy;
+        const long long ty = iy + s.off_y - static_cast<long long>(fy);
+        if (ty < 0 || ty % static_cast<long long>(s.sy) != 0) continue;
+        const u64 oy = static_cast<u64>(ty) / s.sy;
         if (oy >= s.oh) continue;
         for (u64 fx = 0; fx < s.fw; ++fx) {
-            if (ix < fx || (ix - fx) % s.sx != 0) continue;
-            const u64 ox = (ix - fx) / s.sx;
+            const long long tx = ix + s.off_x - static_cast<long long>(fx);
+            if (tx < 0 || tx % static_cast<long long>(s.sx) != 0) continue;
+            const u64 ox = static_cast<u64>(tx) / s.sx;
             if (ox >= s.ow) continue;
             const u64 col_node = (c * s.fh + fy) * s.fw + fx;
             sum += dcol[col_node * dcol_stride + frame * pixels + oy * s.ow + ox];
@@ -815,9 +856,10 @@ int bb5_lut_max_pooling_backward(const void* x, u64 x_stride, int x_bit, const f
 
 int bb5_lut_im2col_forward(const void* x, u64 x_stride, void* col, u64 col_stride, int bit,
                            u64 channels, u64 h, u64 w, u64 fh, u64 fw, u64 oh, u64 ow, u64 sy,
-                           u64 sx, u64 frames)
+                           u64 sx, long long off_y, long long off_x, int border,
+                           float border_value, u64 frames)
 {
-    const ConvShape s{channels, h, w, fh, fw, oh, ow, sy, sx};
+    const ConvShape s{channels, h, w, fh, fw, oh, ow, sy, sx, off_y, off_x, border, border_value};
     const u64 col_frames = frames * oh * ow;
     if (col_frames == 0) return 0;
     im2col_forward_kernel<<<grid_2d(col_frames, channels * fh * fw), kThreads, 0,
@@ -828,9 +870,10 @@ int bb5_lut_im2col_forward(const void* x, u64 x_stride, void* col, u64 col_strid
 
 int bb5_lut_im2col_backward(const float* dcol, u64 dcol_stride, float* dx, u64 dx_stride,
                             u64 channels, u64 h, u64 w, u64 fh, u64 fw, u64 oh, u64 ow, u64 sy,
-                            u64 sx, u64 frames)
+                            u64 sx, long long off_y, long long off_x, int border,
+                           float border_value, u64 frames)
 {
-    const ConvShape s{channels, h, w, fh, fw, oh, ow, sy, sx};
+    const ConvShape s{channels, h, w, fh, fw, oh, ow, sy, sx, off_y, off_x, border, border_value};
     if (frames == 0) return 0;
     im2col_backward_kernel<<<grid_2d(frames, channels * h * w), kThreads, 0,
                              bb5_cuda_stream()>>>(dcol, dcol_stride, dx, dx_stride, s, frames);

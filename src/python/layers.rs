@@ -9,9 +9,9 @@
 use super::{PyFrameBuffer, convert_error};
 use crate::FrameBuffer;
 use crate::layers::{
-    AverageLut, BatchNormalization, Binarize, BinaryLut, BinaryToReal, Connection, Convolution2d,
-    DifferentiableLut, HardTanh, Layer, MaxPooling, OptimizerAdam, RealToBinary, Sequential,
-    Shared, dump_layer, load_layer,
+    AverageLut, BatchNormalization, Binarize, BinaryLut, BinaryToReal, BorderMode, Connection,
+    Convolution2d, DifferentiableLut, HardTanh, Layer, MaxPooling, OptimizerAdam, RealToBinary,
+    Sequential, Shared, dump_layer, load_layer,
 };
 use crate::models::{AveragePooling2d, DenseAffine, ReLU, Reshape, Sigmoid, Softmax, UpSampling2d};
 use pyo3::exceptions::PyValueError;
@@ -424,28 +424,40 @@ pub struct PyConvolution2d {
 }
 
 layer_methods!(PyConvolution2d {
-    /// `layer` is applied to every `filter_size` window (only `"valid"`
-    /// padding). A list of layers is wrapped in a `Sequential`.
+    /// `layer` is applied to every `filter_size` window. A list of layers is
+    /// wrapped in a `Sequential`. `padding="same"` keeps the image size;
+    /// outside pixels follow `border_mode` (`reflect_101`, `reflect`,
+    /// `replicate`, `wrap` or `constant` with `border_value`), as BinaryBrain4.
     #[new]
     #[pyo3(signature = (
         layer,
-        filter_size=(3, 3),
+        filter_size=(1, 1),
         stride=(1, 1),
-        padding="valid",
         *,
+        input_shape=None,
+        padding="valid",
+        border_mode="reflect_101",
+        border_value=0.0,
+        name=None,
         fw_dtype=None,
+        bw_dtype=None,
     ))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         layer: &Bound<'_, PyAny>,
         filter_size: (usize, usize),
         stride: (usize, usize),
+        input_shape: Option<Vec<usize>>,
         padding: &str,
+        border_mode: &str,
+        border_value: f32,
+        name: Option<String>,
         fw_dtype: Option<&Bound<'_, PyAny>>,
+        bw_dtype: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
+        let _ = name;
         let bit = binary_dtype_arg(fw_dtype)?.unwrap_or(false);
-        if padding != "valid" {
-            return Err(PyValueError::new_err("only padding=\"valid\" is supported"));
-        }
+        real_dtype_arg(bw_dtype)?;
         let sub = if let Ok(list) = layer.cast::<PyList>() {
             let mut sequential = Sequential::new();
             for item in list.iter() {
@@ -455,9 +467,15 @@ layer_methods!(PyConvolution2d {
         } else {
             extract_layer(layer)?
         };
-        let conv = Convolution2d::with_stride(sub, filter_size.0, filter_size.1, stride.0, stride.1)
-            .map_err(convert_error)?
-            .with_bit_dtype(bit);
+        let mut conv =
+            Convolution2d::with_stride(sub, filter_size.0, filter_size.1, stride.0, stride.1)
+                .map_err(convert_error)?
+                .with_bit_dtype(bit)
+                .with_padding(padding, BorderMode::from_name(border_mode), border_value)
+                .map_err(convert_error)?;
+        if let Some(shape) = input_shape {
+            conv.set_input_shape(&shape).map_err(convert_error)?;
+        }
         Ok(Self {
             inner: Shared::new(conv),
         })
