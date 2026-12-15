@@ -640,3 +640,239 @@ fn cuda_lut_network_matches_cpu() {
         assert_close("W", &gpu.3, &cpu.3, 1.0e-3);
     }
 }
+
+#[test]
+fn binarize_and_hardtanh_follow_binarybrain4() {
+    // Binarize: y = x > th ? high : low (Python defaults -1 / +1), hard-tanh
+    // backward: the gradient passes only where -1 < x < 1.
+    let x = buffer(5, &[1], &[-2.0, -1.0, 0.0, 0.5, 1.0]);
+    let dy = buffer(5, &[1], &[1.0, 2.0, 3.0, 4.0, 5.0]);
+    let mut binarize = Binarize::new();
+    assert_eq!(
+        values(&binarize.forward(&x, true).unwrap()),
+        vec![-1.0, -1.0, -1.0, 1.0, 1.0]
+    );
+    assert_eq!(
+        values(&binarize.backward(&dy).unwrap()),
+        vec![0.0, 0.0, 3.0, 4.0, 0.0]
+    );
+    let mut bit = Binarize::new().with_bit_output().with_threshold(0.25);
+    assert_eq!(
+        values(&bit.forward(&x, false).unwrap()),
+        vec![0.0, 0.0, 0.0, 1.0, 1.0]
+    );
+
+    let mut hardtanh = HardTanh::new();
+    assert_eq!(
+        values(&hardtanh.forward(&x, true).unwrap()),
+        vec![-1.0, -1.0, 0.0, 0.5, 1.0]
+    );
+    assert_eq!(
+        values(&hardtanh.backward(&dy).unwrap()),
+        vec![0.0, 0.0, 3.0, 4.0, 0.0]
+    );
+}
+
+/// `[frame][node]` values of `frames` x `nodes` from a deterministic LCG.
+fn random_values(rng: &mut Lcg, count: usize, scale: f32, offset: f32) -> Vec<f32> {
+    (0..count).map(|_| rng.next() * scale + offset).collect()
+}
+
+#[test]
+fn batch_normalization_matches_reference_and_finite_difference() {
+    let (frames, nodes) = (16usize, 3usize);
+    let mut rng = Lcg(11);
+    let x = random_values(&mut rng, frames * nodes, 4.0, -1.0);
+    let w = random_values(&mut rng, frames * nodes, 2.0, -1.0);
+    let gamma = [0.5f32, 1.5, -0.7];
+    let beta = [0.1f32, -0.2, 0.3];
+    let make = || {
+        let mut layer = BatchNormalization::new();
+        layer.set_input_shape(&[nodes]).unwrap();
+        layer.set_gamma_beta(&gamma, &beta).unwrap();
+        layer
+    };
+
+    // Forward against an f64 reference.
+    let mut layer = make();
+    let y = values(&layer.forward(&buffer(frames, &[nodes], &x), true).unwrap());
+    for node in 0..nodes {
+        let xs: Vec<f64> = (0..frames).map(|f| x[f * nodes + node] as f64).collect();
+        let mean = xs.iter().sum::<f64>() / frames as f64;
+        let var = xs.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / frames as f64;
+        for f in 0..frames {
+            let expected =
+                (xs[f] - mean) / (var + 1.0e-7).sqrt() * gamma[node] as f64 + beta[node] as f64;
+            let actual = y[f * nodes + node] as f64;
+            assert!((actual - expected).abs() < 1.0e-4, "y {actual} {expected}");
+        }
+        // Running statistics: momentum 0.9 from (0, 1), unbiased variance.
+        let unbiased = var * frames as f64 / (frames - 1) as f64;
+        let running_mean = layer.running_mean().unwrap()[node] as f64;
+        let running_var = layer.running_var().unwrap()[node] as f64;
+        assert!((running_mean - 0.1 * mean).abs() < 1.0e-5);
+        assert!((running_var - (0.9 + 0.1 * unbiased)).abs() < 1.0e-4);
+    }
+
+    // Backward: loss = Σ w·y, checked by central differences.
+    let dx = values(&layer.backward(&buffer(frames, &[nodes], &w)).unwrap());
+    let (dgamma, dbeta) = (layer.dgamma().unwrap(), layer.dbeta().unwrap());
+    let loss = |x: &[f32]| -> f64 {
+        let mut layer = make();
+        let y = values(&layer.forward(&buffer(frames, &[nodes], x), true).unwrap());
+        y.iter().zip(&w).map(|(&a, &b)| a as f64 * b as f64).sum()
+    };
+    let h = 1.0e-2f32;
+    for i in [0usize, 5, 17, 30, 47] {
+        let (mut plus, mut minus) = (x.clone(), x.clone());
+        plus[i] += h;
+        minus[i] -= h;
+        let numeric = (loss(&plus) - loss(&minus)) / (2.0 * h as f64);
+        assert!(
+            (dx[i] as f64 - numeric).abs() < 2.0e-2,
+            "dx[{i}] {} vs {numeric}",
+            dx[i]
+        );
+    }
+    for node in 0..nodes {
+        let (mut db, mut dg) = (0.0f64, 0.0f64);
+        let normalized: Vec<f32> = (0..frames)
+            .map(|f| (y[f * nodes + node] - beta[node]) / gamma[node])
+            .collect();
+        for f in 0..frames {
+            db += w[f * nodes + node] as f64;
+            dg += (w[f * nodes + node] * normalized[f]) as f64;
+        }
+        assert!((dbeta[node] as f64 - db).abs() < 1.0e-4);
+        assert!((dgamma[node] as f64 - dg).abs() < 1.0e-3);
+    }
+}
+
+#[test]
+fn batch_normalization_inference_uses_running_statistics() {
+    let mut layer = BatchNormalization::new().with_initial(2.0, 0.5);
+    layer.set_input_shape(&[2]).unwrap();
+    layer.set_running_stats(&[1.0, -1.0], &[4.0, 0.25]).unwrap();
+    let y = values(
+        &layer
+            .forward(&buffer(2, &[2], &[3.0, 0.0, 1.0, -1.5]), false)
+            .unwrap(),
+    );
+    let rstd = |var: f32| 1.0 / (var + 1.0e-7).sqrt();
+    let expected = [
+        ((3.0 - 1.0) * rstd(4.0)) * 2.0 + 0.5,
+        ((0.0 + 1.0) * rstd(0.25)) * 2.0 + 0.5,
+        ((1.0 - 1.0) * rstd(4.0)) * 2.0 + 0.5,
+        ((-1.5 + 1.0) * rstd(0.25)) * 2.0 + 0.5,
+    ];
+    assert_eq!(y, expected);
+    // Fixed gamma / beta are not parameters.
+    let mut fixed = BatchNormalization::new().with_fixed(true, false);
+    fixed.set_input_shape(&[2]).unwrap();
+    let mut count = 0;
+    fixed.visit_parameters(&mut |_| count += 1);
+    assert_eq!(count, 1);
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+fn cuda_batch_normalization_network_matches_cpu() {
+    use crate::models::DenseAffine;
+    if !crate::memory::Memory::new(4, false)
+        .unwrap()
+        .is_device_available()
+    {
+        eprintln!("CUDA device not available; skipped");
+        return;
+    }
+    // BatchNormalization normalizes the (well spread) input. Placed after a
+    // DenseAffine its bias gradient would be zero in exact arithmetic (Adam
+    // turns the rounding noise into +-learning_rate steps), and after a
+    // saturating HardTanh nearly constant nodes make rstd ~ 3000, which
+    // amplifies rounding differences; both are properties of the network,
+    // not of the implementation.
+    let make = || {
+        Sequential::from_layers(vec![
+            Box::new(BatchNormalization::new().with_momentum(0.5)),
+            Box::new(
+                DenseAffine::with_output_shape(vec![24])
+                    .unwrap()
+                    .with_initializer("he", 0.0, 3),
+            ),
+            Box::new(HardTanh::new()),
+            Box::new(
+                DenseAffine::with_output_shape(vec![10])
+                    .unwrap()
+                    .with_initializer("", 0.0, 4),
+            ),
+        ])
+    };
+    let (frames, inputs) = (40usize, 12usize);
+    let mut nets = [make(), make()];
+    let mut optimizers = [OptimizerAdam::default(), OptimizerAdam::default()];
+    let mut rng = Lcg(21);
+    for step in 0..6 {
+        let x: Vec<f64> = (0..frames * inputs)
+            .map(|_| rng.next() as f64 * 2.0)
+            .collect();
+        let dy: Vec<f64> = (0..frames * 10)
+            .map(|_| (rng.next() - 0.5) as f64)
+            .collect();
+        let mut results = Vec::new();
+        for (device, (net, optimizer)) in nets.iter_mut().zip(optimizers.iter_mut()).enumerate() {
+            let host_only = device == 0;
+            let input =
+                FrameBuffer::from_values(frames, vec![inputs], DType::F32, x.clone(), host_only)
+                    .unwrap();
+            let grad =
+                FrameBuffer::from_values(frames, vec![10], DType::F32, dy.clone(), host_only)
+                    .unwrap();
+            let y = net.forward(&input, true).unwrap();
+            let dx = net.backward(&grad).unwrap();
+            optimizer.update(net).unwrap();
+            let inference = net.forward(&input, false).unwrap();
+            let mut params = Vec::new();
+            net.visit_parameters(&mut |p| params.extend(p.to_host().unwrap().0));
+            results.push((values(&y), values(&dx), params, values(&inference)));
+        }
+        let (cpu, gpu) = (&results[0], &results[1]);
+        assert_close(&format!("step {step}: y"), &gpu.0, &cpu.0, 1.0e-4);
+        assert_close(&format!("step {step}: dx"), &gpu.1, &cpu.1, 1.0e-4);
+        assert_close(&format!("step {step}: params"), &gpu.2, &cpu.2, 1.0e-4);
+        assert_close(&format!("step {step}: inference"), &gpu.3, &cpu.3, 1.0e-4);
+    }
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+fn cuda_binarize_and_hardtanh_match_cpu() {
+    if !crate::memory::Memory::new(4, false)
+        .unwrap()
+        .is_device_available()
+    {
+        eprintln!("CUDA device not available; skipped");
+        return;
+    }
+    let mut rng = Lcg(8);
+    let (frames, nodes) = (300usize, 7usize);
+    let x: Vec<f64> = (0..frames * nodes)
+        .map(|_| (rng.next() * 4.0 - 2.0) as f64)
+        .collect();
+    let dy: Vec<f64> = (0..frames * nodes).map(|_| rng.next() as f64).collect();
+    let mut outputs = Vec::new();
+    for host_only in [true, false] {
+        let input = FrameBuffer::from_values(frames, vec![nodes], DType::F32, x.clone(), host_only)
+            .unwrap();
+        let grad = FrameBuffer::from_values(frames, vec![nodes], DType::F32, dy.clone(), host_only)
+            .unwrap();
+        let mut binarize = Binarize::new().with_threshold(0.3);
+        let mut hardtanh = HardTanh::new().with_range(-0.5, 1.5).unwrap();
+        outputs.push([
+            values(&binarize.forward(&input, true).unwrap()),
+            values(&binarize.backward(&grad).unwrap()),
+            values(&hardtanh.forward(&input, true).unwrap()),
+            values(&hardtanh.backward(&grad).unwrap()),
+        ]);
+    }
+    assert_eq!(outputs[0], outputs[1]);
+}

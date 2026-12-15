@@ -117,3 +117,29 @@ def test_convolution_with_dense_affine():
     y = conv.forward(fb(np.arange(9, dtype=np.float32).reshape(1, 1, 3, 3)))
     expected = [0.5 + 0.2 + 0.3 * 3 + 0.4 * 4, 0.5 + 0.1 + 0.4 + 0.3 * 4 + 0.4 * 5]
     assert np.allclose(y.to_numpy().ravel()[:2], expected)
+
+
+def test_batch_normalization_matches_binarybrain4_formula():
+    x = np.array([[1.0, -2.0], [3.0, 0.0], [5.0, 2.0], [7.0, 4.0]], dtype=np.float32)
+    layer = bb.BatchNormalization(momentum=0.5, gamma=2.0, beta=0.25)
+    y = layer.forward(fb(x), train=True).to_numpy()
+    mean, var = x.mean(axis=0), x.var(axis=0)
+    expected = (x - mean) / np.sqrt(var + 1.0e-7) * 2.0 + 0.25
+    assert np.allclose(y, expected, atol=1.0e-5)
+    assert np.allclose(layer.running_mean(), 0.5 * mean)
+    assert np.allclose(layer.running_var(), 0.5 + 0.5 * x.var(axis=0, ddof=1))
+    dx = layer.backward(fb(np.ones_like(x))).to_numpy()
+    assert np.allclose(dx, 0.0, atol=1.0e-5)
+    assert np.allclose(layer.dbeta(), [4.0, 4.0])
+
+
+def test_binarize_and_hardtanh():
+    x = fb(np.array([[-2.0], [0.0], [0.5], [1.0]], dtype=np.float32))
+    dy = fb(np.array([[1.0], [2.0], [3.0], [4.0]], dtype=np.float32))
+    binarize = bb.Binarize()
+    assert binarize.forward(x).to_numpy().ravel().tolist() == [-1.0, -1.0, 1.0, 1.0]
+    assert binarize.backward(dy).to_numpy().ravel().tolist() == [0.0, 2.0, 3.0, 0.0]
+    bit = bb.Binarize(bin_dtype=bb.DType.BIT)
+    assert bit.forward(x, train=False).to_numpy().ravel().tolist() == [0.0, 0.0, 1.0, 1.0]
+    hardtanh = bb.HardTanh()
+    assert hardtanh.forward(x, train=False).to_numpy().ravel().tolist() == [-1.0, 0.0, 0.5, 1.0]

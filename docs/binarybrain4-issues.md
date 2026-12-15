@@ -1,0 +1,91 @@
+# BinaryBrain4 の不具合・不整合
+
+BinaryBrain5 への移植中に見つけた BinaryBrain4（4.3.2）の不具合と、型や実装による
+動作の不整合をまとめる。各項目の最後に BinaryBrain5 の扱いを書く。
+
+「確認済み」は、BinaryBrain4 を実行して現象を再現したもの。
+
+## 不具合
+
+### 1. `BatchNormalization`: フレーム数 1 で `running_var` が NaN になる（確認済み）
+
+不偏分散を `(Σx² − mean²·F) / (F − 1)` で計算するため、`F = 1` では `0 / 0` になる。
+
+- CUDA（`kernal_fp32_BatchNormalization_ForwardTraining`）では `reciprocal1 = 1/(F−1)` が inf になる。
+- host 版では 0 除算になる。
+
+その後の推論出力はすべて NaN になる。
+
+```python
+m = bb.BatchNormalization(); m.set_input_shape([2])
+m.forward(bb.FrameBuffer.from_numpy(np.array([[1.0, 2.0]], np.float32)), train=True)
+m.running_var()  # [nan, nan]（GPU・host_only とも）
+```
+
+BinaryBrain5 は `F = 1` のとき標本分散（分母 `F`）を使う。
+
+### 2. `Binarize`: 保存・読み込みで `binary_low` / `binary_high` が失われる（確認済み）
+
+`DumpObjectData` / `LoadObjectData` は `binary_th`・`hardtanh_min`・`hardtanh_max`
+だけを保存する。`binary_low=0, binary_high=1` で作った層を `dump_bytes` →
+`load_bytes` すると、出力が `0/1` から既定の `-1/+1` に変わる。
+
+BinaryBrain5 では保存形式の実装時に全パラメータを保存する。
+
+### 3. `Binarize::ForwardNode` が `Forward` と異なる値を返す
+
+`Forward` は `binary_low` / `binary_high` を出力するが、ノード単位の評価
+`ForwardNode` は `hardtanh_min` / `hardtanh_max` を返す。既定値（すべて ±1）では
+一致するが、`binary_low=0` などを指定すると食い違う。`ForwardNode` は Verilog 出力などの
+ノード単位評価で使われる。
+
+BinaryBrain5 は `Forward` の仕様（`binary_low` / `binary_high`）に従う。
+
+### 4. Python の `HardTanh()` が引数なしで生成できない（確認済み）
+
+`models.py` の `HardTanh.__init__` は引数なしで `core_creator()` を呼ぶが、
+C++ 側の `create` は `hardtanh_min` と `hardtanh_max` が必須である。
+そのため `bb.HardTanh()` は `TypeError` になる。Python 側に
+`hardtanh_min` / `hardtanh_max` 引数もない。
+
+BinaryBrain5 の `HardTanh(hardtanh_min=-1.0, hardtanh_max=1.0)` は引数なしでも
+生成できる。
+
+## 実装による動作の不整合
+
+### 5. `DifferentiableLut`: BN なし・2 値モードで FP32 型 CUDA だけ 2 値化しない
+
+CPU と BIT 型 CUDA は出力を 2 値化する。一方、FP32 型 CUDA
+（`bbcu_fp32_StochasticLut_Forward`）は `[0, 1]` にクリップするだけで 2 値化しない。
+
+BinaryBrain5 は CPU・BIT 型の仕様に従う。
+
+### 6. FP32 型での 2 値の表現が層によって違う
+
+FP32 型では `RealToBinary`・`AverageLut` は 2 値を `±1` で扱うが、
+`DifferentiableLut` は `0/1` を出力する。そのため FP32 型で
+`DifferentiableLut → AverageLut` とつなぐと、多数決ではなく実質 OR になる。
+BIT 型では整合している。
+
+BinaryBrain5 は LUT 層の 2 値を BIT 型の仕様（`0/1`、多数決）にそろえる。
+
+### 7. `MaxPooling` の backward が型で異なる
+
+窓内がすべて 0 のとき、BIT 型は勾配を捨て、FP32 型は先頭要素に渡す。
+
+BinaryBrain5 は `fw_dtype` に応じて両方を実装する（既定は FP32 型）。
+
+### 8. `BatchNormalization` の `rstd` が CUDA と host で異なる
+
+CUDA は `1/sqrt(var + 1e-7)` に Newton 補正を 1 回かけるが、補正式には
+`var + 1e-7` ではなく `var` を使う。host 版は補正しない。差は通常 1 ulp 程度だが、
+`var` が `1e-7` に近いときは大きくなる。
+
+BinaryBrain5 は CPU・GPU とも `1/sqrt(var + 1e-7)` を使う。
+
+### 9. Python の `DifferentiableLut` の既定 `momentum` が C++ と異なる
+
+Python の既定は `0.0`、C++ の既定は `0.9`。`0.0` では推論用の BN 統計が最後の
+ミニバッチだけで決まり、テスト精度がエポックごとにばらつく原因になる。
+
+BinaryBrain5 は Python 版の既定値（`0.0`）に合わせる。

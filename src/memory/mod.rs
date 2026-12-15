@@ -178,10 +178,63 @@ struct DeviceAllocation {
 #[cfg(feature = "cuda")]
 unsafe impl Send for DeviceAllocation {}
 
+/// Cache of freed device allocations, reused by exact size.
+///
+/// Entries are kept in least recently freed order; when the cached bytes
+/// exceed the limit the oldest entries are released. (A fixed number of
+/// entries was not enough: after the smaller last mini-batch of an epoch the
+/// slots filled with sizes that were not used again, and the regular sizes
+/// went through cudaMalloc / cudaFree on every step.)
 #[cfg(feature = "cuda")]
-fn device_pool() -> &'static Mutex<Vec<DeviceAllocation>> {
-    static POOL: OnceLock<Mutex<Vec<DeviceAllocation>>> = OnceLock::new();
-    POOL.get_or_init(|| Mutex::new(Vec::new()))
+struct DevicePool {
+    entries: std::collections::VecDeque<DeviceAllocation>,
+    bytes: usize,
+}
+
+#[cfg(feature = "cuda")]
+fn device_pool() -> &'static Mutex<DevicePool> {
+    static POOL: OnceLock<Mutex<DevicePool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        Mutex::new(DevicePool {
+            entries: std::collections::VecDeque::new(),
+            bytes: 0,
+        })
+    })
+}
+
+/// Upper bound of cached device bytes (`BB5_DEVICE_POOL_MB`, default 2048).
+#[cfg(feature = "cuda")]
+fn device_pool_limit() -> usize {
+    static LIMIT: OnceLock<usize> = OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        std::env::var("BB5_DEVICE_POOL_MB")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(2048)
+            * 1024
+            * 1024
+    })
+}
+
+#[cfg(feature = "cuda")]
+impl DevicePool {
+    fn take(&mut self, len: usize) -> Option<DeviceAllocation> {
+        let index = self.entries.iter().rposition(|entry| entry.len == len)?;
+        let entry = self.entries.remove(index)?;
+        self.bytes -= entry.len;
+        Some(entry)
+    }
+
+    /// Releases the cached allocations (oldest first) until `bytes <= limit`.
+    fn trim(&mut self, limit: usize) {
+        while self.bytes > limit {
+            let Some(mut entry) = self.entries.pop_front() else {
+                break;
+            };
+            self.bytes -= entry.len;
+            entry.release();
+        }
+    }
 }
 
 #[cfg(feature = "cuda")]
@@ -195,13 +248,20 @@ impl DeviceAllocation {
         }
 
         if let Ok(mut pool) = device_pool().lock() {
-            if let Some(index) = pool.iter().position(|allocation| allocation.len == len) {
-                return Ok(pool.swap_remove(index));
+            if let Some(entry) = pool.take(len) {
+                return Ok(entry);
             }
         }
 
         let mut raw = ptr::null_mut();
-        let code = unsafe { cuda::cudaMalloc(&mut raw, len) };
+        let mut code = unsafe { cuda::cudaMalloc(&mut raw, len) };
+        if code != cuda::SUCCESS {
+            // Out of memory (or another failure): release the cache and retry.
+            if let Ok(mut pool) = device_pool().lock() {
+                pool.trim(0);
+            }
+            code = unsafe { cuda::cudaMalloc(&mut raw, len) };
+        }
         if code != cuda::SUCCESS {
             return Err(MemoryError::Cuda {
                 code,
@@ -215,25 +275,37 @@ impl DeviceAllocation {
     fn as_raw(&self) -> *mut u8 {
         self.ptr.as_ptr()
     }
+
+    /// Frees the device memory now.
+    fn release(&mut self) {
+        if self.len != 0 {
+            let code = unsafe { cuda::cudaFree(self.ptr.as_ptr().cast()) };
+            debug_assert_eq!(code, cuda::SUCCESS, "cudaFree failed with code {code}");
+            self.len = 0;
+        }
+    }
 }
 
 #[cfg(feature = "cuda")]
 impl Drop for DeviceAllocation {
     fn drop(&mut self) {
-        if self.len != 0 {
-            if let Ok(mut pool) = device_pool().lock() {
-                if pool.len() < 64 {
-                    pool.push(DeviceAllocation {
-                        ptr: self.ptr,
-                        len: self.len,
-                    });
-                    self.len = 0;
-                    return;
-                }
-            }
-            let code = unsafe { cuda::cudaFree(self.ptr.as_ptr().cast()) };
-            debug_assert_eq!(code, cuda::SUCCESS, "cudaFree failed with code {code}");
+        if self.len == 0 {
+            return;
         }
+        let limit = device_pool_limit();
+        if self.len <= limit {
+            if let Ok(mut pool) = device_pool().lock() {
+                pool.bytes += self.len;
+                pool.entries.push_back(DeviceAllocation {
+                    ptr: self.ptr,
+                    len: self.len,
+                });
+                self.len = 0;
+                pool.trim(limit);
+                return;
+            }
+        }
+        self.release();
     }
 }
 

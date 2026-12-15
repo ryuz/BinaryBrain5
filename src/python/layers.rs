@@ -9,8 +9,9 @@
 use super::{PyFrameBuffer, convert_error};
 use crate::FrameBuffer;
 use crate::layers::{
-    AverageLut, BinaryToReal, Connection, Convolution2d, DifferentiableLut, Layer, MaxPooling,
-    OptimizerAdam, RealToBinary, Sequential, Shared,
+    AverageLut, BatchNormalization, Binarize, BinaryToReal, Connection, Convolution2d,
+    DifferentiableLut, HardTanh, Layer, MaxPooling, OptimizerAdam, RealToBinary, Sequential,
+    Shared,
 };
 use crate::models::{AveragePooling2d, DenseAffine, ReLU, Reshape, Sigmoid, Softmax, UpSampling2d};
 use pyo3::exceptions::PyValueError;
@@ -44,7 +45,10 @@ fn extract_layer(object: &Bound<'_, PyAny>) -> PyResult<Box<dyn Layer>> {
         PySoftmax,
         PyAveragePooling,
         PyUpSampling,
-        PyReshape
+        PyReshape,
+        PyBatchNormalization,
+        PyBinarize,
+        PyHardTanh
     );
     Err(PyValueError::new_err(format!(
         "not a binarybrain5 layer: {}",
@@ -616,6 +620,158 @@ layer_methods!(PyReshape {
     }
 });
 
+#[pyclass(name = "BatchNormalization")]
+pub struct PyBatchNormalization {
+    inner: Shared<BatchNormalization>,
+}
+
+fn to_numpy_1d<'py>(py: Python<'py>, values: &[f32]) -> PyResult<Bound<'py, PyAny>> {
+    to_numpy_2d(py, values, values.len()).and_then(|a| a.call_method1("reshape", (-1,)))
+}
+
+layer_methods!(PyBatchNormalization {
+    /// BinaryBrain4 `BatchNormalization` (same arguments and defaults).
+    #[new]
+    #[pyo3(signature = (
+        *,
+        momentum=0.9,
+        gamma=1.0,
+        beta=0.0,
+        fix_gamma=false,
+        fix_beta=false,
+        input_shape=None,
+        dtype=None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        momentum: f32,
+        gamma: f32,
+        beta: f32,
+        fix_gamma: bool,
+        fix_beta: bool,
+        input_shape: Option<Vec<usize>>,
+        dtype: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        real_dtype_arg(dtype)?;
+        let mut layer = BatchNormalization::new()
+            .with_momentum(momentum)
+            .with_initial(gamma, beta)
+            .with_fixed(fix_gamma, fix_beta);
+        if let Some(shape) = input_shape {
+            layer.set_input_shape(&shape).map_err(convert_error)?;
+        }
+        Ok(Self {
+            inner: Shared::new(layer),
+        })
+    }
+
+    fn gamma<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_numpy_1d(py, &self.inner.lock().gamma().map_err(convert_error)?)
+    }
+
+    fn beta<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_numpy_1d(py, &self.inner.lock().beta().map_err(convert_error)?)
+    }
+
+    fn dgamma<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_numpy_1d(py, &self.inner.lock().dgamma().map_err(convert_error)?)
+    }
+
+    fn dbeta<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_numpy_1d(py, &self.inner.lock().dbeta().map_err(convert_error)?)
+    }
+
+    fn running_mean<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_numpy_1d(py, &self.inner.lock().running_mean().map_err(convert_error)?)
+    }
+
+    fn running_var<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_numpy_1d(py, &self.inner.lock().running_var().map_err(convert_error)?)
+    }
+
+    fn set_gamma_beta(&self, gamma: &Bound<'_, PyAny>, beta: &Bound<'_, PyAny>) -> PyResult<()> {
+        let (gamma, beta) = (from_numpy_f32(gamma)?, from_numpy_f32(beta)?);
+        self.inner
+            .lock()
+            .set_gamma_beta(&gamma, &beta)
+            .map_err(convert_error)
+    }
+
+    fn set_running_stats(&self, mean: &Bound<'_, PyAny>, var: &Bound<'_, PyAny>) -> PyResult<()> {
+        let (mean, var) = (from_numpy_f32(mean)?, from_numpy_f32(var)?);
+        self.inner
+            .lock()
+            .set_running_stats(&mean, &var)
+            .map_err(convert_error)
+    }
+});
+
+#[pyclass(name = "Binarize")]
+pub struct PyBinarize {
+    inner: Shared<Binarize>,
+}
+
+layer_methods!(PyBinarize {
+    /// BinaryBrain4 `Binarize`: `y = x > binary_th ? binary_high : binary_low`
+    /// with a hard-tanh backward. `bin_dtype=DType.BIT` outputs `0` / `1`
+    /// (the LUT layers' representation) regardless of the levels, as
+    /// BinaryBrain4's BIT output does.
+    #[new]
+    #[pyo3(signature = (
+        *,
+        binary_th=0.0,
+        binary_low=-1.0,
+        binary_high=1.0,
+        hardtanh_min=-1.0,
+        hardtanh_max=1.0,
+        bin_dtype=None,
+        real_dtype=None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        binary_th: f32,
+        binary_low: f32,
+        binary_high: f32,
+        hardtanh_min: f32,
+        hardtanh_max: f32,
+        bin_dtype: Option<&Bound<'_, PyAny>>,
+        real_dtype: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let bit = binary_dtype_arg(bin_dtype)?.unwrap_or(false);
+        real_dtype_arg(real_dtype)?;
+        let mut layer = Binarize::new()
+            .with_threshold(binary_th)
+            .with_levels(binary_low, binary_high)
+            .with_hardtanh_range(hardtanh_min, hardtanh_max)
+            .map_err(convert_error)?;
+        if bit {
+            layer = layer.with_bit_output();
+        }
+        Ok(Self {
+            inner: Shared::new(layer),
+        })
+    }
+});
+
+#[pyclass(name = "HardTanh")]
+pub struct PyHardTanh {
+    inner: Shared<HardTanh>,
+}
+
+layer_methods!(PyHardTanh {
+    /// BinaryBrain4 `HardTanh`: `y = clamp(x, hardtanh_min, hardtanh_max)`.
+    #[new]
+    #[pyo3(signature = (*, hardtanh_min=-1.0, hardtanh_max=1.0))]
+    fn new(hardtanh_min: f32, hardtanh_max: f32) -> PyResult<Self> {
+        let layer = HardTanh::new()
+            .with_range(hardtanh_min, hardtanh_max)
+            .map_err(convert_error)?;
+        Ok(Self {
+            inner: Shared::new(layer),
+        })
+    }
+});
+
 // ---------------------------------------------------------------------------
 // Data types, variables and optimizer
 // ---------------------------------------------------------------------------
@@ -773,6 +929,9 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyAveragePooling>()?;
     module.add_class::<PyUpSampling>()?;
     module.add_class::<PyReshape>()?;
+    module.add_class::<PyBatchNormalization>()?;
+    module.add_class::<PyBinarize>()?;
+    module.add_class::<PyHardTanh>()?;
     module.add_class::<PyOptimizerAdam>()?;
     Ok(())
 }

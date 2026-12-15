@@ -1,5 +1,6 @@
 //! Kernel wrappers, grouped by the Rust module that uses them.
 
+pub(crate) mod layers;
 pub(crate) mod losses;
 pub(crate) mod lut;
 pub(crate) mod metrics;
