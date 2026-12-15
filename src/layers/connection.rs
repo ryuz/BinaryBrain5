@@ -12,6 +12,12 @@ pub enum Connection {
     Random,
     /// Consecutive inputs: output `o`, input `i` -> `(o * n + i) % input_size`.
     Serial,
+    /// Shapes `[C, H, W]` with the same `C`: output `(c, y, x)` takes random
+    /// pixels of input channel `c` (one shuffled set per channel).
+    Depthwise,
+    /// Shapes `[C, H, W]` with the same `H`, `W`: output `(c, y, x)` takes
+    /// random channels of input pixel `(y, x)` (one shuffled set per pixel).
+    Pointwise,
 }
 
 impl Connection {
@@ -19,8 +25,11 @@ impl Connection {
         match name {
             "" | "random" => Ok(Self::Random),
             "serial" => Ok(Self::Serial),
+            "depthwise" => Ok(Self::Depthwise),
+            "pointwise" => Ok(Self::Pointwise),
             other => Err(LayerError::InvalidParameter(format!(
-                "unsupported connection rule {other:?} (use \"random\" or \"serial\")"
+                "unsupported connection rule {other:?} \
+                 (use \"random\", \"serial\", \"depthwise\" or \"pointwise\")"
             ))),
         }
     }
@@ -29,32 +38,92 @@ impl Connection {
         match self {
             Self::Random => "random",
             Self::Serial => "serial",
+            Self::Depthwise => "depthwise",
+            Self::Pointwise => "pointwise",
         }
     }
 
     /// Builds the `[output_node][n]` input table.
     pub(crate) fn build(
         self,
-        input_size: usize,
-        output_size: usize,
+        input_shape: &[usize],
+        output_shape: &[usize],
         n: usize,
         seed: u64,
-    ) -> Vec<u32> {
-        let mut table = Vec::with_capacity(output_size * n);
+    ) -> Result<Vec<u32>, LayerError> {
+        let input_size: usize = input_shape.iter().product();
+        let output_size: usize = output_shape.iter().product();
+        let mut table = vec![0u32; output_size * n];
         match self {
             Self::Serial => {
-                for index in 0..output_size * n {
-                    table.push((index % input_size) as u32);
+                for (index, value) in table.iter_mut().enumerate() {
+                    *value = (index % input_size) as u32;
                 }
             }
             Self::Random => {
                 let mut set = ShuffleSet::new(input_size, seed);
-                for _ in 0..output_size {
-                    table.extend(set.random_set(n).into_iter().map(|value| value as u32));
+                for node in table.chunks_mut(n) {
+                    for (value, input) in node.iter_mut().zip(set.random_set(n)) {
+                        *value = input as u32;
+                    }
+                }
+            }
+            Self::Depthwise => {
+                let ([ic, ih, iw], [oc, oh, ow]) = shapes3(self, input_shape, output_shape)?;
+                if ic != oc {
+                    return Err(LayerError::InvalidParameter(format!(
+                        "depthwise connection needs the same channels, got {ic} and {oc}"
+                    )));
+                }
+                let mut rng = Rng::new(seed);
+                for c in 0..oc {
+                    let mut set = ShuffleSet::new(ih * iw, rng.next_u64());
+                    for y in 0..oh {
+                        for x in 0..ow {
+                            let node = (c * oh + y) * ow + x;
+                            for (i, p) in set.random_set(n).into_iter().enumerate() {
+                                table[node * n + i] = ((c * ih + p / iw) * iw + p % iw) as u32;
+                            }
+                        }
+                    }
+                }
+            }
+            Self::Pointwise => {
+                let ([ic, ih, iw], [oc, oh, ow]) = shapes3(self, input_shape, output_shape)?;
+                if (ih, iw) != (oh, ow) {
+                    return Err(LayerError::InvalidParameter(format!(
+                        "pointwise connection needs the same height and width, got {ih}x{iw} and {oh}x{ow}"
+                    )));
+                }
+                let mut rng = Rng::new(seed);
+                for y in 0..oh {
+                    for x in 0..ow {
+                        let mut set = ShuffleSet::new(ic, rng.next_u64());
+                        for c in 0..oc {
+                            let node = (c * oh + y) * ow + x;
+                            for (i, ch) in set.random_set(n).into_iter().enumerate() {
+                                table[node * n + i] = ((ch * ih + y) * iw + x) as u32;
+                            }
+                        }
+                    }
                 }
             }
         }
-        table
+        Ok(table)
+    }
+}
+
+fn shapes3(
+    connection: Connection,
+    input_shape: &[usize],
+    output_shape: &[usize],
+) -> Result<([usize; 3], [usize; 3]), LayerError> {
+    match (input_shape, output_shape) {
+        ([a, b, c], [d, e, f]) => Ok(([*a, *b, *c], [*d, *e, *f])),
+        _ => Err(LayerError::InvalidParameter(format!(
+            "{} connection needs [C, H, W] input and output shapes, got {input_shape:?} and {output_shape:?}",
+            connection.name()
+        ))),
     }
 }
 
@@ -106,13 +175,13 @@ mod tests {
 
     #[test]
     fn serial_connection_wraps_around() {
-        let table = Connection::Serial.build(4, 3, 2, 1);
+        let table = Connection::Serial.build(&[4], &[3], 2, 1).unwrap();
         assert_eq!(table, vec![0, 1, 2, 3, 0, 1]);
     }
 
     #[test]
     fn random_connection_uses_every_input_before_reuse() {
-        let table = Connection::Random.build(12, 2, 6, 7);
+        let table = Connection::Random.build(&[12], &[2], 6, 7).unwrap();
         let mut sorted: Vec<u32> = table.clone();
         sorted.sort_unstable();
         assert_eq!(sorted, (0..12).collect::<Vec<u32>>());
@@ -122,6 +191,31 @@ mod tests {
             inputs.sort_unstable();
             inputs.dedup();
             assert_eq!(inputs.len(), 6);
+        }
+    }
+
+    #[test]
+    fn depthwise_connection_stays_in_the_channel() {
+        let table = Connection::Depthwise
+            .build(&[3, 3, 3], &[3, 1, 1], 6, 5)
+            .unwrap();
+        for (c, node) in table.chunks(6).enumerate() {
+            let mut inputs = node.to_vec();
+            assert!(inputs.iter().all(|&i| i as usize / 9 == c));
+            inputs.sort_unstable();
+            inputs.dedup();
+            assert_eq!(inputs.len(), 6);
+        }
+    }
+
+    #[test]
+    fn pointwise_connection_stays_at_the_pixel() {
+        let table = Connection::Pointwise
+            .build(&[8, 2, 3], &[4, 2, 3], 6, 5)
+            .unwrap();
+        for (node, inputs) in table.chunks(6).enumerate() {
+            let pixel = node % 6;
+            assert!(inputs.iter().all(|&i| i as usize % 6 == pixel));
         }
     }
 }

@@ -21,17 +21,15 @@ pub use layers::{
     AverageLut, BatchNormalization, Binarize, BinaryLut, BinaryToReal, BorderMode, Connection,
     Convolution2d, DifferentiableLut, Filter2dInfo, Filter2dKind, HardTanh, Layer, LayerError,
     LutTable, MaxPooling, ObjectReader, ObjectWriter, OptimizerAdam, Parameter, RealToBinary,
-    Sequential, Shared, device_synchronize, dump_layer, get_date_string, get_latest_path,
-    load_layer, load_models, load_networks, save_models, save_networks, verilog,
+    Sequential, Shared, UpSampling, device_synchronize, dump_layer, get_date_string,
+    get_latest_path, load_layer, load_models, load_networks, save_models, save_networks, verilog,
 };
 pub use loss::{LossMeanSquaredError, LossSigmoidCrossEntropy, LossSoftmaxCrossEntropy};
 pub use memory::{DeviceConstGuard, DeviceGuard, HostConstGuard, HostGuard, Memory, MemoryError};
 pub use metrics::{
     MetricsBinaryCategoricalAccuracy, MetricsCategoricalAccuracy, MetricsMeanSquaredError,
 };
-pub use models::{
-    AveragePooling2d, DenseAffine, ModelError, ReLU, Reshape, Sigmoid, Softmax, UpSampling2d,
-};
+pub use models::{AveragePooling2d, DenseAffine, ModelError, ReLU, Reshape, Sigmoid, Softmax};
 pub use tensor::{DType, FrameBuffer, Tensor, TensorError};
 
 #[cfg(feature = "python")]

@@ -43,6 +43,7 @@ mod pooling;
 mod random;
 mod sequential;
 mod storage;
+mod upsampling;
 pub mod verilog;
 
 pub use activation::{Binarize, HardTanh};
@@ -61,6 +62,7 @@ pub use storage::{
     dump_layer, get_date_string, get_latest_path, load_layer, load_models, load_networks,
     save_models, save_networks,
 };
+pub use upsampling::UpSampling;
 
 pub(crate) use random::Rng;
 
