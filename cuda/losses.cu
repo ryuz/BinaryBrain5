@@ -62,3 +62,81 @@ extern "C" int bb5_softmax_cross_entropy_f32(
     cudaError_t error = cudaGetLastError();
     return error == cudaSuccess ? 0 : static_cast<int>(error);
 }
+
+// BinaryBrain4 LossMeanSquaredError: dy = (y - t) * grad_scale (grad_scale =
+// 2 / (nodes * mini_batch) or 2 with reduction "sum"); the loss of each frame
+// is sum((y - t)^2 [float]) * loss_scale accumulated in double. NaN errors
+// are skipped as in the host version.
+__global__ void bb5_mse_kernel(
+    const float* y, unsigned long long y_stride, const float* t, unsigned long long t_stride,
+    float* dy, unsigned long long dy_stride, double* frame_loss,
+    unsigned long long frames, unsigned long long nodes, float grad_scale, double loss_scale)
+{
+    const unsigned long long frame =
+        static_cast<unsigned long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (frame >= frames) return;
+    double loss = 0.0;
+    for (unsigned long long node = 0; node < nodes; ++node) {
+        const float d = y[node * y_stride + frame] - t[node * t_stride + frame];
+        dy[node * dy_stride + frame] = d * grad_scale;
+        const float error = d * d;
+        if (!isnan(error)) loss += static_cast<double>(error) * loss_scale;
+    }
+    frame_loss[frame] = loss;
+}
+
+extern "C" int bb5_mean_squared_error_f32(
+    const float* y, unsigned long long y_stride, const float* t, unsigned long long t_stride,
+    float* dy, unsigned long long dy_stride, double* frame_loss,
+    unsigned long long frames, unsigned long long nodes, float grad_scale, double loss_scale)
+{
+    if (frames == 0) return 0;
+    const unsigned int block_size = 128;
+    const unsigned int grid_size =
+        static_cast<unsigned int>((frames + block_size - 1) / block_size);
+    bb5_mse_kernel<<<grid_size, block_size, 0, bb5_cuda_stream()>>>(
+        y, y_stride, t, t_stride, dy, dy_stride, frame_loss, frames, nodes, grad_scale,
+        loss_scale);
+    return static_cast<int>(cudaGetLastError());
+}
+
+// BinaryBrain4 LossSigmoidCrossEntropy: s = sigmoid(y); t > 0 adds
+// -log(max(1e-7, s)) and dy = (s - 1) / batch, otherwise -log(max(1e-7, 1 - s))
+// and dy = s / batch.
+__global__ void bb5_sigmoid_ce_kernel(
+    const float* y, unsigned long long y_stride, const float* t, unsigned long long t_stride,
+    float* dy, unsigned long long dy_stride, double* frame_loss,
+    unsigned long long frames, unsigned long long nodes, float batch)
+{
+    const unsigned long long frame =
+        static_cast<unsigned long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (frame >= frames) return;
+    double loss = 0.0;
+    for (unsigned long long node = 0; node < nodes; ++node) {
+        const float s = 1.0f / (1.0f + expf(-y[node * y_stride + frame]));
+        float d;
+        if (t[node * t_stride + frame] > 0.0f) {
+            loss -= static_cast<double>(logf(fmaxf(1.0e-7f, s)));
+            d = s - 1.0f;
+        } else {
+            loss -= static_cast<double>(logf(fmaxf(1.0e-7f, 1.0f - s)));
+            d = s;
+        }
+        dy[node * dy_stride + frame] = d / batch;
+    }
+    frame_loss[frame] = loss;
+}
+
+extern "C" int bb5_sigmoid_cross_entropy_f32(
+    const float* y, unsigned long long y_stride, const float* t, unsigned long long t_stride,
+    float* dy, unsigned long long dy_stride, double* frame_loss,
+    unsigned long long frames, unsigned long long nodes, float batch)
+{
+    if (frames == 0) return 0;
+    const unsigned int block_size = 128;
+    const unsigned int grid_size =
+        static_cast<unsigned int>((frames + block_size - 1) / block_size);
+    bb5_sigmoid_ce_kernel<<<grid_size, block_size, 0, bb5_cuda_stream()>>>(
+        y, y_stride, t, t_stride, dy, dy_stride, frame_loss, frames, nodes, batch);
+    return static_cast<int>(cudaGetLastError());
+}

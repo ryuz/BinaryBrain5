@@ -1,6 +1,8 @@
 use crate::data::MnistDataset;
-use crate::loss::LossSoftmaxCrossEntropy;
-use crate::metrics::MetricsCategoricalAccuracy;
+use crate::loss::{LossMeanSquaredError, LossSigmoidCrossEntropy, LossSoftmaxCrossEntropy};
+use crate::metrics::{
+    MetricsBinaryCategoricalAccuracy, MetricsCategoricalAccuracy, MetricsMeanSquaredError,
+};
 use crate::tensor::{DType, FrameBuffer, Tensor};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -434,65 +436,126 @@ impl PyFrameBuffer {
     }
 }
 
-#[pyclass(name = "LossSoftmaxCrossEntropy")]
-pub struct PyLossSoftmaxCrossEntropy {
-    inner: LossSoftmaxCrossEntropy,
-}
-#[pyclass(name = "MetricsCategoricalAccuracy")]
-pub struct PyMetricsCategoricalAccuracy {
-    inner: MetricsCategoricalAccuracy,
-}
-#[pymethods]
-impl PyLossSoftmaxCrossEntropy {
-    #[new]
-    fn new() -> Self {
-        Self {
-            inner: LossSoftmaxCrossEntropy::new(),
+/// BinaryBrain4 loss classes: `clear()`, `get()` and
+/// `calculate(y, t, mini_batch_size=None) -> dy`.
+macro_rules! py_loss {
+    ($py:ident, $name:literal, $ty:ty, |$args:ident| $new:expr, ($($sig:tt)*), ($($param:ident: $pty:ty),*)) => {
+        #[pyclass(name = $name)]
+        pub struct $py {
+            inner: $ty,
         }
-    }
-    fn clear(&mut self) {
-        self.inner.clear();
-    }
-    fn get(&self) -> f64 {
-        self.inner.get()
-    }
-    #[pyo3(signature = (y, target, mini_batch_size=None))]
-    fn calculate(
-        &mut self,
-        y: &PyFrameBuffer,
-        target: &PyFrameBuffer,
-        mini_batch_size: Option<usize>,
-    ) -> PyResult<PyFrameBuffer> {
-        let mini_batch_size = mini_batch_size.unwrap_or_else(|| y.inner.frame_size());
-        Ok(PyFrameBuffer {
-            inner: self
-                .inner
-                .calculate_with_mini_batch_size(&y.inner, &target.inner, mini_batch_size)
-                .map_err(convert_error)?,
-        })
-    }
+        #[pymethods]
+        impl $py {
+            #[new]
+            #[pyo3(signature = ($($sig)*))]
+            #[allow(unused_variables)]
+            fn new($($param: $pty),*) -> PyResult<Self> {
+                let $args = ($($param),*);
+                Ok(Self { inner: $new })
+            }
+            fn clear(&mut self) {
+                self.inner.clear();
+            }
+            fn get(&self) -> f64 {
+                self.inner.get()
+            }
+            #[pyo3(signature = (y, target, mini_batch_size=None))]
+            fn calculate(
+                &mut self,
+                y: &PyFrameBuffer,
+                target: &PyFrameBuffer,
+                mini_batch_size: Option<usize>,
+            ) -> PyResult<PyFrameBuffer> {
+                let mini_batch_size = mini_batch_size.unwrap_or_else(|| target.inner.frame_size());
+                Ok(PyFrameBuffer {
+                    inner: self
+                        .inner
+                        .calculate_with_mini_batch_size(&y.inner, &target.inner, mini_batch_size)
+                        .map_err(convert_error)?,
+                })
+            }
+        }
+    };
 }
 
-#[pymethods]
-impl PyMetricsCategoricalAccuracy {
-    #[new]
-    fn new() -> Self {
-        Self {
-            inner: MetricsCategoricalAccuracy::new(),
+/// BinaryBrain4 metrics classes: `clear()`, `get()`, `calculate(y, t)` and
+/// `get_metrics_string()`.
+macro_rules! py_metrics {
+    ($py:ident, $name:literal, $ty:ty, $string:literal) => {
+        #[pyclass(name = $name)]
+        pub struct $py {
+            inner: $ty,
         }
-    }
-    fn clear(&mut self) {
-        self.inner.clear();
-    }
-    fn get(&self) -> f64 {
-        self.inner.get()
-    }
-    fn calculate(&mut self, y: &PyFrameBuffer, target: &PyFrameBuffer) -> PyResult<()> {
-        self.inner
-            .calculate(&y.inner, &target.inner)
-            .map_err(convert_error)
-    }
+        #[pymethods]
+        impl $py {
+            #[new]
+            #[pyo3(signature = (dtype=None))]
+            #[allow(unused_variables)]
+            fn new(dtype: Option<&Bound<'_, PyAny>>) -> Self {
+                Self {
+                    inner: <$ty>::new(),
+                }
+            }
+            fn clear(&mut self) {
+                self.inner.clear();
+            }
+            fn get(&self) -> f64 {
+                self.inner.get()
+            }
+            fn calculate(&mut self, y: &PyFrameBuffer, target: &PyFrameBuffer) -> PyResult<()> {
+                self.inner
+                    .calculate(&y.inner, &target.inner)
+                    .map_err(convert_error)
+            }
+            fn get_metrics_string(&self) -> &'static str {
+                $string
+            }
+        }
+    };
 }
+
+py_loss!(
+    PyLossSoftmaxCrossEntropy,
+    "LossSoftmaxCrossEntropy",
+    LossSoftmaxCrossEntropy,
+    |_a| LossSoftmaxCrossEntropy::new(),
+    (dtype = None),
+    (dtype: Option<&Bound<'_, PyAny>>)
+);
+py_loss!(
+    PyLossMeanSquaredError,
+    "LossMeanSquaredError",
+    LossMeanSquaredError,
+    |a| LossMeanSquaredError::with_reduction(a.0),
+    (reduction = "mean", dtype = None),
+    (reduction: &str, dtype: Option<&Bound<'_, PyAny>>)
+);
+py_loss!(
+    PyLossSigmoidCrossEntropy,
+    "LossSigmoidCrossEntropy",
+    LossSigmoidCrossEntropy,
+    |_a| LossSigmoidCrossEntropy::new(),
+    (dtype = None),
+    (dtype: Option<&Bound<'_, PyAny>>)
+);
+py_metrics!(
+    PyMetricsCategoricalAccuracy,
+    "MetricsCategoricalAccuracy",
+    MetricsCategoricalAccuracy,
+    "accuracy"
+);
+py_metrics!(
+    PyMetricsBinaryCategoricalAccuracy,
+    "MetricsBinaryCategoricalAccuracy",
+    MetricsBinaryCategoricalAccuracy,
+    "accuracy"
+);
+py_metrics!(
+    PyMetricsMeanSquaredError,
+    "MetricsMeanSquaredError",
+    MetricsMeanSquaredError,
+    "MSE"
+);
 
 #[pymodule]
 fn binarybrain5(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -500,7 +563,11 @@ fn binarybrain5(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyMnistDataset>()?;
     m.add_class::<PyFrameBuffer>()?;
     m.add_class::<PyLossSoftmaxCrossEntropy>()?;
+    m.add_class::<PyLossMeanSquaredError>()?;
+    m.add_class::<PyLossSigmoidCrossEntropy>()?;
     m.add_class::<PyMetricsCategoricalAccuracy>()?;
+    m.add_class::<PyMetricsBinaryCategoricalAccuracy>()?;
+    m.add_class::<PyMetricsMeanSquaredError>()?;
     layers::register(m)?;
     Ok(())
 }
