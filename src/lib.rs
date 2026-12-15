@@ -18,9 +18,11 @@ pub mod losses {
 
 pub use data::{DataError, MnistDataset};
 pub use layers::{
-    AverageLut, BatchNormalization, Binarize, BinaryToReal, Connection, Convolution2d,
-    DifferentiableLut, HardTanh, Layer, LayerError, MaxPooling, OptimizerAdam, Parameter,
-    RealToBinary, Sequential, Shared, device_synchronize,
+    AverageLut, BatchNormalization, Binarize, BinaryLut, BinaryToReal, Connection, Convolution2d,
+    DifferentiableLut, Filter2dInfo, Filter2dKind, HardTanh, Layer, LayerError, LutTable,
+    MaxPooling, ObjectReader, ObjectWriter, OptimizerAdam, Parameter, RealToBinary, Sequential,
+    Shared, device_synchronize, dump_layer, get_date_string, get_latest_path, load_layer,
+    load_models, load_networks, save_models, save_networks, verilog,
 };
 pub use loss::LossSoftmaxCrossEntropy;
 pub use memory::{DeviceConstGuard, DeviceGuard, HostConstGuard, HostGuard, Memory, MemoryError};

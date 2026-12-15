@@ -89,3 +89,23 @@ Python の既定は `0.0`、C++ の既定は `0.9`。`0.0` では推論用の BN
 ミニバッチだけで決まり、テスト精度がエポックごとにばらつく原因になる。
 
 BinaryBrain5 は Python 版の既定値（`0.0`）に合わせる。
+
+### 10. `BinaryLut` の FP32 型 forward が `x != 0` で 2 値化する
+
+FP32 型の `BinaryLutN` は、入力が `0` 以外なら 1 とする。FP32 型の 2 値を
+`±1` で表す層（`RealToBinary` など、6 を参照）から入力すると、`-1` も 1 に
+なり、`BinaryLut` の出力がほぼ固定される。
+
+BinaryBrain5 は `x > 0.5` を 1 とする。0/1 の入力では BinaryBrain4 と同じ結果
+になる。
+
+### 11. LUT テーブル化（`ForwardNode`）と推論で BN の ε の扱いが違う
+
+`DifferentiableLutN::ForwardNode` は `rstd = 1/sqrt(running_var)` で ε を
+加えない。一方、通常の推論は `1/sqrt(running_var + 1e-7)` を使う。そのため
+`running_var` が非常に小さいノードでは、`BinaryLut` や Verilog に変換した結果が、
+変換前の推論と一致しない場合がある。MNIST の学習済みネットワークでは差は
+出なかった。
+
+BinaryBrain5 は、Verilog とテーブルを BinaryBrain4 と一致させるため、
+`ForwardNode` と同じく ε なしで計算する。

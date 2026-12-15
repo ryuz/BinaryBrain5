@@ -16,6 +16,8 @@ BinaryBrain5 は BinaryBrain4 の設計を Rust と PyO3 を使って再構築�
     できるコンテナ）、`MaxPooling`、`OptimizerAdam`
   - FP32: `DenseAffine`、`BatchNormalization`、`ReLU`、`Binarize`、`HardTanh`、
     `Sigmoid`、`Softmax`、`AveragePooling`、`UpSampling`、`Reshape`
+- BinaryBrain4 互換の保存・読み込み（`.bb_net`）、`BinaryLut`、Verilog 出力
+  （[docs/fpga.md](docs/fpga.md)。出力は BinaryBrain4 と同一）
 - 損失（Softmax Cross Entropy）と評価（Categorical Accuracy）
 - MNIST IDX データローダ
 - CUDA feature による GPU 実行（全 LUT 層、DenseAffine、BatchNormalization、

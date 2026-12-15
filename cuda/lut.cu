@@ -338,6 +338,26 @@ __global__ void average_lut_forward_kernel(
     y[node * y_stride + frame] = value;
 }
 
+// ---------------------------------------------------------------------------
+// BinaryLut
+// ---------------------------------------------------------------------------
+
+__global__ void binary_lut_forward_kernel(
+    const float* x, u64 x_stride, const int* table, int n,
+    const unsigned long long* lut, float* y, u64 y_stride, u64 frames)
+{
+    const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const u64 node = blockIdx.y;
+    if (frame >= frames) return;
+    int pattern = 0;
+    for (int i = 0; i < n; ++i) {
+        if (x[static_cast<u64>(table[node * n + i]) * x_stride + frame] > 0.5f) {
+            pattern |= 1 << i;
+        }
+    }
+    y[node * y_stride + frame] = static_cast<float>((lut[node] >> pattern) & 1ull);
+}
+
 __global__ void average_lut_backward_kernel(
     const float* dy, u64 dy_stride, const int* table, int n,
     float* dx, u64 dx_stride, u64 frames)
@@ -638,6 +658,16 @@ int bb5_average_lut_forward(const float* x, u64 x_stride, const int* table, int 
     if (nodes == 0 || frames == 0) return 0;
     average_lut_forward_kernel<<<grid_2d(frames, nodes), kThreads, 0, bb5_cuda_stream()>>>(
         x, x_stride, table, n, binarize, y, y_stride, frames);
+    return launch_status();
+}
+
+int bb5_binary_lut_forward(const float* x, u64 x_stride, const int* table, int n,
+                           const unsigned long long* lut, float* y, u64 y_stride, u64 nodes,
+                           u64 frames)
+{
+    if (nodes == 0 || frames == 0) return 0;
+    binary_lut_forward_kernel<<<grid_2d(frames, nodes), kThreads, 0, bb5_cuda_stream()>>>(
+        x, x_stride, table, n, lut, y, y_stride, frames);
     return launch_status();
 }
 

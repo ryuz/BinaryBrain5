@@ -6,13 +6,15 @@
 //! i.e. `x > (i + 0.5) / M` (computed in BinaryBrain4's operation order). `BinaryToReal` averages each group of `M`
 //! consecutive frames back into one frame and spreads the gradient as `dy / M`.
 
+use super::object::{self, ObjectReader, ObjectWriter};
 use super::parallel::{SharedMut, for_frame_ranges};
-use super::{Layer, LayerError, require_f32};
+use super::{Layer, LayerError, node_size, require_f32};
 use crate::tensor::{DType, FrameBuffer};
 
 pub struct RealToBinary {
     frame_modulation_size: usize,
     input_range: (f32, f32),
+    bit_dtype: bool,
     input_shape: Vec<usize>,
     saved_frames: Option<usize>,
 }
@@ -27,6 +29,7 @@ impl RealToBinary {
         Ok(Self {
             frame_modulation_size,
             input_range: (0.0, 1.0),
+            bit_dtype: false,
             input_shape: Vec::new(),
             saved_frames: None,
         })
@@ -34,6 +37,13 @@ impl RealToBinary {
 
     pub fn frame_modulation_size(&self) -> usize {
         self.frame_modulation_size
+    }
+
+    /// BinaryBrain4 data type of the binary output (`BIT` when `true`), used
+    /// for the object name in serialization.
+    pub fn with_bit_dtype(mut self, bit: bool) -> Self {
+        self.bit_dtype = bit;
+        self
     }
 
     /// Input value range mapped to `[0, 1]` (BinaryBrain4's
@@ -165,10 +175,69 @@ impl Layer for RealToBinary {
         })??;
         Ok(grad_input)
     }
+
+    fn dump_object(&self, w: &mut ObjectWriter) -> Result<(), LayerError> {
+        w.header(&format!(
+            "RealToBinary_{}_fp32",
+            object::binary_type_name(self.bit_dtype)
+        ));
+        w.i64(1);
+        w.model_base("");
+        w.bool(true); // binary_mode
+        let depth = self.input_shape.first().copied().unwrap_or(0);
+        w.indices(&self.input_shape); // x_node_shape
+        w.indices(&self.input_shape); // y_node_shape (depth_modulation_size = 1)
+        w.index(node_size(&self.input_shape).checked_div(depth).unwrap_or(0)); // point_size
+        w.index(depth); // x_depth_size
+        w.index(depth); // y_depth_size
+        w.index(self.frame_modulation_size);
+        w.index(1); // depth_modulation_size
+        w.bool(false); // framewise
+        w.f32(self.input_range.0);
+        w.f32(self.input_range.1);
+        w.bool(false); // value_generator
+        Ok(())
+    }
+
+    fn load_object(&mut self, r: &mut ObjectReader<'_>) -> Result<(), LayerError> {
+        let bit = object::parse_binary_name(&r.header()?, "RealToBinary_")?;
+        r.version(&[1])?;
+        r.model_base()?;
+        r.bool()?; // binary_mode
+        let input_shape = r.indices()?;
+        r.indices()?;
+        r.index()?;
+        r.index()?;
+        r.index()?;
+        let frame_modulation_size = r.index()?;
+        let depth_modulation_size = r.index()?;
+        let framewise = r.bool()?;
+        let lo = r.f32()?;
+        let hi = r.f32()?;
+        let has_value_generator = r.bool()?;
+        if depth_modulation_size != 1 || framewise || has_value_generator {
+            return Err(LayerError::InvalidParameter(
+                "RealToBinary object: depth modulation, framewise and value generators \
+                 are not supported"
+                    .into(),
+            ));
+        }
+        if frame_modulation_size == 0 || hi <= lo {
+            return Err(LayerError::InvalidParameter(
+                "RealToBinary object: invalid parameters".into(),
+            ));
+        }
+        self.bit_dtype = bit;
+        self.frame_modulation_size = frame_modulation_size;
+        self.input_range = (lo, hi);
+        self.input_shape = input_shape;
+        Ok(())
+    }
 }
 
 pub struct BinaryToReal {
     frame_integration_size: usize,
+    bit_dtype: bool,
     input_shape: Vec<usize>,
     saved_frames: Option<usize>,
 }
@@ -182,9 +251,17 @@ impl BinaryToReal {
         }
         Ok(Self {
             frame_integration_size,
+            bit_dtype: false,
             input_shape: Vec::new(),
             saved_frames: None,
         })
+    }
+
+    /// BinaryBrain4 data type of the binary input (`BIT` when `true`), used
+    /// for the object name in serialization.
+    pub fn with_bit_dtype(mut self, bit: bool) -> Self {
+        self.bit_dtype = bit;
+        self
     }
 }
 
@@ -291,6 +368,48 @@ impl Layer for BinaryToReal {
             })
         })??;
         Ok(grad_input)
+    }
+
+    fn dump_object(&self, w: &mut ObjectWriter) -> Result<(), LayerError> {
+        w.header(&format!(
+            "BinaryToReal_{}_fp32",
+            object::binary_type_name(self.bit_dtype)
+        ));
+        w.i64(1);
+        w.model_base("");
+        w.bool(false); // host_only
+        w.bool(true); // binary_mode
+        w.index(self.frame_integration_size);
+        w.index(1); // depth_integration_size
+        w.indices(&self.input_shape);
+        w.indices(&self.input_shape);
+        Ok(())
+    }
+
+    fn load_object(&mut self, r: &mut ObjectReader<'_>) -> Result<(), LayerError> {
+        let bit = object::parse_binary_name(&r.header()?, "BinaryToReal_")?;
+        r.version(&[1])?;
+        r.model_base()?;
+        r.bool()?; // host_only
+        r.bool()?; // binary_mode
+        let frame_integration_size = r.index()?;
+        let depth_integration_size = r.index()?;
+        let input_shape = r.indices()?;
+        let output_shape = r.indices()?;
+        if depth_integration_size > 1 || node_size(&input_shape) != node_size(&output_shape) {
+            return Err(LayerError::InvalidParameter(
+                "BinaryToReal object: depth integration is not supported".into(),
+            ));
+        }
+        if frame_integration_size == 0 {
+            return Err(LayerError::InvalidParameter(
+                "BinaryToReal object: frame_integration_size must be nonzero".into(),
+            ));
+        }
+        self.bit_dtype = bit;
+        self.frame_integration_size = frame_integration_size;
+        self.input_shape = input_shape;
+        Ok(())
     }
 }
 

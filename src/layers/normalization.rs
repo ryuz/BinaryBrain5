@@ -15,6 +15,7 @@
 //! On the GPU the parameters and statistics stay on the device; the host
 //! copies are refreshed when they are read or the layer runs on the host.
 
+use super::object::{ObjectReader, ObjectWriter};
 use super::{Layer, LayerError, Parameter, node_size, require_f32};
 use crate::tensor::{DType, FrameBuffer};
 
@@ -535,5 +536,51 @@ impl Layer for BatchNormalization {
                 grad: &mut self.dbeta,
             });
         }
+    }
+
+    fn dump_object(&self, w: &mut ObjectWriter) -> Result<(), LayerError> {
+        w.header("BatchNormalization_fp32");
+        w.i64(1);
+        w.activation_base(&self.input_shape);
+        w.bool(false); // bypass
+        w.bool(false); // host_only
+        w.bool(false); // host_simd
+        w.bool(self.fix_gamma);
+        w.bool(self.fix_beta);
+        w.f32(self.momentum);
+        w.f32(self.init_gamma);
+        w.f32(self.init_beta);
+        w.tensor_any_f32(&self.input_shape, &self.gamma()?);
+        w.tensor_any_f32(&self.input_shape, &self.beta()?);
+        w.tensor_f32(&self.input_shape, &self.running_mean()?);
+        w.tensor_f32(&self.input_shape, &self.running_var()?);
+        Ok(())
+    }
+
+    fn load_object(&mut self, r: &mut ObjectReader<'_>) -> Result<(), LayerError> {
+        r.expect_header(&["BatchNormalization_fp32"])?;
+        r.version(&[1])?;
+        let shape = r.activation_base()?;
+        r.bool()?; // bypass
+        r.bool()?; // host_only
+        r.bool()?; // host_simd
+        let fix_gamma = r.bool()?;
+        let fix_beta = r.bool()?;
+        let momentum = r.f32()?;
+        let init_gamma = r.f32()?;
+        let init_beta = r.f32()?;
+        let (_, gamma) = r.tensor_any_f32()?;
+        let (_, beta) = r.tensor_any_f32()?;
+        let (_, mean) = r.tensor_f32()?;
+        let (_, var) = r.tensor_f32()?;
+        self.momentum = momentum;
+        self.init_gamma = init_gamma;
+        self.init_beta = init_beta;
+        self.fix_gamma = fix_gamma;
+        self.fix_beta = fix_beta;
+        self.input_shape.clear();
+        self.set_input_shape(&shape)?;
+        self.set_gamma_beta(&gamma, &beta)?;
+        self.set_running_stats(&mean, &var)
     }
 }

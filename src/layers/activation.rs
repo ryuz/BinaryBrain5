@@ -3,6 +3,7 @@
 //! Both use BinaryBrain4's hard-tanh backward: the gradient passes where
 //! `hardtanh_min < x < hardtanh_max` and is zero elsewhere.
 
+use super::object::{ObjectReader, ObjectWriter};
 use super::{Layer, LayerError, require_f32};
 use crate::tensor::{DType, FrameBuffer};
 
@@ -209,6 +210,44 @@ impl Layer for Binarize {
             .ok_or(LayerError::NoForwardState("Binarize"))?;
         hardtanh_backward(&input, grad_output, self.hardtanh_min, self.hardtanh_max)
     }
+
+    /// BinaryBrain4 format: `binary_low` / `binary_high` are not saved
+    /// (BinaryBrain4 keeps them out of the object); the `bit` type name
+    /// stands for the `0` / `1` levels.
+    fn dump_object(&self, w: &mut ObjectWriter) -> Result<(), LayerError> {
+        let bit = self.levels() == (0.0, 1.0);
+        w.header(if bit {
+            "Binarize_bit_fp32"
+        } else {
+            "Binarize_fp32_fp32"
+        });
+        w.binarize_base(
+            &self.input_shape,
+            self.binary_th,
+            self.hardtanh_min,
+            self.hardtanh_max,
+        );
+        Ok(())
+    }
+
+    fn load_object(&mut self, r: &mut ObjectReader<'_>) -> Result<(), LayerError> {
+        let name = r.expect_header(&["Binarize_bit_fp32", "Binarize_fp32_fp32"])?;
+        let (shape, th, min, max) = r.binarize_base()?;
+        if min >= max {
+            return Err(LayerError::InvalidParameter(
+                "Binarize object: hardtanh_min must be less than hardtanh_max".into(),
+            ));
+        }
+        if name == "Binarize_bit_fp32" {
+            self.binary_low = 0.0;
+            self.binary_high = 1.0;
+        }
+        self.input_shape = shape;
+        self.binary_th = th;
+        self.hardtanh_min = min;
+        self.hardtanh_max = max;
+        Ok(())
+    }
 }
 
 /// Hard-tanh activation: `y = clamp(x, hardtanh_min, hardtanh_max)`
@@ -303,5 +342,33 @@ impl Layer for HardTanh {
             .take()
             .ok_or(LayerError::NoForwardState("HardTanh"))?;
         hardtanh_backward(&input, grad_output, self.hardtanh_min, self.hardtanh_max)
+    }
+
+    fn dump_object(&self, w: &mut ObjectWriter) -> Result<(), LayerError> {
+        w.header("HardTanh_fp32_fp32");
+        w.i64(1);
+        w.binarize_base(&self.input_shape, 0.0, self.hardtanh_min, self.hardtanh_max);
+        w.bool(false); // binary_mode
+        Ok(())
+    }
+
+    fn load_object(&mut self, r: &mut ObjectReader<'_>) -> Result<(), LayerError> {
+        r.expect_header(&["HardTanh_fp32_fp32"])?;
+        r.version(&[1])?;
+        let (shape, _, min, max) = r.binarize_base()?;
+        if r.bool()? {
+            return Err(LayerError::InvalidParameter(
+                "HardTanh object: binary_mode is not supported".into(),
+            ));
+        }
+        if min >= max {
+            return Err(LayerError::InvalidParameter(
+                "HardTanh object: hardtanh_min must be less than hardtanh_max".into(),
+            ));
+        }
+        self.input_shape = shape;
+        self.hardtanh_min = min;
+        self.hardtanh_max = max;
+        Ok(())
     }
 }

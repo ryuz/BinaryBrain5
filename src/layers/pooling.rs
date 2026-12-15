@@ -13,8 +13,9 @@
 //!   `0` the gradient is dropped.
 
 use super::differentiable_lut::zeroed;
+use super::object::{self, ObjectReader, ObjectWriter};
 use super::parallel::{SharedMut, for_frame_ranges};
-use super::{Layer, LayerError, require_f32};
+use super::{Filter2dInfo, Filter2dKind, Layer, LayerError, require_f32};
 use crate::tensor::{DType, FrameBuffer};
 
 pub struct MaxPooling {
@@ -232,5 +233,62 @@ impl Layer for MaxPooling {
             })
         })???;
         Ok(grad_input)
+    }
+
+    fn filter2d(&self) -> Option<Filter2dInfo> {
+        if self.input_shape.len() != 3 {
+            return None;
+        }
+        let (c, _, _, oh, ow) = self.dims();
+        Some(Filter2dInfo {
+            kind: Filter2dKind::MaxPooling,
+            input_shape: self.input_shape.clone(),
+            output_shape: vec![c, oh, ow],
+            filter_h: self.filter_h,
+            filter_w: self.filter_w,
+        })
+    }
+
+    fn dump_object(&self, w: &mut ObjectWriter) -> Result<(), LayerError> {
+        w.header(&format!(
+            "MaxPooling_{}_fp32",
+            object::binary_type_name(self.binary)
+        ));
+        w.i64(1);
+        w.model_base("");
+        w.bool(false); // host_only
+        w.index(self.filter_h);
+        w.index(self.filter_w);
+        let (c, h, wd, oh, ow) = if self.input_shape.len() == 3 {
+            self.dims()
+        } else {
+            (0, 0, 0, 0, 0)
+        };
+        for value in [c, h, wd, c, oh, ow] {
+            w.index(value);
+        }
+        Ok(())
+    }
+
+    fn load_object(&mut self, r: &mut ObjectReader<'_>) -> Result<(), LayerError> {
+        let binary = object::parse_binary_name(&r.header()?, "MaxPooling_")?;
+        r.version(&[1])?;
+        r.model_base()?;
+        r.bool()?; // host_only
+        let (fh, fw) = (r.index()?, r.index()?);
+        let (c, h, w) = (r.index()?, r.index()?, r.index()?);
+        for _ in 0..3 {
+            r.index()?;
+        }
+        if fh == 0 || fw == 0 {
+            return Err(LayerError::InvalidParameter(
+                "MaxPooling object: filter size must be nonzero".into(),
+            ));
+        }
+        self.filter_h = fh;
+        self.filter_w = fw;
+        self.binary = binary;
+        self.input_shape = if c > 0 { vec![c, h, w] } else { Vec::new() };
+        Ok(())
     }
 }

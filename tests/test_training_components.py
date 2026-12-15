@@ -143,3 +143,76 @@ def test_binarize_and_hardtanh():
     assert bit.forward(x, train=False).to_numpy().ravel().tolist() == [0.0, 0.0, 1.0, 1.0]
     hardtanh = bb.HardTanh()
     assert hardtanh.forward(x, train=False).to_numpy().ravel().tolist() == [-1.0, 0.0, 0.5, 1.0]
+
+
+def _small_lut_net(seed=1):
+    net = bb.Sequential([
+        bb.DifferentiableLut([12], seed=seed),
+        bb.DifferentiableLut([6], N=4, seed=seed),
+        bb.DifferentiableLut([2], seed=seed),
+    ])
+    net.set_input_shape([16])
+    return net
+
+
+def _binary_inputs(frames=32, seed=0):
+    rng = np.random.default_rng(seed)
+    return (rng.random((frames, 16)) > 0.5).astype(np.float32)
+
+
+def test_dumps_and_loads_restore_the_network():
+    x = fb(_binary_inputs())
+    source = _small_lut_net(seed=1)
+    source.forward(x, train=True)
+    data = source.dumps()
+    target = _small_lut_net(seed=2)
+    assert target.loads(data + b"rest") == b"rest"
+    assert target.dumps() == data
+    assert np.array_equal(source.forward(x, train=False).to_numpy(),
+                          target.forward(x, train=False).to_numpy())
+
+
+def test_sequential_indexing():
+    net = _small_lut_net()
+    assert len(net) == 3
+    assert isinstance(net[0], bb.DifferentiableLut)
+    assert net[-1].output_shape == [2]
+    assert len(list(net)) == 3
+
+
+def test_binary_lut_reproduces_differentiable_lut():
+    net = _small_lut_net()
+    x = fb(_binary_inputs(64))
+    expected = net.forward(x, train=False).to_numpy()
+    luts = bb.Sequential([bb.BinaryLut.from_sparse_model(layer) for layer in net])
+    assert np.array_equal(luts.forward(x, train=False).to_numpy(), expected)
+    imported = bb.BinaryLut([12], input_shape=[16])
+    imported.import_layer(net[0])
+    assert imported.get_node_connection_index(3, 1) == net[0].get_node_connection_index(3, 1)
+
+
+def test_save_and_load_networks(tmp_path=None):
+    import tempfile
+    path = tmp_path or tempfile.mkdtemp()
+    net = _small_lut_net(seed=1)
+    name = bb.save_networks(str(path), net, backups=2)
+    assert bb.get_latest_path(str(path)).endswith(name)
+    other = _small_lut_net(seed=2)
+    assert bb.load_networks(str(path), other)
+    assert other.dumps() == net.dumps()
+    assert not bb.load_networks(str(path), other, name="missing", verbose=False)
+
+
+def test_verilog_export():
+    net = _small_lut_net()
+    text = bb.make_verilog_lut_layers("LutNet", net)
+    assert "module LutNet\n" in text
+    assert text.count("module LutNet_sub") == 6  # stream wrapper + base per layer
+    rtl = bb.make_verilog_lut_layers("LutNet", net, device="RTL")
+    assert "bb_lut" in rtl
+    import io
+    f = io.StringIO()
+    bb.dump_verilog_readmemb_image_classification(
+        f, [(np.array([[0.0, 0.9], [1.0, 0.2]], dtype=np.float32), np.array([3, 1]))],
+        class_digits=4)
+    assert f.getvalue() == "0011_10\n0001_01\n"

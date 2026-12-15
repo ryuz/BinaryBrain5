@@ -7,9 +7,10 @@
 //! Backward passes `dy / n` to every input.
 
 use super::differentiable_lut::zeroed;
+use super::object::{self, ObjectReader, ObjectWriter};
 use super::parallel::{SharedMut, for_frame_ranges, tiles};
 use super::random::Rng;
-use super::{Connection, Layer, LayerError, node_size, require_f32};
+use super::{Connection, Layer, LayerError, LutTable, node_size, require_f32};
 use crate::tensor::{DType, FrameBuffer};
 
 pub struct AverageLut {
@@ -19,6 +20,7 @@ pub struct AverageLut {
     connection: Connection,
     binarize: bool,
     seed: u64,
+    bit_dtype: bool,
     input_table: Vec<u32>,
     saved_frames: Option<usize>,
     #[cfg(feature = "cuda")]
@@ -41,6 +43,7 @@ impl AverageLut {
             connection: Connection::Serial,
             binarize: true,
             seed: 1,
+            bit_dtype: false,
             input_table: Vec::new(),
             saved_frames: None,
             #[cfg(feature = "cuda")]
@@ -68,6 +71,13 @@ impl AverageLut {
 
     pub fn with_seed(mut self, seed: u64) -> Self {
         self.seed = seed;
+        self
+    }
+
+    /// BinaryBrain4 data type of the binary signal (`BIT` when `true`), used
+    /// for the object name in serialization.
+    pub fn with_bit_dtype(mut self, bit: bool) -> Self {
+        self.bit_dtype = bit;
         self
     }
 
@@ -240,5 +250,86 @@ impl Layer for AverageLut {
             })
         })??;
         Ok(grad_input)
+    }
+
+    /// BinaryBrain4 `AverageLut::GetLutTable`: `1` when more inputs are `1`
+    /// than `0`.
+    fn lut_table(&self) -> Result<Option<LutTable>, LayerError> {
+        if self.input_shape.is_empty() {
+            return Err(LayerError::InvalidParameter(
+                "AverageLut: set the input shape before reading the LUT table".into(),
+            ));
+        }
+        let n = self.n;
+        if n > 6 {
+            return Err(LayerError::InvalidParameter(
+                "AverageLut: LUT tables need N <= 6".into(),
+            ));
+        }
+        let size = 1usize << n;
+        let row: Vec<bool> = (0..size)
+            .map(|pattern| 2 * (pattern as u32).count_ones() as usize > n)
+            .collect();
+        Ok(Some(LutTable {
+            input_shape: self.input_shape.clone(),
+            output_shape: self.output_shape.clone(),
+            n,
+            connections: self.input_table.iter().map(|&c| c as usize).collect(),
+            table: (0..self.output_node_size())
+                .flat_map(|_| row.iter().copied())
+                .collect(),
+        }))
+    }
+
+    fn dump_object(&self, w: &mut ObjectWriter) -> Result<(), LayerError> {
+        w.header(&format!(
+            "AverageLut_{}_fp32",
+            object::binary_type_name(self.bit_dtype)
+        ));
+        w.i64(1);
+        w.model_base("");
+        w.i32(self.n as i32);
+        w.bool(false); // host_only
+        w.string(self.connection.name());
+        w.indices(&self.input_shape);
+        w.indices(&self.output_shape);
+        w.bool(false); // binarize_input
+        w.bool(self.binarize);
+        let table: Vec<i32> = self.input_table.iter().map(|&c| c as i32).collect();
+        w.tensor_i32(&[self.output_node_size(), self.n], &table);
+        Ok(())
+    }
+
+    fn load_object(&mut self, r: &mut ObjectReader<'_>) -> Result<(), LayerError> {
+        let name = r.header()?;
+        let bit = object::parse_binary_name(&name, "AverageLut_")?;
+        r.version(&[1])?;
+        r.model_base()?;
+        let n = r.i32()?;
+        r.bool()?; // host_only
+        let connection = r.string()?;
+        let input_shape = r.indices()?;
+        let output_shape = r.indices()?;
+        r.bool()?; // binarize_input
+        let binarize = r.bool()?;
+        let (_, table) = r.tensor_i32()?;
+        object::check_shape("AverageLut output", &self.output_shape, &output_shape)?;
+        if n <= 0 || table.len() != node_size(&output_shape) * n as usize {
+            return Err(LayerError::InvalidParameter(
+                "AverageLut object: connection table size mismatch".into(),
+            ));
+        }
+        self.n = n as usize;
+        self.connection = Connection::parse(&connection)?;
+        self.output_shape = output_shape;
+        self.input_shape = input_shape;
+        self.binarize = binarize;
+        self.bit_dtype = bit;
+        self.input_table = table.iter().map(|&c| c as u32).collect();
+        #[cfg(feature = "cuda")]
+        {
+            self.device_table = None;
+        }
+        Ok(())
     }
 }

@@ -9,6 +9,8 @@ BinaryBrain5 の層は、BinaryBrain4 と同じモデルインターフェース
 など）である。
 
 実装は `src/layers/`（コンテナ・LUT 層・Adam）と `src/models/`（FP32 層）。
+保存・読み込み（BinaryBrain4 の `.bb_net` 形式）と Verilog 出力は
+[fpga.md](fpga.md) を参照。
 
 ## 層の一覧
 
@@ -20,6 +22,7 @@ BinaryBrain5 の層は、BinaryBrain4 と同じモデルインターフェース
 | `AverageLut` | `AverageLut` | 2 値化時は厳密な多数決（同数は 0。BIT 型と同じ）。backward は `dy/N` |
 | `RealToBinary` | `RealToBinary` | 変調フレーム `f` は `(x - f/M)*M > 0.5`（= `x > (f+0.5)/M`）。`input_range_lo/hi` 対応 |
 | `BinaryToReal` | `BinaryToReal` | `M` フレームの平均。backward は `dy/M` |
+| `BinaryLut` | `BinaryLutN` | 推論用の 2 値 LUT。学習済み `DifferentiableLut` / `AverageLut` からテーブルを取り込む（[fpga.md](fpga.md)） |
 
 ### 汎用の層・コンテナ
 

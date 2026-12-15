@@ -14,8 +14,11 @@
 | Loss / Metrics | Softmax Cross Entropy、Categorical Accuracy（CPU/CUDA） |
 | データローダ | MNIST IDX / gzip IDX の Rust/Python 読み込みを実装 |
 | Python / NumPy | PyO3/maturin と NumPy 変換。`bb.DType` は BinaryBrain4 と同じ値 |
-| その他の層（BinaryLutN、StochasticLut、Dropout など） | 未実装 |
-| 保存、Verilog/HLS、PyTorch/DLPack | 未実装 |
+| BinaryLut | 推論用 LUT（N=1〜6）。`import_layer` / `from_sparse_model` のテーブルは BinaryBrain4 とバイト単位で一致。CPU/CUDA |
+| 保存・読み込み | BinaryBrain4 の `.bb_net` 形式（`save_networks` / `load_networks` / `dumps` / `loads`）。上記の全層で相互に読み書きでき、書き戻しはバイト単位で一致（[fpga.md](fpga.md)） |
+| Verilog 出力 | `make_verilog_lut_layers` / `make_verilog_lut_cnv_layers` / `$readmemb` データ。出力は BinaryBrain4 と同一文字列。RTL シミュレーションで推論と一致を確認 |
+| その他の層（StochasticLut、Dropout など） | 未実装 |
+| HLS 出力、PyTorch/DLPack | 未実装 |
 
 BinaryBrain4 の不具合と型による不整合は [binarybrain4-issues.md](binarybrain4-issues.md)
 にまとめている。
