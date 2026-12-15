@@ -6,7 +6,7 @@
 | DataType | BIT/BINARY、浮動小数、整数を実装。LUT 層は `bin_dtype=BIT` で BIT フレームバッファを受け渡す（GPU は BIT のまま計算） |
 | 層 API | BinaryBrain4 と同じモデルインターフェース（`set_input_shape`、`forward(x, train)`、`backward`、`get_parameters`/`get_gradients`、`OptimizerAdam.set_variables`）。LUT 層と FP32 層を同じ `Sequential` に混在可能（[layers.md](layers.md)） |
 | LUT ネットワーク | DifferentiableLut（BN・2 値化）、AverageLut、RealToBinary、BinaryToReal を BinaryBrain4 と同じ数値仕様で CPU/CUDA 実装。BinaryBrain4 と数値比較済み |
-| Convolution2d / MaxPooling / Sequential | BinaryBrain4 と同じコンテナ型 Convolution2d（`padding="valid"` のみ）。MaxPooling は FP32 型・BIT 型の backward を `fw_dtype` で切り替え。CPU/CUDA |
+| Convolution2d / MaxPooling / Sequential | BinaryBrain4 と同じコンテナ型 Convolution2d（`padding="valid"` / `"same"`、境界モード 5 種、`border_value`。BinaryBrain4 の stride ≥ 2 の backward などの不具合は直した実装。[binarybrain4-issues.md](binarybrain4-issues.md) の 14〜16）。MaxPooling は FP32 型・BIT 型の backward を `fw_dtype` で切り替え。CPU/CUDA |
 | DenseAffine / ReLU | CPU/CUDA。DenseAffine の初期化方式は BinaryBrain4 と同じ（乱数系列は異なる） |
 | BatchNormalization / Binarize / HardTanh | CPU/CUDA。BinaryBrain4 と数値比較済み（BatchNormalization は相対誤差 1e-6 以下、Binarize・HardTanh は完全一致） |
 | Sigmoid / Softmax / AveragePooling / UpSampling / Reshape | CPU（CUDA 入力は host で計算） |

@@ -49,7 +49,7 @@ pub use activation::{Binarize, HardTanh};
 pub use average_lut::AverageLut;
 pub use binary_lut::{BinaryLut, LutTable};
 pub use connection::Connection;
-pub use convolution::Convolution2d;
+pub use convolution::{BorderMode, Convolution2d};
 pub use differentiable_lut::DifferentiableLut;
 pub use modulation::{BinaryToReal, RealToBinary};
 pub use normalization::BatchNormalization;

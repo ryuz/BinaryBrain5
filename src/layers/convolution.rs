@@ -5,7 +5,8 @@
 //! `f * (oh * ow) + oy * ow + ox` with node shape `[channels, fh, fw]`
 //! (node `(c * fh + fy) * fw + fx`). The sub network output nodes become the
 //! output channels (col2im): output node shape `[out_channels, oh, ow]`.
-//! Only `"valid"` padding is supported, like BinaryBrain4's default.
+//! Padding is `"valid"` (default) or `"same"` with BinaryBrain4's border
+//! modes (`reflect_101` by default).
 
 use super::differentiable_lut::zeroed;
 use super::object::{self, ObjectReader, ObjectWriter};
@@ -16,6 +17,133 @@ use super::{
 };
 use crate::tensor::{DType, FrameBuffer};
 
+/// BinaryBrain4 border mode of `"same"` padding (`BB_BORDER_*` values).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BorderMode {
+    Constant = 0,
+    Reflect = 1,
+    Reflect101 = 2,
+    Replicate = 3,
+    Wrap = 4,
+}
+
+impl BorderMode {
+    /// BinaryBrain4 names; unknown names are `constant`, as BinaryBrain4.
+    pub fn from_name(name: &str) -> Self {
+        match name {
+            "reflect" => Self::Reflect,
+            "reflect_101" => Self::Reflect101,
+            "replicate" => Self::Replicate,
+            "wrap" => Self::Wrap,
+            _ => Self::Constant,
+        }
+    }
+
+    fn from_i32(value: i32) -> Self {
+        match value {
+            1 => Self::Reflect,
+            2 => Self::Reflect101,
+            3 => Self::Replicate,
+            4 => Self::Wrap,
+            _ => Self::Constant,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn map_for_test(
+        self,
+        x: isize,
+        y: isize,
+        w: isize,
+        h: isize,
+    ) -> Option<(isize, isize)> {
+        self.map(x, y, w, h)
+    }
+
+    /// Maps an outside position into the image; `None` for the constant border.
+    fn map(self, mut x: isize, mut y: isize, w: isize, h: isize) -> Option<(isize, isize)> {
+        match self {
+            Self::Constant => return None,
+            Self::Reflect => {
+                if x < 0 {
+                    x = -x - 1;
+                }
+                if y < 0 {
+                    y = -y - 1;
+                }
+                if x >= w {
+                    x = (w - 1) - (x - w);
+                }
+                if y >= h {
+                    y = (h - 1) - (y - h);
+                }
+            }
+            Self::Reflect101 => {
+                if x < 0 {
+                    x = -x;
+                }
+                if y < 0 {
+                    y = -y;
+                }
+                if x >= w {
+                    x = (w - 2) - (x - w);
+                }
+                if y >= h {
+                    y = (h - 2) - (y - h);
+                }
+            }
+            Self::Replicate => {
+                x = x.clamp(0, w - 1);
+                y = y.clamp(0, h - 1);
+            }
+            Self::Wrap => {
+                if x < 0 {
+                    x += w;
+                }
+                if y < 0 {
+                    y += h;
+                }
+                if x >= w {
+                    x -= w;
+                }
+                if y >= h {
+                    y -= h;
+                }
+            }
+        }
+        Some((x, y))
+    }
+}
+
+/// Window geometry of the im2col (shared with the worker threads).
+#[derive(Clone, Copy)]
+struct Window {
+    h: isize,
+    w: isize,
+    ow: usize,
+    sy: usize,
+    sx: usize,
+    off_y: isize,
+    off_x: isize,
+    border_mode: BorderMode,
+}
+
+impl Window {
+    /// Input node read by column `(c, fy, fx)` at output pixel `pixel`;
+    /// `None` for the constant border.
+    #[inline]
+    fn source(&self, c: usize, fy: usize, fx: usize, pixel: usize) -> Option<usize> {
+        let iy = ((pixel / self.ow) * self.sy) as isize - self.off_y + fy as isize;
+        let ix = ((pixel % self.ow) * self.sx) as isize - self.off_x + fx as isize;
+        let (ix, iy) = if iy < 0 || iy >= self.h || ix < 0 || ix >= self.w {
+            self.border_mode.map(ix, iy, self.w, self.h)?
+        } else {
+            (ix, iy)
+        };
+        Some((c * self.h as usize + iy as usize) * self.w as usize + ix as usize)
+    }
+}
+
 pub struct Convolution2d {
     layer: Box<dyn Layer>,
     filter_h: usize,
@@ -23,6 +151,9 @@ pub struct Convolution2d {
     stride_y: usize,
     stride_x: usize,
     bit_dtype: bool,
+    padding_same: bool,
+    border_mode: BorderMode,
+    border_value: f32,
     input_shape: Vec<usize>,
     output_channels: usize,
     output_h: usize,
@@ -58,6 +189,9 @@ impl Convolution2d {
             stride_y,
             stride_x,
             bit_dtype: false,
+            padding_same: false,
+            border_mode: BorderMode::Reflect101,
+            border_value: 0.0,
             input_shape: Vec::new(),
             output_channels: 0,
             output_h: 0,
@@ -71,6 +205,55 @@ impl Convolution2d {
     pub fn with_bit_dtype(mut self, bit: bool) -> Self {
         self.bit_dtype = bit;
         self
+    }
+
+    /// BinaryBrain4 `padding`: `"valid"` or `"same"` (output size
+    /// `ceil(input / stride)`, window offset `(filter - 1) / 2`); outside
+    /// pixels follow `border_mode` (`border_value` for the constant border).
+    pub fn with_padding(
+        mut self,
+        padding: &str,
+        border_mode: BorderMode,
+        border_value: f32,
+    ) -> Result<Self, LayerError> {
+        self.padding_same = match padding {
+            "valid" => false,
+            "same" => true,
+            other => {
+                return Err(LayerError::InvalidParameter(format!(
+                    "padding must be \"valid\" or \"same\", got {other:?}"
+                )));
+            }
+        };
+        self.border_mode = border_mode;
+        self.border_value = border_value;
+        Ok(self)
+    }
+
+    /// Window offset `(y, x)` of the padding.
+    fn offsets(&self) -> (isize, isize) {
+        if self.padding_same {
+            (
+                (self.filter_h as isize - 1) / 2,
+                (self.filter_w as isize - 1) / 2,
+            )
+        } else {
+            (0, 0)
+        }
+    }
+
+    fn window(&self) -> Window {
+        let (off_y, off_x) = self.offsets();
+        Window {
+            h: self.input_shape[1] as isize,
+            w: self.input_shape[2] as isize,
+            ow: self.output_w,
+            sy: self.stride_y,
+            sx: self.stride_x,
+            off_y,
+            off_x,
+            border_mode: self.border_mode,
+        }
     }
 
     pub fn layer(&self) -> &dyn Layer {
@@ -94,6 +277,7 @@ impl Convolution2d {
         let (fh, fw) = (self.filter_h, self.filter_w);
         let (oh, ow) = (self.output_h, self.output_w);
         let (sy, sx) = (self.stride_y, self.stride_x);
+        let (off_y, off_x) = self.offsets();
         let pixels = oh * ow;
         let frames = input.frame_size() * pixels;
         #[cfg(feature = "cuda")]
@@ -119,6 +303,10 @@ impl Convolution2d {
                     ow as u64,
                     sy as u64,
                     sx as u64,
+                    off_y as i64,
+                    off_x as i64,
+                    self.border_mode as i32,
+                    self.border_value,
                     input.frame_size() as u64,
                 )
             })?;
@@ -127,6 +315,7 @@ impl Convolution2d {
         let bit_output = input.is_bit();
         let input = &f32_input(input)?;
         let col = FrameBuffer::new(frames, self.col_shape(), DType::F32, true)?;
+        let (window, border_value) = (self.window(), self.border_value);
         input.with_f32_host(|x, x_stride| {
             col.with_f32_host_mut(true, |y, y_stride| {
                 let y = SharedMut(y.as_mut_ptr());
@@ -137,16 +326,12 @@ impl Convolution2d {
                                 let col_node = (c * fh + fy) * fw + fx;
                                 for frame in range.clone() {
                                     let (input_frame, pixel) = (frame / pixels, frame % pixels);
-                                    let iy = (pixel / ow) * sy + fy;
-                                    let ix = (pixel % ow) * sx + fx;
-                                    let node = (c * h + iy) * w + ix;
-                                    // SAFETY: each worker writes its own frame range.
-                                    unsafe {
-                                        y.write(
-                                            col_node * y_stride + frame,
-                                            x[node * x_stride + input_frame],
-                                        )
+                                    let value = match window.source(c, fy, fx, pixel) {
+                                        Some(node) => x[node * x_stride + input_frame],
+                                        None => border_value,
                                     };
+                                    // SAFETY: each worker writes its own frame range.
+                                    unsafe { y.write(col_node * y_stride + frame, value) };
                                 }
                             }
                         }
@@ -170,6 +355,7 @@ impl Convolution2d {
         let (fh, fw) = (self.filter_h, self.filter_w);
         let (oh, ow) = (self.output_h, self.output_w);
         let (sy, sx) = (self.stride_y, self.stride_x);
+        let (off_y, off_x) = self.offsets();
         let pixels = oh * ow;
         #[cfg(feature = "cuda")]
         if super::device::use_device(grad_col) {
@@ -191,6 +377,10 @@ impl Convolution2d {
                     ow as u64,
                     sy as u64,
                     sx as u64,
+                    off_y as i64,
+                    off_x as i64,
+                    self.border_mode as i32,
+                    self.border_value,
                     frames as u64,
                 )
             })?;
@@ -208,9 +398,14 @@ impl Convolution2d {
                                 let col_node = (c * fh + fy) * fw + fx;
                                 for input_frame in range.clone() {
                                     for pixel in 0..pixels {
-                                        let iy = (pixel / ow) * sy + fy;
-                                        let ix = (pixel % ow) * sx + fx;
-                                        let node = (c * h + iy) * w + ix;
+                                        // Border copies get no gradient (BinaryBrain4).
+                                        let iy = ((pixel / ow) * sy + fy) as isize - off_y;
+                                        let ix = ((pixel % ow) * sx + fx) as isize - off_x;
+                                        if iy < 0 || iy >= h as isize || ix < 0 || ix >= w as isize
+                                        {
+                                            continue;
+                                        }
+                                        let node = (c * h + iy as usize) * w + ix as usize;
                                         let g =
                                             dy[col_node * dy_stride + input_frame * pixels + pixel];
                                         // SAFETY: each worker writes its own input frames.
@@ -332,15 +527,25 @@ impl Layer for Convolution2d {
             ));
         }
         let (h, w) = (input_shape[1], input_shape[2]);
-        if h < self.filter_h || w < self.filter_w {
+        if !self.padding_same && (h < self.filter_h || w < self.filter_w) {
             return Err(LayerError::InvalidParameter(format!(
                 "input {h}x{w} is smaller than filter {}x{}",
                 self.filter_h, self.filter_w
             )));
         }
         self.input_shape = input_shape.to_vec();
-        self.output_h = (h - self.filter_h + 1).div_ceil(self.stride_y);
-        self.output_w = (w - self.filter_w + 1).div_ceil(self.stride_x);
+        if self.padding_same {
+            if self.border_mode == BorderMode::Reflect101 && (h < 2 || w < 2) {
+                return Err(LayerError::InvalidParameter(
+                    "reflect_101 border needs an input of at least 2x2".into(),
+                ));
+            }
+            self.output_h = h.div_ceil(self.stride_y);
+            self.output_w = w.div_ceil(self.stride_x);
+        } else {
+            self.output_h = (h - self.filter_h + 1).div_ceil(self.stride_y);
+            self.output_w = (w - self.filter_w + 1).div_ceil(self.stride_x);
+        }
         let sub_output = self.layer.set_input_shape(&self.col_shape())?;
         self.output_channels = node_size(&sub_output);
         Ok(vec![self.output_channels, self.output_h, self.output_w])
@@ -447,12 +652,12 @@ impl Layer for Convolution2d {
         ] {
             w.index(value);
         }
-        w.string("valid");
-        w.i32(2); // BB_BORDER_REFLECT_101
+        w.string(if self.padding_same { "same" } else { "valid" });
+        w.i32(self.border_mode as i32);
         if self.bit_dtype {
-            w.bool(false);
+            w.bool(self.border_value > 0.5);
         } else {
-            w.f32(0.0);
+            w.f32(self.border_value);
         }
         // ConvolutionCol2Im
         w.header(&format!("ConvolutionCol2Im_{ty}_fp32"));
@@ -480,13 +685,13 @@ impl Layer for Convolution2d {
         let (fh, fw) = (r.index()?, r.index()?);
         let (sy, sx) = (r.index()?, r.index()?);
         let padding = r.string()?;
-        r.i32()?; // border_mode
-        if bit {
-            r.bool()?;
+        let border_mode = BorderMode::from_i32(r.i32()?);
+        let border_value = if bit {
+            f32::from(u8::from(r.bool()?))
         } else {
-            r.f32()?;
-        }
-        if padding != "valid" || fh == 0 || fw == 0 || sy == 0 || sx == 0 {
+            r.f32()?
+        };
+        if !(padding == "valid" || padding == "same") || fh == 0 || fw == 0 || sy == 0 || sx == 0 {
             return Err(LayerError::InvalidParameter(format!(
                 "Convolution2d object: unsupported geometry (padding {padding:?})"
             )));
@@ -508,8 +713,11 @@ impl Layer for Convolution2d {
         self.filter_w = fw;
         self.stride_y = sy;
         self.stride_x = sx;
+        self.padding_same = padding == "same";
+        self.border_mode = border_mode;
+        self.border_value = border_value;
         self.input_shape.clear();
-        if h >= fh && w >= fw {
+        if self.padding_same || (h >= fh && w >= fw) {
             self.set_input_shape(&[c, h, w])?;
         }
         Ok(())

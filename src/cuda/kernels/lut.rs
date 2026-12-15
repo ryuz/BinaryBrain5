@@ -205,6 +205,10 @@ unsafe extern "C" {
         ow: u64,
         sy: u64,
         sx: u64,
+        off_y: i64,
+        off_x: i64,
+        border: i32,
+        border_value: f32,
         frames: u64,
     ) -> i32;
     pub(crate) fn bb5_lut_im2col_backward(
@@ -221,6 +225,10 @@ unsafe extern "C" {
         ow: u64,
         sy: u64,
         sx: u64,
+        off_y: i64,
+        off_x: i64,
+        border: i32,
+        border_value: f32,
         frames: u64,
     ) -> i32;
     pub(crate) fn bb5_lut_col2im_forward(

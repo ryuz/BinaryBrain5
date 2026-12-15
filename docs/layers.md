@@ -29,7 +29,7 @@ BinaryBrain5 の層は、BinaryBrain4 と同じモデルインターフェース
 | 層 | BinaryBrain4 での対応 | 仕様 |
 |---|---|---|
 | `Sequential` | `Sequential` | 順に forward、逆順に backward |
-| `Convolution2d` | `Convolution2d` | im2col → 任意のサブネットワーク（LUT でも DenseAffine でもよい）→ col2im。`padding="valid"` のみ |
+| `Convolution2d` | `Convolution2d` | im2col → 任意のサブネットワーク（LUT でも DenseAffine でもよい）→ col2im。引数は BinaryBrain4 と同じ（`filter_size=(1, 1)`、`stride`、`padding="valid"`/`"same"`、`border_mode="reflect_101"`/`"reflect"`/`"replicate"`/`"wrap"`/`"constant"`、`border_value`）。`"same"` の出力は `ceil(入力 / stride)`、窓の起点は `(filter - 1) / 2` だけ左上にずらす。画像の外は境界モードで読み、その位置には勾配を返さない（BinaryBrain4 と同じ） |
 | `MaxPooling` | `MaxPooling` | 重なりなし窓、出力サイズは切り上げ。forward は窓内最大（0/1 なら OR）。backward は FP32 型（既定）では窓内で最初の最大値へ、`fw_dtype=DType.BIT` では最初の 1 へ勾配を渡し、全 0 の窓では捨てる |
 | `OptimizerAdam` | `OptimizerAdam` | `lr_t = lr*sqrt(1-β2^t)/(1-β1^t)`、`p -= lr_t*m/(sqrt(v)+1e-7)`。更新後に勾配をクリア。host のパラメータは CPU で、device のパラメータは CUDA カーネルで更新 |
 
