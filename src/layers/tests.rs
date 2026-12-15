@@ -994,14 +994,15 @@ fn switcher_runs_the_current_model_and_takes_commands() {
         "a",
         Box::new(DifferentiableLut::new(vec![4]).unwrap().with_seed(1)),
     );
-    switcher.insert(
-        "b",
-        Box::new(Binarize::new().with_threshold(2.0)),
-    );
+    switcher.insert("b", Box::new(Binarize::new().with_threshold(2.0)));
     assert!(switcher.set_input_shape(&[12]).is_err()); // [4] vs [12]
     switcher.insert(
         "b",
-        Box::new(DifferentiableLut::new(vec![4]).unwrap().with_batch_norm(false)),
+        Box::new(
+            DifferentiableLut::new(vec![4])
+                .unwrap()
+                .with_batch_norm(false),
+        ),
     );
     assert_eq!(switcher.set_input_shape(&[12]).unwrap(), vec![4]);
     let input = FrameBuffer::from_values(
@@ -1027,4 +1028,150 @@ fn switcher_runs_the_current_model_and_takes_commands() {
     switcher.switch_model("a");
     switcher.visit_parameters(&mut |_| count += 1);
     assert_eq!(count, 1);
+}
+
+#[test]
+fn stochastic_max_pooling_and_reduce_match_reference() {
+    use crate::layers::{Reduce, StochasticMaxPooling};
+    let (c, h, w, frames) = (2usize, 5usize, 3usize, 7usize);
+    let values: Vec<f64> = (0..frames * c * h * w)
+        .map(|i| ((i * 37 + 11) % 101) as f64 / 100.0)
+        .collect();
+    for host_only in [true, false] {
+        let input =
+            FrameBuffer::from_values(frames, vec![c, h, w], DType::F32, values.clone(), host_only)
+                .unwrap();
+        let mut pool = StochasticMaxPooling::new(2, 2).unwrap();
+        let y = pool.forward(&input, true).unwrap();
+        assert_eq!(y.node_shape(), &[c, 3, 2]);
+        let y = y.to_vec().unwrap();
+        let dy = FrameBuffer::from_values(
+            frames,
+            vec![c, 3, 2],
+            DType::F32,
+            vec![1.0; frames * c * 6],
+            host_only,
+        )
+        .unwrap();
+        let dx = pool.backward(&dy).unwrap().to_vec().unwrap();
+        let x = |f: usize, ch: usize, iy: usize, ix: usize| {
+            values[f * c * h * w + (ch * h + iy) * w + ix]
+        };
+        for f in 0..frames {
+            for ch in 0..c {
+                for oy in 0..3 {
+                    for ox in 0..2 {
+                        let window: Vec<(usize, usize)> = (0..2)
+                            .flat_map(|fy| (0..2).map(move |fx| (oy * 2 + fy, ox * 2 + fx)))
+                            .filter(|&(iy, ix)| iy < h && ix < w)
+                            .collect();
+                        let p: f64 = window
+                            .iter()
+                            .map(|&(iy, ix)| 1.0 - x(f, ch, iy, ix))
+                            .product();
+                        let got = y[f * c * 6 + (ch * 3 + oy) * 2 + ox];
+                        assert!((got - (1.0 - p)).abs() < 1e-6, "y {got} vs {}", 1.0 - p);
+                        for &(iy, ix) in &window {
+                            let expected = p / (1.0 - x(f, ch, iy, ix)).max(1e-12);
+                            let got = dx[f * c * h * w + (ch * h + iy) * w + ix];
+                            if x(f, ch, iy, ix) < 0.99 {
+                                assert!((got - expected).abs() < 1e-5, "dx {got} vs {expected}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut reduce = Reduce::new(vec![5], 0);
+        let input = FrameBuffer::from_values(
+            frames,
+            vec![15],
+            DType::F32,
+            values[..frames * 15].to_vec(),
+            host_only,
+        )
+        .unwrap();
+        let y = reduce.forward(&input, true).unwrap().to_vec().unwrap();
+        for f in 0..frames {
+            for o in 0..5 {
+                let expected = (0..3).map(|i| values[f * 15 + o + 5 * i]).sum::<f64>() / 3.0;
+                assert!((y[f * 5 + o] - expected).abs() < 1e-6);
+            }
+        }
+        let dy = FrameBuffer::from_values(
+            frames,
+            vec![5],
+            DType::F32,
+            vec![3.0; frames * 5],
+            host_only,
+        )
+        .unwrap();
+        assert!(
+            reduce
+                .backward(&dy)
+                .unwrap()
+                .to_vec()
+                .unwrap()
+                .iter()
+                .all(|&v| v == 1.0)
+        );
+    }
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+fn real_mode_differentiable_lut_gpu_matches_cpu() {
+    for (batch_norm, lut_binarize) in [(false, false), (false, true), (true, false), (true, true)] {
+        let make = || {
+            let mut layer = DifferentiableLut::new(vec![24])
+                .unwrap()
+                .with_binarize(false)
+                .with_batch_norm(batch_norm)
+                .with_lut_binarize(lut_binarize);
+            layer.set_input_shape(&[40]).unwrap();
+            layer
+        };
+        let frames = 70;
+        let x: Vec<f64> = (0..frames * 40)
+            .map(|i| ((i * 29 + 3) % 97) as f64 / 96.0)
+            .collect();
+        let dy: Vec<f64> = (0..frames * 24)
+            .map(|i| ((i * 13 + 5) % 31) as f64 / 15.0 - 1.0)
+            .collect();
+        let mut results = Vec::new();
+        for host_only in [true, false] {
+            let mut layer = make();
+            let input =
+                FrameBuffer::from_values(frames, vec![40], DType::F32, x.clone(), host_only)
+                    .unwrap();
+            if !host_only && !input.is_device_available() {
+                return;
+            }
+            let y = layer.forward(&input, true).unwrap().to_vec().unwrap();
+            let grad =
+                FrameBuffer::from_values(frames, vec![24], DType::F32, dy.clone(), host_only)
+                    .unwrap();
+            let dx = layer.backward(&grad).unwrap().to_vec().unwrap();
+            let mut dw = Vec::new();
+            layer.visit_parameters(&mut |p| dw = p.to_host().unwrap().1);
+            results.push((y, dx, dw));
+        }
+        let close = |a: &[f64], b: &[f64], tol: f64, what: &str| {
+            let diff = a
+                .iter()
+                .zip(b)
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0, f64::max);
+            assert!(
+                diff <= tol,
+                "bn={batch_norm} lut_binarize={lut_binarize} {what}: {diff}"
+            );
+        };
+        close(&results[0].0, &results[1].0, 1e-6, "y");
+        close(&results[0].1, &results[1].1, 1e-4, "dx");
+        let dw: Vec<f64> = results[0].2.iter().map(|&v| v as f64).collect();
+        let dw_gpu: Vec<f64> = results[1].2.iter().map(|&v| v as f64).collect();
+        close(&dw, &dw_gpu, 1e-3, "dW");
+    }
 }

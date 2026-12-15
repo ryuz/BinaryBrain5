@@ -7,6 +7,7 @@
 // All kernels run on bb5_cuda_stream() and return cudaGetLastError().
 #include "common.cuh"
 
+#include <algorithm>
 #include <cstdint>
 
 typedef unsigned long long u64;
@@ -184,7 +185,14 @@ struct LutNodeParams {
     float lo, hi;
     float momentum, gamma, beta;
     u64 frames;
+    int lut_binarize;
 };
+
+// BinaryBrain4 `lut_binarize`: the LUT table as 0 / 1.
+__device__ inline float lut_weight(float w, int lut_binarize)
+{
+    return lut_binarize ? (w > 0.5f ? 1.0f : 0.0f) : w;
+}
 
 __device__ inline float lut_factor(int pattern, int k, int j, float lo, float hi)
 {
@@ -208,7 +216,7 @@ __global__ void lut_node_forward_kernel(
             v = fminf(fmaxf(v, 0.0f), 1.0f);
             w[node * size + p] = v;
         }
-        sw[p] = v;
+        sw[p] = lut_weight(v, prm.lut_binarize);
     }
     __syncthreads();
     if (p < size) {
@@ -344,7 +352,7 @@ __global__ void lut_node_backward_kernel(
     // dLUT/dx_i at every pattern: derivative transform of W.
     const float flo = prm.lo, fhi = prm.hi;
     for (int i = 0; i < n; ++i) {
-        if (p < size) work[p] = w[node * size + p];
+        if (p < size) work[p] = lut_weight(w[node * size + p], prm.lut_binarize);
         __syncthreads();
         for (int j = 0; j < n; ++j) {
             const int half = 1 << j;
@@ -371,6 +379,329 @@ __global__ void lut_node_backward_kernel(
         if (p < size) coefficients[(node * 64 + p) * n + i] = work[p];
         __syncthreads();
     }
+}
+
+// ---------------------------------------------------------------------------
+// DifferentiableLut, real (non-binary) mode: stochastic LUT
+// y = sum_k W[k] prod_j (bit_j(k) ? x_j : 1 - x_j), x clamped to [0, 1].
+// Products use __fmul_rn so that no FMA contraction changes the rounding
+// (the order is the host's `stochastic_lut`).
+// ---------------------------------------------------------------------------
+
+__device__ inline float stochastic_lut_value(const float* xv, const float* w, int n,
+                                             int lut_binarize)
+{
+    const int size = 1 << n;
+    float acc = 0.0f;
+    for (int k = 0; k < size; ++k) {
+        float value = lut_weight(w[k], lut_binarize);
+        for (int j = 0; j < n; ++j) {
+            value = __fmul_rn(value, ((k >> j) & 1) ? xv[j] : 1.0f - xv[j]);
+        }
+        acc = __fadd_rn(acc, value);
+    }
+    return acc;
+}
+
+template <int N>
+__global__ void stochastic_lut_forward_kernel(
+    const float* x, u64 x_stride, const int* input_table, const float* w, float* y,
+    u64 y_stride, int lut_binarize, u64 frames)
+{
+    constexpr int S = 1 << N;
+    __shared__ float sw[S];
+    const u64 node = blockIdx.y;
+    for (int k = threadIdx.x; k < S; k += blockDim.x) {
+        sw[k] = lut_weight(w[node * S + k], lut_binarize);
+    }
+    __syncthreads();
+    const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (frame >= frames) return;
+    float xv[N];
+#pragma unroll
+    for (int j = 0; j < N; ++j) {
+        const float v = x[static_cast<u64>(input_table[node * N + j]) * x_stride + frame];
+        xv[j] = fminf(fmaxf(v, 0.0f), 1.0f);
+    }
+    // Same operation order as the host `stochastic_lut`.
+    float acc = 0.0f;
+#pragma unroll
+    for (int k = 0; k < S; ++k) {
+        float value = sw[k];
+#pragma unroll
+        for (int j = 0; j < N; ++j) {
+            value = __fmul_rn(value, ((k >> j) & 1) ? xv[j] : 1.0f - xv[j]);
+        }
+        acc = __fadd_rn(acc, value);
+    }
+    y[node * y_stride + frame] = acc;
+}
+
+// Block sum of a double (blockDim.x == 256).
+__device__ inline double block_sum(double v, double* shared)
+{
+    for (int offset = 16; offset > 0; offset >>= 1) v += __shfl_down_sync(0xffffffffu, v, offset);
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    __syncthreads();
+    if (lane == 0) shared[warp] = v;
+    __syncthreads();
+    double total = 0.0;
+    if (threadIdx.x == 0) {
+        for (int i = 0; i < (blockDim.x >> 5); ++i) total += shared[i];
+        shared[0] = total;
+    }
+    __syncthreads();
+    return shared[0];
+}
+
+// One block per node: batch statistics (train) and the output
+// clamp((y - mean) * rstd * gamma + beta) (or clamp(y) without batch norm).
+__global__ void stochastic_lut_output_kernel(
+    const float* raw, u64 raw_stride, float* y, u64 y_stride, float* mean, float* rstd,
+    float* running_mean, float* running_var, int batch_norm, int train, float momentum,
+    float gamma, float beta, u64 frames)
+{
+    __shared__ double shared[32];
+    const u64 node = blockIdx.x;
+    const float* r = &raw[node * raw_stride];
+    float m = 0.0f, s = 1.0f;
+    if (batch_norm) {
+        if (train) {
+            double s1 = 0.0, s2 = 0.0;
+            for (u64 f = threadIdx.x; f < frames; f += blockDim.x) {
+                const double v = r[f];
+                s1 += v;
+                s2 += v * v;
+            }
+            s1 = block_sum(s1, shared);
+            s2 = block_sum(s2, shared);
+            const float reciprocal = 1.0f / static_cast<float>(frames);
+            m = static_cast<float>(s1) * reciprocal;
+            const float var = fmaxf(static_cast<float>(s2) * reciprocal - m * m, 1.0e-5f);
+            s = 1.0f / sqrtf(var);
+            if (threadIdx.x == 0) {
+                mean[node] = m;
+                rstd[node] = s;
+                running_mean[node] = running_mean[node] * momentum + m * (1.0f - momentum);
+                running_var[node] = running_var[node] * momentum + var * (1.0f - momentum);
+            }
+        } else {
+            m = running_mean[node];
+            s = 1.0f / sqrtf(running_var[node]);
+        }
+    }
+    for (u64 f = threadIdx.x; f < frames; f += blockDim.x) {
+        float v = r[f];
+        if (batch_norm) {
+            v = __fmul_rn(v - m, s);
+            v = __fadd_rn(__fmul_rn(v, gamma), beta);
+        }
+        y[node * y_stride + f] = fminf(fmaxf(v, 0.0f), 1.0f);
+    }
+}
+
+// One block per node: the batch norm backward with the hard-tanh mask,
+// dyl = mask * dy * gamma * rstd + dmean + y * dvar / frames.
+__global__ void stochastic_lut_bn_backward_kernel(
+    const float* raw, u64 raw_stride, const float* dy, u64 dy_stride, float* dyl,
+    u64 dyl_stride, const float* mean, const float* rstd, float gamma, float beta, u64 frames)
+{
+    __shared__ double shared[32];
+    const u64 node = blockIdx.x;
+    const float m = mean[node], s = rstd[node];
+    const float* r = &raw[node * raw_stride];
+    const float* g = &dy[node * dy_stride];
+    double dstd = 0.0, dmeanx = 0.0;
+    for (u64 f = threadIdx.x; f < frames; f += blockDim.x) {
+        const float t = (r[f] - m) * s * gamma + beta;
+        const float masked = (t <= 0.0f || t >= 1.0f) ? 0.0f : g[f];
+        const float dxn = gamma * masked;
+        dstd -= static_cast<double>(dxn * (r[f] - m) * s * s);
+        dmeanx -= static_cast<double>(dxn * s);
+    }
+    dstd = block_sum(dstd, shared);
+    dmeanx = block_sum(dmeanx, shared);
+    const float reciprocal = 1.0f / static_cast<float>(frames);
+    const float dvar = static_cast<float>(dstd) * s;
+    const float dmean = (static_cast<float>(dmeanx) - m * dvar) * reciprocal;
+    for (u64 f = threadIdx.x; f < frames; f += blockDim.x) {
+        const float t = (r[f] - m) * s * gamma + beta;
+        const float masked = (t <= 0.0f || t >= 1.0f) ? 0.0f : g[f];
+        dyl[node * dyl_stride + f] = masked * gamma * s + dmean + r[f] * dvar * reciprocal;
+    }
+}
+
+// Blocks over (frame chunk, node), 128 threads over the frames: dW (per-thread
+// sums in shared memory, then one atomicAdd per block) and dx (atomicAdd into
+// the shared inputs).
+// With f_j = x_j or 1 - x_j by bit j of the table index:
+//   A_L: W folded (multilinear interpolation) over the inputs below L,
+//   G_L: dy times the factors of the inputs from L up,
+//   dx_L = sum_u G_{L+1}[u] (A_L[2u+1] - A_L[2u]),  dW = G_0.
+template <int N>
+__global__ void __launch_bounds__(128) stochastic_lut_backward_kernel(
+    const float* x, u64 x_stride, const int* input_table, const float* w, const float* dy,
+    u64 dy_stride, float* dw, float* dx, u64 dx_stride, int lut_binarize, u64 frames)
+{
+    constexpr int S = 1 << N;
+    constexpr int T = 128;
+    __shared__ float sw[S];
+    __shared__ float sdw[S][T];
+    const u64 node = blockIdx.y;
+    const int tid = threadIdx.x;
+    for (int k = tid; k < S; k += T) sw[k] = lut_weight(w[node * S + k], lut_binarize);
+#pragma unroll
+    for (int k = 0; k < S; ++k) sdw[k][tid] = 0.0f;
+    __syncthreads();
+    u64 inputs[N];
+#pragma unroll
+    for (int j = 0; j < N; ++j) inputs[j] = static_cast<u64>(input_table[node * N + j]);
+    const u64 step = static_cast<u64>(gridDim.x) * T;
+    for (u64 f = static_cast<u64>(blockIdx.x) * T + tid; f < frames; f += step) {
+        float xv[N];
+#pragma unroll
+        for (int j = 0; j < N; ++j) xv[j] = fminf(fmaxf(x[inputs[j] * x_stride + f], 0.0f), 1.0f);
+        const float gy = dy[node * dy_stride + f];
+        // A_1 .. A_{N-1}, packed: level L (size S >> L) starts at S - (S >> (L - 1)).
+        float a[S];
+#pragma unroll
+        for (int t = 0; t < S / 2; ++t) a[t] = (1.0f - xv[0]) * sw[2 * t] + xv[0] * sw[2 * t + 1];
+#pragma unroll
+        for (int l = 1; l < N - 1; ++l) {
+            const int src = S - (S >> (l - 1)), dst = S - (S >> l), size = S >> (l + 1);
+#pragma unroll
+            for (int t = 0; t < size; ++t) {
+                a[dst + t] = (1.0f - xv[l]) * a[src + 2 * t] + xv[l] * a[src + 2 * t + 1];
+            }
+        }
+        float g[S];
+        g[0] = gy;
+#pragma unroll
+        for (int l = N - 1; l >= 0; --l) {
+            const int size = S >> (l + 1);  // size of G_{l+1}
+            float d = 0.0f;
+            if (l == 0) {
+#pragma unroll
+                for (int u = 0; u < size; ++u) d += g[u] * (sw[2 * u + 1] - sw[2 * u]);
+            } else {
+                const int src = S - (S >> (l - 1));
+#pragma unroll
+                for (int u = 0; u < size; ++u) d += g[u] * (a[src + 2 * u + 1] - a[src + 2 * u]);
+            }
+            atomicAdd(&dx[inputs[l] * dx_stride + f], d);
+#pragma unroll
+            for (int u = size - 1; u >= 0; --u) {
+                g[2 * u + 1] = g[u] * xv[l];
+                g[2 * u] = g[u] * (1.0f - xv[l]);
+            }
+        }
+#pragma unroll
+        for (int k = 0; k < S; ++k) sdw[k][tid] += g[k];
+    }
+    __syncthreads();
+    for (int k = tid; k < S; k += T) {
+        float total = 0.0f;
+        for (int i = 0; i < T; ++i) total += sdw[k][i];
+        atomicAdd(&dw[node * S + k], total);
+    }
+}
+
+__global__ void clamp_unit_kernel(float* values, u64 len)
+{
+    const u64 i = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i < len) values[i] = fminf(fmaxf(values[i], 0.0f), 1.0f);
+}
+
+// ---------------------------------------------------------------------------
+// StochasticMaxPooling (BinaryBrain4): OR of probabilities over the window,
+// y = 1 - prod(1 - x), with BinaryBrain4's double-precision intermediates.
+// Backward: dx_i = dy * prod_{j != i} (1 - x_j) in row-major window order.
+// ---------------------------------------------------------------------------
+
+struct StochasticPoolShape {
+    u64 c, h, w, fh, fw, oh, ow;
+};
+
+__global__ void stochastic_max_pooling_forward_kernel(
+    const float* x, u64 x_stride, float* y, u64 y_stride, StochasticPoolShape s, u64 frames)
+{
+    const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const u64 out_node = blockIdx.y;
+    if (frame >= frames) return;
+    const u64 c = out_node / (s.oh * s.ow);
+    const u64 oy = (out_node / s.ow) % s.oh;
+    const u64 ox = out_node % s.ow;
+    float out_sig = 1.0f;
+    for (u64 fy = 0; fy < s.fh; ++fy) {
+        const u64 iy = oy * s.fh + fy;
+        if (iy >= s.h) continue;
+        for (u64 fx = 0; fx < s.fw; ++fx) {
+            const u64 ix = ox * s.fw + fx;
+            if (ix >= s.w) continue;
+            const double in_sig = x[((c * s.h + iy) * s.w + ix) * x_stride + frame];
+            out_sig = static_cast<float>(static_cast<double>(out_sig) * (1.0 - in_sig));
+        }
+    }
+    y[out_node * y_stride + frame] = static_cast<float>(1.0 - static_cast<double>(out_sig));
+}
+
+__global__ void stochastic_max_pooling_backward_kernel(
+    const float* x, u64 x_stride, const float* dy, u64 dy_stride, float* dx, u64 dx_stride,
+    StochasticPoolShape s, u64 frames)
+{
+    const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const u64 out_node = blockIdx.y;
+    if (frame >= frames) return;
+    const u64 c = out_node / (s.oh * s.ow);
+    const u64 oy = (out_node / s.ow) % s.oh;
+    const u64 ox = out_node % s.ow;
+    const float out_grad = dy[out_node * dy_stride + frame];
+    for (u64 fy = 0; fy < s.fh; ++fy) {
+        const u64 iy = oy * s.fh + fy;
+        if (iy >= s.h) continue;
+        for (u64 fx = 0; fx < s.fw; ++fx) {
+            const u64 ix = ox * s.fw + fx;
+            if (ix >= s.w) continue;
+            float g = out_grad;
+            for (u64 gy = 0; gy < s.fh; ++gy) {
+                const u64 jy = oy * s.fh + gy;
+                if (jy >= s.h) continue;
+                for (u64 gx = 0; gx < s.fw; ++gx) {
+                    const u64 jx = ox * s.fw + gx;
+                    if (jx >= s.w || (gy == fy && gx == fx)) continue;
+                    const float in_sig = static_cast<float>(
+                        1.0 - static_cast<double>(x[((c * s.h + jy) * s.w + jx) * x_stride + frame]));
+                    g = __fmul_rn(g, in_sig);
+                }
+            }
+            dx[((c * s.h + iy) * s.w + ix) * dx_stride + frame] = g;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Reduce (BinaryBrain4): y[o] = sum_i x[o + i * outputs] / mux.
+// ---------------------------------------------------------------------------
+
+__global__ void reduce_forward_kernel(const float* x, u64 x_stride, float* y, u64 y_stride,
+                                      u64 outputs, u64 mux, u64 frames)
+{
+    const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const u64 node = blockIdx.y;
+    if (frame >= frames) return;
+    float sum = 0.0f;
+    for (u64 i = 0; i < mux; ++i) sum = __fadd_rn(sum, x[(outputs * i + node) * x_stride + frame]);
+    y[node * y_stride + frame] = sum / static_cast<float>(mux);
+}
+
+__global__ void reduce_backward_kernel(const float* dy, u64 dy_stride, float* dx, u64 dx_stride,
+                                       u64 outputs, u64 mux, u64 frames)
+{
+    const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const u64 node = blockIdx.y;
+    if (frame >= frames) return;
+    const float d = dy[node * dy_stride + frame] / static_cast<float>(mux);
+    for (u64 i = 0; i < mux; ++i) dx[(outputs * i + node) * dx_stride + frame] = d;
 }
 
 // ---------------------------------------------------------------------------
@@ -985,10 +1316,12 @@ int bb5_lut_binary_to_real_backward(const float* dy, u64 dy_stride, float* dx, u
 int bb5_lut_node_forward(float* w, const unsigned int* counts, float* table, float* mean,
                          float* rstd, float* running_mean, float* running_var, float* bits,
                          uint8_t* mask, u64 nodes, int n, int batch_norm, int train, int clamp,
-                         float lo, float hi, float momentum, float gamma, float beta, u64 frames)
+                         float lo, float hi, float momentum, float gamma, float beta, u64 frames,
+                         int lut_binarize)
 {
     if (nodes == 0) return 0;
-    const LutNodeParams prm{n, batch_norm, train, clamp, lo, hi, momentum, gamma, beta, frames};
+    const LutNodeParams prm{n,        batch_norm, train, clamp, lo,          hi,
+                            momentum, gamma,      beta,  frames, lut_binarize};
     lut_node_forward_kernel<<<static_cast<unsigned>(nodes), 64, 0, bb5_cuda_stream()>>>(
         w, counts, table, mean, rstd, running_mean, running_var, bits, mask, prm);
     return launch_status();
@@ -997,10 +1330,11 @@ int bb5_lut_node_forward(float* w, const unsigned int* counts, float* table, flo
 int bb5_lut_node_backward(const float* w, const float* table, const float* mean,
                           const float* rstd, const unsigned int* counts, const float* sums,
                           float* dw, float* scale, float* offset, float* coefficients, u64 nodes,
-                          int n, int batch_norm, float lo, float hi, float gamma, u64 frames)
+                          int n, int batch_norm, float lo, float hi, float gamma, u64 frames,
+                          int lut_binarize)
 {
     if (nodes == 0) return 0;
-    const LutNodeParams prm{n, batch_norm, 1, 0, lo, hi, 0.0f, gamma, 0.0f, frames};
+    const LutNodeParams prm{n, batch_norm, 1, 0, lo, hi, 0.0f, gamma, 0.0f, frames, lut_binarize};
     lut_node_backward_kernel<<<static_cast<unsigned>(nodes), 64, 0, bb5_cuda_stream()>>>(
         w, table, mean, rstd, counts, sums, dw, scale, offset, coefficients, prm);
     return launch_status();
@@ -1032,6 +1366,121 @@ int bb5_upsampling_backward(const float* dy, u64 dy_stride, float* dx, u64 dx_st
     upsampling_backward_kernel<<<grid_2d(frames, channels * h * w), kThreads, 0,
                                  bb5_cuda_stream()>>>(dy, dy_stride, dx, dx_stride, h, w, fh, fw,
                                                       fill, frames);
+    return launch_status();
+}
+
+int bb5_stochastic_lut_forward(const float* x, u64 x_stride, const int* input_table,
+                               const float* w, float* raw, u64 raw_stride, float* y,
+                               u64 y_stride, float* mean, float* rstd, float* running_mean,
+                               float* running_var, u64 nodes, int n, int lut_binarize,
+                               int batch_norm, int train, float momentum, float gamma,
+                               float beta, u64 frames)
+{
+    if (nodes == 0 || frames == 0) return 0;
+    const dim3 grid = grid_2d(frames, nodes);
+    switch (n) {
+#define BB5_SLUT_FWD(NN)                                                                      \
+    case NN:                                                                                  \
+        stochastic_lut_forward_kernel<NN><<<grid, kThreads, 0, bb5_cuda_stream()>>>(          \
+            x, x_stride, input_table, w, raw, raw_stride, lut_binarize, frames);              \
+        break;
+        BB5_SLUT_FWD(1) BB5_SLUT_FWD(2) BB5_SLUT_FWD(3) BB5_SLUT_FWD(4) BB5_SLUT_FWD(5)
+        BB5_SLUT_FWD(6)
+#undef BB5_SLUT_FWD
+    default:
+        return -1;
+    }
+    stochastic_lut_output_kernel<<<static_cast<unsigned>(nodes), 256, 0, bb5_cuda_stream()>>>(
+        raw, raw_stride, y, y_stride, mean, rstd, running_mean, running_var, batch_norm, train,
+        momentum, gamma, beta, frames);
+    return launch_status();
+}
+
+int bb5_stochastic_lut_backward(const float* x, u64 x_stride, const int* input_table,
+                                const float* w, const float* raw, u64 raw_stride,
+                                const float* dy, u64 dy_stride, float* dyl, u64 dyl_stride,
+                                const float* mean, const float* rstd, float* dw, float* dx,
+                                u64 dx_stride, u64 input_nodes, u64 nodes, int n,
+                                int lut_binarize, int batch_norm, float gamma, float beta,
+                                u64 frames)
+{
+    if (frames == 0) return 0;
+    zero_rows_kernel<<<grid_2d(frames, input_nodes), kThreads, 0, bb5_cuda_stream()>>>(
+        dx, dx_stride, frames);
+    if (nodes == 0) return launch_status();
+    if (batch_norm) {
+        stochastic_lut_bn_backward_kernel<<<static_cast<unsigned>(nodes), 256, 0,
+                                            bb5_cuda_stream()>>>(
+            raw, raw_stride, dy, dy_stride, dyl, dyl_stride, mean, rstd, gamma, beta, frames);
+        dy = dyl;
+        dy_stride = dyl_stride;
+    }
+    // Enough blocks to fill the GPU also for layers with few nodes.
+    const u64 chunks = std::min<u64>((frames + 127) / 128, std::max<u64>(1, 2048 / nodes));
+    const dim3 grid(static_cast<unsigned>(chunks), static_cast<unsigned>(nodes));
+    switch (n) {
+#define BB5_SLUT_BWD(NN)                                                                      \
+    case NN:                                                                                  \
+        stochastic_lut_backward_kernel<NN><<<grid, 128, 0, bb5_cuda_stream()>>>(              \
+            x, x_stride, input_table, w, dy, dy_stride, dw, dx, dx_stride, lut_binarize,      \
+            frames);                                                                          \
+        break;
+        BB5_SLUT_BWD(1) BB5_SLUT_BWD(2) BB5_SLUT_BWD(3) BB5_SLUT_BWD(4) BB5_SLUT_BWD(5)
+        BB5_SLUT_BWD(6)
+#undef BB5_SLUT_BWD
+    default:
+        return -1;
+    }
+    return launch_status();
+}
+
+int bb5_clamp_unit(float* values, u64 len)
+{
+    if (len == 0) return 0;
+    clamp_unit_kernel<<<static_cast<unsigned>((len + kThreads - 1) / kThreads), kThreads, 0,
+                        bb5_cuda_stream()>>>(values, len);
+    return launch_status();
+}
+
+int bb5_stochastic_max_pooling_forward(const float* x, u64 x_stride, float* y, u64 y_stride,
+                                       u64 c, u64 h, u64 w, u64 fh, u64 fw, u64 oh, u64 ow,
+                                       u64 frames)
+{
+    if (frames == 0) return 0;
+    const StochasticPoolShape s{c, h, w, fh, fw, oh, ow};
+    stochastic_max_pooling_forward_kernel<<<grid_2d(frames, c * oh * ow), kThreads, 0,
+                                            bb5_cuda_stream()>>>(x, x_stride, y, y_stride, s,
+                                                                 frames);
+    return launch_status();
+}
+
+int bb5_stochastic_max_pooling_backward(const float* x, u64 x_stride, const float* dy,
+                                        u64 dy_stride, float* dx, u64 dx_stride, u64 c, u64 h,
+                                        u64 w, u64 fh, u64 fw, u64 oh, u64 ow, u64 frames)
+{
+    if (frames == 0) return 0;
+    const StochasticPoolShape s{c, h, w, fh, fw, oh, ow};
+    stochastic_max_pooling_backward_kernel<<<grid_2d(frames, c * oh * ow), kThreads, 0,
+                                             bb5_cuda_stream()>>>(x, x_stride, dy, dy_stride, dx,
+                                                                  dx_stride, s, frames);
+    return launch_status();
+}
+
+int bb5_reduce_forward(const float* x, u64 x_stride, float* y, u64 y_stride, u64 outputs,
+                       u64 mux, u64 frames)
+{
+    if (frames == 0 || outputs == 0) return 0;
+    reduce_forward_kernel<<<grid_2d(frames, outputs), kThreads, 0, bb5_cuda_stream()>>>(
+        x, x_stride, y, y_stride, outputs, mux, frames);
+    return launch_status();
+}
+
+int bb5_reduce_backward(const float* dy, u64 dy_stride, float* dx, u64 dx_stride, u64 outputs,
+                        u64 mux, u64 frames)
+{
+    if (frames == 0 || outputs == 0) return 0;
+    reduce_backward_kernel<<<grid_2d(frames, outputs), kThreads, 0, bb5_cuda_stream()>>>(
+        dy, dy_stride, dx, dx_stride, outputs, mux, frames);
     return launch_status();
 }
 

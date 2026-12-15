@@ -11,7 +11,7 @@ use crate::FrameBuffer;
 use crate::layers::{
     AverageLut, BatchNormalization, Binarize, BinaryLut, BinaryToReal, BorderMode, Connection,
     Convolution2d, DifferentiableLut, HardTanh, Layer, MaxPooling, OptimizerAdam, RealToBinary,
-    Sequential, Shared, Switcher, UpSampling, dump_layer, load_layer,
+    Reduce, Sequential, Shared, StochasticMaxPooling, Switcher, UpSampling, dump_layer, load_layer,
 };
 use crate::models::{AveragePooling2d, DenseAffine, ReLU, Reshape, Sigmoid, Softmax};
 use pyo3::exceptions::PyValueError;
@@ -40,6 +40,8 @@ fn extract_layer(object: &Bound<'_, PyAny>) -> PyResult<Box<dyn Layer>> {
         PyConvolution2d,
         PySequential,
         PySwitcher,
+        PyStochasticMaxPooling,
+        PyReduce,
         PyDenseAffine,
         PyReLU,
         PySigmoid,
@@ -400,6 +402,72 @@ layer_methods!(PyMaxPooling {
         let layer = MaxPooling::new(filter_size.0, filter_size.1)
             .map_err(convert_error)?
             .with_binary(binary);
+        Ok(Self {
+            inner: named(Shared::new(layer), name.as_deref()),
+        })
+    }
+});
+
+#[pyclass(name = "StochasticMaxPooling")]
+pub struct PyStochasticMaxPooling {
+    inner: Shared<StochasticMaxPooling>,
+}
+
+layer_methods!(PyStochasticMaxPooling {
+    /// BinaryBrain4 `StochasticMaxPooling`: OR of probabilities over the
+    /// window, `y = 1 - prod(1 - x)`. FP32 only (as BinaryBrain4).
+    #[new]
+    #[pyo3(signature = (filter_size=(2, 2), *, input_shape=None, name=None, fw_dtype=None, bw_dtype=None))]
+    fn new(
+        filter_size: (usize, usize),
+        input_shape: Option<Vec<usize>>,
+        name: Option<String>,
+        fw_dtype: Option<&Bound<'_, PyAny>>,
+        bw_dtype: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        if binary_dtype_arg(fw_dtype)? == Some(true) {
+            return Err(PyValueError::new_err("StochasticMaxPooling supports fw_dtype=DType.FP32 only"));
+        }
+        real_dtype_arg(bw_dtype)?;
+        let mut layer =
+            StochasticMaxPooling::new(filter_size.0, filter_size.1).map_err(convert_error)?;
+        if let Some(shape) = input_shape {
+            layer.set_input_shape(&shape).map_err(convert_error)?;
+        }
+        Ok(Self {
+            inner: named(Shared::new(layer), name.as_deref()),
+        })
+    }
+});
+
+#[pyclass(name = "Reduce")]
+pub struct PyReduce {
+    inner: Shared<Reduce>,
+}
+
+layer_methods!(PyReduce {
+    /// BinaryBrain4 `Reduce`: `y[o] = mean_i x[o + i * outputs]`. Takes F32
+    /// or BIT input (`bin_dtype`) and gives F32.
+    #[new]
+    #[pyo3(signature = (output_shape=None, integration_size=0, *, input_shape=None, name=None, bin_dtype=None, real_dtype=None))]
+    fn new(
+        output_shape: Option<&Bound<'_, PyAny>>,
+        integration_size: usize,
+        input_shape: Option<Vec<usize>>,
+        name: Option<String>,
+        bin_dtype: Option<&Bound<'_, PyAny>>,
+        real_dtype: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let bit = binary_dtype_arg(bin_dtype)?.unwrap_or(false);
+        real_dtype_arg(real_dtype)?;
+        let output_shape = match output_shape {
+            Some(shape) => shape_arg(shape)?,
+            None => Vec::new(),
+        };
+        let mut layer = Reduce::new(output_shape, integration_size).with_bit_dtype(bit);
+        if let Some(shape) = input_shape {
+            layer.set_input_shape(&shape).map_err(convert_error)?;
+        }
         Ok(Self {
             inner: named(Shared::new(layer), name.as_deref()),
         })
@@ -1379,6 +1447,8 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyConvolution2d>()?;
     module.add_class::<PySequential>()?;
     module.add_class::<PySwitcher>()?;
+    module.add_class::<PyStochasticMaxPooling>()?;
+    module.add_class::<PyReduce>()?;
     module.add_class::<PyDenseAffine>()?;
     module.add_class::<PyReLU>()?;
     module.add_class::<PySigmoid>()?;

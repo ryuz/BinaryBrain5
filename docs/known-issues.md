@@ -2,8 +2,7 @@
 
 - BinaryBrain4 の全モデル層・全 CUDA kernel はまだ移植されていない
   （StochasticLut、Dropout など）。
-- 非 2 値モードの DifferentiableLut、Sigmoid、Softmax、AveragePooling は
-  CPU 実装のみ。
+- Sigmoid、Softmax、AveragePooling は CPU 実装のみ。
 - BIT 型（`bin_dtype=BIT`）の LUT 層は、GPU では BIT のまま計算する。CPU では
   F32 に展開して計算するため、速度は F32 と変わらない。
 - HLS 出力、PyTorch/DLPack は未対応。保存は `.bb_net` 形式のみで、

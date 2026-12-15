@@ -18,10 +18,12 @@ BinaryBrain5 の層は、BinaryBrain4 と同じモデルインターフェース
 
 | 層 | BinaryBrain4 での対応 | 仕様 |
 |---|---|---|
-| `DifferentiableLut` | `DifferentiableLutN<6>` | 確率的 LUT + BatchNorm + 2 値化。`connection` は `random`（既定）・`serial`・`depthwise`（`[C, H, W]` の同じチャネル内からランダム）・`pointwise`（同じ画素位置のチャネルからランダム）。既定値は Python 版と同じ（`connection='random'`, `batch_norm=True`, `momentum=0.0`, `gamma=0.3`, `beta=0.5`, `seed=1`, `N=6`） |
+| `DifferentiableLut` | `DifferentiableLutN<6>` | 確率的 LUT + BatchNorm + 2 値化。`connection` は `random`（既定）・`serial`・`depthwise`（`[C, H, W]` の同じチャネル内からランダム）・`pointwise`（同じ画素位置のチャネルからランダム）。`binarize=False`（または `send_command("binary false")`）の非 2 値モードは、入力を `[0, 1]` に切り詰めた確率として計算する確率的 LUT（CPU/CUDA）。`send_command("lut_binarize true")` で LUT テーブルを `W > 0.5` の 0/1 として使う（両モード）。既定値は Python 版と同じ（`connection='random'`, `batch_norm=True`, `momentum=0.0`, `gamma=0.3`, `beta=0.5`, `seed=1`, `N=6`） |
 | `AverageLut` | `AverageLut` | 2 値化時は厳密な多数決（同数は 0。BIT 型と同じ）。backward は `dy/N` |
 | `RealToBinary` | `RealToBinary` | 変調フレーム `f` は `(x - f/M)*M > 0.5`（= `x > (f+0.5)/M`）。`input_range_lo/hi` 対応 |
 | `BinaryToReal` | `BinaryToReal` | `M` フレームの平均。backward は `dy/M` |
+| `StochasticMaxPooling` | `StochasticMaxPooling2x2` / `StochasticMaxPooling` | 確率の OR（`y = 1 - Π(1 - x)`）。重なりなし窓、出力サイズは切り上げ。backward は `dy * Π_{j≠i}(1 - x_j)`。積の順序と精度は BinaryBrain4 の CUDA 版と同じ（2x2 は完全一致）。2x2 以外の窓、奇数サイズの端も正しく計算する（BinaryBrain4 の不具合 17・18） |
+| `Reduce` | `Reduce` | 多重化された出力を平均で折り返す（`y[o] = Σ_i x[o + i·出力数] / 倍率`）。`integration_size` 指定にも対応 |
 | `BinaryLut` | `BinaryLutN` | 推論用の 2 値 LUT。学習済み `DifferentiableLut` / `AverageLut` からテーブルを取り込む（[fpga.md](fpga.md)） |
 
 ### 汎用の層・コンテナ
@@ -119,6 +121,7 @@ BinaryBrain4 の FP32 型の 2 値表現（`-1` / `+1`）は使わない（理�
 | `parameter_lock true/false` | DifferentiableLut、DenseAffine、BatchNormalization | パラメータを optimizer に渡さない。BatchNormalization は forward を推論モードにし、backward を `dy * gamma / sqrt(running_var + 1e-7)` とする。DifferentiableLut は backward の BN 部分で `running_mean` と `1 / sqrt(running_var + 1e-7)` を使う |
 | `switch_model name` | Switcher | 現在のモデルを切り替える |
 | `binary true/false` | DifferentiableLut（BIT 型以外）、AverageLut | 2 値モードの切り替え |
+| `lut_binarize true/false` | DifferentiableLut | LUT テーブルを 0/1 にして使う |
 | `batch_norm`、`momentum` | DifferentiableLut | 設定の変更 |
 
 その他のコマンドは無視する。`binary` コマンドは RealToBinary / BinaryToReal

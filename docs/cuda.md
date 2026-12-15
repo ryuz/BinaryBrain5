@@ -90,5 +90,19 @@ DifferentiableLut を host 入力で実行するか `set_w()` などで書き換
   im2col バッファごとに host メモリのゼロクリアが走り、FP32 CNN の
   ステップ時間の大半を占めていた。
 
-非 2 値モードの DifferentiableLut、Sigmoid/Softmax 層、AveragePooling、
-UpSampling の CUDA 対応は今後の段階で追加する（現在は host で計算する）。
+非 2 値モードの DifferentiableLut（確率的 LUT。`lut_binarize` を含む）、
+StochasticMaxPooling、Reduce、UpSampling は CUDA で計算する。
+
+非 2 値モード DifferentiableLut の kernel は入力数 N（1〜6）ごとの
+テンプレートで、配列をすべてレジスタに置く。
+
+- forward は host 版と同じ演算順（`__fmul_rn`/`__fadd_rn`）で、出力は host と
+  ビット単位で一致する。
+- backward は W を下位の入力から補間した値 A と、dy に上位の入力の因子を
+  掛けた値 G を使い、全入力の dx と dW を O(2^N) で求める。dW はスレッド
+  ごとに共有メモリへ足し込み、ブロックごとに 1 回だけ atomicAdd する。
+- 素朴な実装（入力ごとに 2^N 項を展開）は N=6 で配列がローカルメモリに
+  あふれ、MnistStochasticLutCnn が 11 it/s だった。現在は 115 it/s
+  （BinaryBrain4 は 17 it/s）。
+Sigmoid/Softmax 層と AveragePooling の CUDA 対応は今後の段階で追加する
+（現在は host で計算する）。
