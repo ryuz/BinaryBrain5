@@ -27,6 +27,7 @@ CHWN 相当の論理アクセス、frame stride、BIT/BINARY packing を一元�
 - `src/losses/`: 損失（互換の `loss` モジュールも維持）
 - `src/metrics/`: 評価指標
 - `src/optimizers/`: 最適化（互換の `optimizer` モジュールも維持）
+- `src/lut/`: BinaryBrain4 互換 LUT ネットワーク（[lut.md](lut.md)）
 - `src/cuda/`: CUDA 境界（Runtime とカーネルラッパー。`extern "C"` はここだけ）
 - `cuda/`: CUDA カーネル本体（`.cu`）
 - `src/python.rs`: PyO3 の薄い adapter
