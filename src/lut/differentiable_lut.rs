@@ -20,7 +20,7 @@
 //! on the pattern. They are computed once per node and pattern, which makes
 //! the per-frame work a table lookup.
 
-use super::parallel::{SharedMut, for_frame_ranges, map_frame_ranges};
+use super::parallel::{SharedMut, for_frame_ranges, for_item_ranges, tiles};
 use super::random::Rng;
 use super::{Connection, Layer, LutError, node_size, require_f32};
 use crate::tensor::{DType, FrameBuffer};
@@ -46,6 +46,8 @@ pub struct DifferentiableLut {
     running_var: Vec<f32>,
     clamp_pending: bool,
     saved_input: Option<FrameBuffer>,
+    /// Binary mode: input patterns of the last training forward.
+    saved_patterns: Option<Vec<u8>>,
 }
 
 impl DifferentiableLut {
@@ -79,6 +81,7 @@ impl DifferentiableLut {
             running_var: Vec::new(),
             clamp_pending: false,
             saved_input: None,
+            saved_patterns: None,
         })
     }
 
@@ -259,36 +262,58 @@ impl DifferentiableLut {
         table
     }
 
-    /// Pattern index of `node` at `frame`.
-    #[inline]
-    fn pattern(&self, x: &[f32], stride: usize, node: usize, frame: usize) -> usize {
-        let inputs = &self.input_table[node * self.n..(node + 1) * self.n];
-        let mut pattern = 0;
-        for (j, &input) in inputs.iter().enumerate() {
-            if x[input as usize * stride + frame] > 0.5 {
-                pattern |= 1 << j;
-            }
-        }
-        pattern
-    }
-
-    /// Counts, per node, how many frames take each input pattern.
-    fn pattern_counts(&self, input: &FrameBuffer) -> Result<Vec<u64>, LutError> {
+    /// Input pattern (`bit j` = input `j` is 1) of every node and frame,
+    /// laid out `[node][frame]`.
+    fn compute_patterns(&self, input: &FrameBuffer) -> Result<Vec<u8>, LutError> {
+        let n = self.n;
         let nodes = self.output_node_size();
-        let size = self.table_size();
         let frames = input.frame_size();
-        Ok(input.with_f32_host(|x, stride| {
-            let partial = map_frame_ranges(frames, |range| {
-                let mut counts = vec![0u64; nodes * size];
-                for node in 0..nodes {
-                    for frame in range.clone() {
-                        counts[node * size + self.pattern(x, stride, node, frame)] += 1;
+        let mut patterns = vec![0u8; nodes * frames];
+        let out = SharedMut(patterns.as_mut_ptr());
+        input.with_f32_host(|x, stride| {
+            for_frame_ranges(frames, |range| {
+                for tile in tiles(range) {
+                    for node in 0..nodes {
+                        let mut rows = [0usize; 6];
+                        for (j, row) in rows.iter_mut().take(n).enumerate() {
+                            *row = self.input_table[node * n + j] as usize * stride;
+                        }
+                        for frame in tile.clone() {
+                            let mut pattern = 0u8;
+                            for (j, &row) in rows.iter().take(n).enumerate() {
+                                // SAFETY: row + frame < node_size * stride.
+                                let value = unsafe { *x.get_unchecked(row + frame) };
+                                pattern |= ((value > 0.5) as u8) << j;
+                            }
+                            // SAFETY: each worker writes its own frame range.
+                            unsafe { out.write(node * frames + frame, pattern) };
+                        }
                     }
                 }
-                counts
             });
-            merge(partial)
-        })?)
+        })?;
+        Ok(patterns)
+    }
+
+    /// Per node and pattern frame counts `[node][pattern]`.
+    fn pattern_counts(&self, patterns: &[u8], frames: usize) -> Vec<u64> {
+        let nodes = self.output_node_size();
+        let size = self.table_size();
+        let mut counts = vec![0u64; nodes * size];
+        let out = SharedMut(counts.as_mut_ptr());
+        for_item_ranges(nodes, |range| {
+            for node in range {
+                let mut local = [0u64; 64];
+                for &pattern in &patterns[node * frames..(node + 1) * frames] {
+                    local[pattern as usize] += 1;
+                }
+                for (pattern, &count) in local.iter().take(size).enumerate() {
+                    // SAFETY: each worker writes its own nodes.
+                    unsafe { out.write(node * size + pattern, count) };
+                }
+            }
+        });
+        counts
     }
 
     fn forward_binary(
@@ -300,12 +325,13 @@ impl DifferentiableLut {
         let size = self.table_size();
         let frames = input.frame_size();
         let table = self.pattern_outputs();
+        let patterns = self.compute_patterns(input)?;
 
         // Output bit of every node and pattern.
         let mut out_bits = vec![0.0f32; nodes * size];
         if self.batch_norm {
             if train {
-                let counts = self.pattern_counts(input)?;
+                let counts = self.pattern_counts(&patterns, frames);
                 for node in 0..nodes {
                     let (mut s1, mut s2) = (0.0f64, 0.0f64);
                     for pattern in 0..size {
@@ -343,21 +369,22 @@ impl DifferentiableLut {
         }
 
         let output = FrameBuffer::new(frames, self.output_shape.clone(), DType::F32, true)?;
-        input.with_f32_host(|x, x_stride| {
-            output.with_f32_host_mut(true, |y, y_stride| {
-                let y = SharedMut(y.as_mut_ptr());
-                for_frame_ranges(frames, |range| {
-                    for node in 0..nodes {
-                        let bits = &out_bits[node * size..(node + 1) * size];
-                        for frame in range.clone() {
-                            let pattern = self.pattern(x, x_stride, node, frame);
-                            // SAFETY: each worker writes its own frame range.
-                            unsafe { y.write(node * y_stride + frame, bits[pattern]) };
-                        }
+        output.with_f32_host_mut(true, |y, y_stride| {
+            let y = SharedMut(y.as_mut_ptr());
+            for_item_ranges(nodes, |range| {
+                for node in range {
+                    let bits = &out_bits[node * size..(node + 1) * size];
+                    let row = &patterns[node * frames..(node + 1) * frames];
+                    for (frame, &pattern) in row.iter().enumerate() {
+                        // SAFETY: each worker writes its own nodes.
+                        unsafe { y.write(node * y_stride + frame, bits[pattern as usize]) };
                     }
-                });
-            })
-        })??;
+                }
+            });
+        })?;
+        if train {
+            self.saved_patterns = Some(patterns);
+        }
         Ok(output)
     }
 
@@ -387,26 +414,39 @@ impl DifferentiableLut {
                 }
             }
         }
-        let (counts, sums) = input.with_f32_host(|x, x_stride| {
-            grad_output.with_f32_host(|dy, dy_stride| {
-                let partial = map_frame_ranges(frames, |range| {
-                    let mut counts = vec![0u64; nodes * size];
-                    let mut sums = vec![0.0f64; nodes * size];
-                    for node in 0..nodes {
-                        for frame in range.clone() {
-                            let index = node * size + self.pattern(x, x_stride, node, frame);
-                            counts[index] += 1;
-                            if mask[index] {
-                                sums[index] += dy[node * dy_stride + frame] as f64;
-                            }
+        let patterns = match self.saved_patterns.take() {
+            Some(patterns) if patterns.len() == nodes * frames => patterns,
+            _ => self.compute_patterns(input)?,
+        };
+        let mut counts = vec![0u64; nodes * size];
+        let mut sums = vec![0.0f64; nodes * size];
+        grad_output.with_f32_host(|dy, dy_stride| {
+            let (counts_out, sums_out) =
+                (SharedMut(counts.as_mut_ptr()), SharedMut(sums.as_mut_ptr()));
+            for_item_ranges(nodes, |range| {
+                for node in range {
+                    let mut local_counts = [0u64; 64];
+                    let mut local_sums = [0.0f64; 64];
+                    let row = &patterns[node * frames..(node + 1) * frames];
+                    let dy_row = &dy[node * dy_stride..node * dy_stride + frames];
+                    let node_mask = &mask[node * size..(node + 1) * size];
+                    for (&pattern, &g) in row.iter().zip(dy_row) {
+                        let pattern = pattern as usize;
+                        local_counts[pattern] += 1;
+                        if node_mask[pattern] {
+                            local_sums[pattern] += g as f64;
                         }
                     }
-                    (counts, sums)
-                });
-                let (counts, sums): (Vec<_>, Vec<_>) = partial.into_iter().unzip();
-                (merge(counts), merge(sums))
-            })
-        })??;
+                    for pattern in 0..size {
+                        // SAFETY: each worker writes its own nodes.
+                        unsafe {
+                            counts_out.write(node * size + pattern, local_counts[pattern]);
+                            sums_out.write(node * size + pattern, local_sums[pattern]);
+                        }
+                    }
+                }
+            });
+        })?;
 
         // Per pattern: dy_lut = a * dy_masked + c[pattern].
         let mut scale = vec![1.0f32; nodes];
@@ -472,38 +512,40 @@ impl DifferentiableLut {
 
         // Pass 2: input gradients.
         let grad_input = zeroed(frames, &self.input_shape)?;
-        input.with_f32_host(|x, x_stride| {
+        {
             grad_output.with_f32_host(|dy, dy_stride| {
                 grad_input.with_f32_host_mut(true, |dx, dx_stride| {
                     let dx = SharedMut(dx.as_mut_ptr());
                     for_frame_ranges(frames, |range| {
-                        for node in 0..nodes {
-                            let inputs = &self.input_table[node * n..(node + 1) * n];
-                            for frame in range.clone() {
-                                let pattern = self.pattern(x, x_stride, node, frame);
-                                let index = node * size + pattern;
-                                let mut g = offset[index];
-                                if mask[index] {
-                                    g += scale[node] * dy[node * dy_stride + frame];
-                                }
-                                if g == 0.0 {
-                                    continue;
-                                }
-                                for (i, &input) in inputs.iter().enumerate() {
-                                    // SAFETY: each worker writes its own frame range.
-                                    unsafe {
-                                        dx.add(
-                                            input as usize * dx_stride + frame,
-                                            g * coefficients[index * n + i],
-                                        )
-                                    };
+                        for tile in tiles(range) {
+                            for node in 0..nodes {
+                                let inputs = &self.input_table[node * n..(node + 1) * n];
+                                for frame in tile.clone() {
+                                    let pattern = patterns[node * frames + frame] as usize;
+                                    let index = node * size + pattern;
+                                    let mut g = offset[index];
+                                    if mask[index] {
+                                        g += scale[node] * dy[node * dy_stride + frame];
+                                    }
+                                    if g == 0.0 {
+                                        continue;
+                                    }
+                                    for (i, &input) in inputs.iter().enumerate() {
+                                        // SAFETY: each worker writes its own frame range.
+                                        unsafe {
+                                            dx.add(
+                                                input as usize * dx_stride + frame,
+                                                g * coefficients[index * n + i],
+                                            )
+                                        };
+                                    }
                                 }
                             }
                         }
                     });
                 })
-            })
-        })???;
+            })??;
+        }
         Ok(grad_input)
     }
 
@@ -767,16 +809,6 @@ fn stochastic_lut_backward(x: &[f32], dx: &mut [f32], dy: f32, w: &[f32], dw: &m
         }
         dx[i] = d * dy;
     }
-}
-
-fn merge<T: Copy + std::ops::AddAssign>(mut partial: Vec<Vec<T>>) -> Vec<T> {
-    let mut total = partial.swap_remove(0);
-    for part in partial {
-        for (sum, value) in total.iter_mut().zip(part) {
-            *sum += value;
-        }
-    }
-    total
 }
 
 pub(crate) fn zeroed(frames: usize, shape: &[usize]) -> Result<FrameBuffer, LutError> {

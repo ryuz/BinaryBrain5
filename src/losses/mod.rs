@@ -81,7 +81,7 @@ impl LossSoftmaxCrossEntropy {
         }
         let gradient_scale = 1.0 / mini_batch_size as f64;
         if y.frame_size() != target.frame_size()
-            || y.node_shape() != target.node_shape()
+            || y.node_size() != target.node_size()
             || y.node_size() == 0
         {
             return Err(LossError::ShapeMismatch);

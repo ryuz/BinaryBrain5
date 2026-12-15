@@ -46,7 +46,7 @@ impl MetricsCategoricalAccuracy {
 
     pub fn calculate(&mut self, y: &FrameBuffer, target: &FrameBuffer) -> Result<(), MetricsError> {
         if y.frame_size() != target.frame_size()
-            || y.node_shape() != target.node_shape()
+            || y.node_size() != target.node_size()
             || y.node_size() == 0
         {
             return Err(MetricsError::ShapeMismatch);
