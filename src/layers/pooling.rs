@@ -15,7 +15,10 @@
 use super::differentiable_lut::zeroed;
 use super::object::{self, ObjectReader, ObjectWriter};
 use super::parallel::{SharedMut, for_frame_ranges};
-use super::{Filter2dInfo, Filter2dKind, Layer, LayerError, require_f32};
+use super::{
+    Filter2dInfo, Filter2dKind, Layer, LayerError, binary_output, f32_input, require_binary,
+    require_f32,
+};
 use crate::tensor::{DType, FrameBuffer};
 
 pub struct MaxPooling {
@@ -88,23 +91,27 @@ impl Layer for MaxPooling {
         Ok(vec![c, oh, ow])
     }
 
+    /// BIT input gives BIT output (the window OR); F32 gives F32.
     fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LayerError> {
-        require_f32(input)?;
+        require_binary(input)?;
         let output_shape = self.set_input_shape(input.node_shape())?;
         let (channels, h, w, oh, ow) = self.dims();
         let (fh, fw) = (self.filter_h, self.filter_w);
         let frames = input.frame_size();
         #[cfg(feature = "cuda")]
         if super::device::use_device(input) {
-            let output = super::device::device_buffer(frames, &output_shape)?;
-            let (x, x_stride) = input.f32_device_ptr()?;
-            let (y, y_stride) = output.f32_device_mut_ptr(true)?;
+            let output =
+                super::device::binary_device_buffer(frames, &output_shape, input.is_bit())?;
+            let (x, x_stride, x_bit) = input.binary_device_ptr()?;
+            let (y, y_stride, y_bit) = output.binary_device_mut_ptr(true)?;
             super::device::check(unsafe {
                 crate::cuda::kernels::lut::bb5_lut_max_pooling_forward(
                     x,
                     x_stride as u64,
+                    x_bit as i32,
                     y,
                     y_stride as u64,
+                    y_bit as i32,
                     channels as u64,
                     h as u64,
                     w as u64,
@@ -118,8 +125,10 @@ impl Layer for MaxPooling {
             }
             return Ok(output);
         }
+        let bit_output = input.is_bit();
+        let input_f32 = f32_input(input)?;
         let output = FrameBuffer::new(frames, output_shape, DType::F32, true)?;
-        input.with_f32_host(|x, x_stride| {
+        input_f32.with_f32_host(|x, x_stride| {
             output.with_f32_host_mut(true, |y, y_stride| {
                 let y = SharedMut(y.as_mut_ptr());
                 for_frame_ranges(frames, |range| {
@@ -147,7 +156,7 @@ impl Layer for MaxPooling {
         if train {
             self.saved_input = Some(input.clone());
         }
-        Ok(output)
+        binary_output(output, bit_output)
     }
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
@@ -169,13 +178,14 @@ impl Layer for MaxPooling {
         #[cfg(feature = "cuda")]
         if super::device::use_device(&input) && super::device::use_device(grad_output) {
             let grad_input = super::device::device_buffer(frames, &self.input_shape)?;
-            let (x, x_stride) = input.f32_device_ptr()?;
+            let (x, x_stride, x_bit) = input.binary_device_ptr()?;
             let (dy, dy_stride) = grad_output.f32_device_ptr()?;
             let (dx, dx_stride) = grad_input.f32_device_mut_ptr(true)?;
             super::device::check(unsafe {
                 crate::cuda::kernels::lut::bb5_lut_max_pooling_backward(
                     x,
                     x_stride as u64,
+                    x_bit as i32,
                     dy,
                     dy_stride as u64,
                     dx,
@@ -192,6 +202,7 @@ impl Layer for MaxPooling {
             return Ok(grad_input);
         }
         let grad_input = zeroed(frames, &self.input_shape)?;
+        let input = f32_input(&input)?;
         input.with_f32_host(|x, x_stride| {
             grad_output.with_f32_host(|dy, dy_stride| {
                 grad_input.with_f32_host_mut(true, |dx, dx_stride| {

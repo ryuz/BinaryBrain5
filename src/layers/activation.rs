@@ -4,7 +4,7 @@
 //! `hardtanh_min < x < hardtanh_max` and is zero elsewhere.
 
 use super::object::{ObjectReader, ObjectWriter};
-use super::{Layer, LayerError, require_f32};
+use super::{Layer, LayerError, binary_output, f32_input, require_f32};
 use crate::tensor::{DType, FrameBuffer};
 
 /// Element-wise map of an F32 frame buffer on the host.
@@ -103,6 +103,8 @@ pub struct Binarize {
     binary_high: f32,
     hardtanh_min: f32,
     hardtanh_max: f32,
+    /// BIT output frame buffers (`bin_dtype=BIT`, levels 0 / 1).
+    bit_dtype: bool,
     input_shape: Vec<usize>,
     saved_input: Option<FrameBuffer>,
 }
@@ -121,6 +123,7 @@ impl Binarize {
             binary_high: 1.0,
             hardtanh_min: -1.0,
             hardtanh_max: 1.0,
+            bit_dtype: false,
             input_shape: Vec::new(),
             saved_input: None,
         }
@@ -137,8 +140,10 @@ impl Binarize {
         self
     }
 
-    /// `0` / `1` output levels (BinaryBrain4's `bin_dtype=BIT`).
-    pub fn with_bit_output(self) -> Self {
+    /// `0` / `1` output levels in BIT frame buffers (BinaryBrain4's
+    /// `bin_dtype=BIT`).
+    pub fn with_bit_output(mut self) -> Self {
+        self.bit_dtype = true;
         self.with_levels(0.0, 1.0)
     }
 
@@ -173,7 +178,7 @@ impl Layer for Binarize {
     }
 
     fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LayerError> {
-        require_f32(input)?;
+        let input = &f32_input(input)?;
         self.set_input_shape(input.node_shape())?;
         let (th, lo, hi) = (self.binary_th, self.binary_low, self.binary_high);
         if train {
@@ -182,15 +187,17 @@ impl Layer for Binarize {
         #[cfg(feature = "cuda")]
         if super::device::use_device(input) {
             let frames = input.frame_size();
-            let output = super::device::device_buffer(frames, &self.input_shape)?;
+            let output =
+                super::device::binary_device_buffer(frames, &self.input_shape, self.bit_dtype)?;
             let (x, x_stride) = input.f32_device_ptr()?;
-            let (y, y_stride) = output.f32_device_mut_ptr(true)?;
+            let (y, y_stride, y_bit) = output.binary_device_mut_ptr(true)?;
             super::device::check(unsafe {
                 crate::cuda::kernels::layers::bb5_binarize_forward(
                     x,
                     x_stride as u64,
                     y,
                     y_stride as u64,
+                    y_bit as i32,
                     input.node_size() as u64,
                     frames as u64,
                     th,
@@ -200,7 +207,8 @@ impl Layer for Binarize {
             })?;
             return Ok(output);
         }
-        map_host(input, &self.input_shape, |v| if v > th { hi } else { lo })
+        let output = map_host(input, &self.input_shape, |v| if v > th { hi } else { lo })?;
+        binary_output(output, self.bit_dtype)
     }
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
@@ -241,6 +249,7 @@ impl Layer for Binarize {
         if name == "Binarize_bit_fp32" {
             self.binary_low = 0.0;
             self.binary_high = 1.0;
+            self.bit_dtype = true;
         }
         self.input_shape = shape;
         self.binary_th = th;
@@ -298,7 +307,7 @@ impl Layer for HardTanh {
     }
 
     fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LayerError> {
-        require_f32(input)?;
+        let input = &f32_input(input)?;
         self.set_input_shape(input.node_shape())?;
         let (min_value, max_value) = (self.hardtanh_min, self.hardtanh_max);
         if train {

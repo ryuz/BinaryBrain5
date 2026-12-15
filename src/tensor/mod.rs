@@ -627,6 +627,130 @@ impl FrameBuffer {
         Ok(f(values, self.frame_stride / std::mem::size_of::<f32>()))
     }
 
+    /// True for a BIT frame buffer (binary frames packed 8 per byte, frame
+    /// `f` is bit `f % 8` of byte `f / 8`, as BinaryBrain4).
+    pub fn is_bit(&self) -> bool {
+        self.data_type == DType::Bit
+    }
+
+    /// The frame buffer as F32: a shallow clone when it already is F32.
+    pub fn to_f32(&self) -> Result<Self, TensorError> {
+        self.convert_dtype(DType::F32)
+    }
+
+    /// The frame buffer as BIT (`value > 0` is 1): a shallow clone when it
+    /// already is BIT.
+    pub fn to_bit(&self) -> Result<Self, TensorError> {
+        self.convert_dtype(DType::Bit)
+    }
+
+    /// Converts to `dtype` on the same side (device when available). Returns
+    /// a shallow clone when the type already matches.
+    pub fn convert_dtype(&self, dtype: DType) -> Result<Self, TensorError> {
+        if self.data_type == dtype {
+            return Ok(self.clone());
+        }
+        let binary = |t: DType| t == DType::F32 || t == DType::Bit;
+        let host_only = !self.is_device_available();
+        let output = Self::new(self.frame_size, self.node_shape.clone(), dtype, host_only)?;
+        if !(binary(self.data_type) && binary(dtype)) {
+            let output = Self::from_values(
+                self.frame_size,
+                self.node_shape.clone(),
+                dtype,
+                self.to_vec()?,
+                host_only,
+            )?;
+            return Ok(output);
+        }
+        #[cfg(feature = "cuda")]
+        if !host_only {
+            let (x, x_stride, x_bit) = self.binary_device_ptr()?;
+            let (y, y_stride, y_bit) = output.binary_device_mut_ptr(true)?;
+            let code = unsafe {
+                crate::cuda::kernels::lut::bb5_binary_convert(
+                    x,
+                    x_stride as u64,
+                    x_bit as i32,
+                    y,
+                    y_stride as u64,
+                    y_bit as i32,
+                    self.node_size as u64,
+                    self.frame_size as u64,
+                )
+            };
+            if code != 0 {
+                return Err(TensorError::Cuda { code });
+            }
+            return Ok(output);
+        }
+        let frames = self.frame_size;
+        let stride = self.frame_stride;
+        if self.data_type == DType::Bit {
+            let guard = self.storage.memory.lock_const()?;
+            let bits: &[u8] = &guard;
+            output.with_f32_host_mut(true, |y, y_stride| {
+                for node in 0..self.node_size {
+                    let row = &bits[node * stride..];
+                    for frame in 0..frames {
+                        y[node * y_stride + frame] = ((row[frame / 8] >> (frame % 8)) & 1) as f32;
+                    }
+                }
+            })?;
+        } else {
+            let mut bits = vec![0u8; output.frame_stride * self.node_size];
+            self.with_f32_host(|x, x_stride| {
+                for node in 0..self.node_size {
+                    let row = &mut bits[node * output.frame_stride..];
+                    for frame in 0..frames {
+                        if x[node * x_stride + frame] > 0.0 {
+                            row[frame / 8] |= 1 << (frame % 8);
+                        }
+                    }
+                }
+            })?;
+            output.storage.write_bytes(&bits)?;
+        }
+        Ok(output)
+    }
+
+    /// Device pointer of an F32 or BIT frame buffer, its stride (F32 values
+    /// or 32-bit words) and whether it is BIT.
+    #[cfg(feature = "cuda")]
+    pub(crate) fn binary_device_ptr(
+        &self,
+    ) -> Result<(*const std::ffi::c_void, usize, bool), TensorError> {
+        self.require_binary()?;
+        let guard = self.storage.memory.lock_device_const()?;
+        Ok((guard.as_ptr().cast(), self.frame_stride / 4, self.is_bit()))
+    }
+
+    /// Mutable counterpart of [`FrameBuffer::binary_device_ptr`].
+    #[cfg(feature = "cuda")]
+    pub(crate) fn binary_device_mut_ptr(
+        &self,
+        overwrite: bool,
+    ) -> Result<(*mut std::ffi::c_void, usize, bool), TensorError> {
+        self.require_binary()?;
+        let mut guard = self.storage.memory.lock_device(overwrite)?;
+        Ok((
+            guard.as_mut_ptr().cast(),
+            self.frame_stride / 4,
+            self.is_bit(),
+        ))
+    }
+
+    #[cfg(feature = "cuda")]
+    fn require_binary(&self) -> Result<(), TensorError> {
+        if self.data_type == DType::F32 || self.data_type == DType::Bit {
+            Ok(())
+        } else {
+            Err(TensorError::UnsupportedDType(
+                self.data_type.name().to_owned(),
+            ))
+        }
+    }
+
     fn require_f32(&self) -> Result<(), TensorError> {
         if self.data_type == DType::F32 {
             Ok(())

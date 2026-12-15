@@ -2,14 +2,30 @@
 //! implemented in `cuda/lut.cu`.
 //!
 //! The functions are declared directly (callers pass `u64` sizes and strides
-//! in elements). Each is a unit that can later be replaced by a Rust
-//! implementation without changing its callers.
+//! in elements; BIT buffers in 32-bit words). Binary inputs and outputs are
+//! untyped pointers with a `*_bit` flag: F32 (0/1) or BIT. Each is a unit
+//! that can later be replaced by a Rust implementation without changing its
+//! callers.
+
+use std::ffi::c_void;
 
 #[link(name = "bb5_cuda_kernels", kind = "static")]
 unsafe extern "C" {
-    pub(crate) fn bb5_lut_patterns(
-        x: *const f32,
+    /// Copies binary frames between F32 (0/1) and BIT buffers (`*_bit`).
+    pub(crate) fn bb5_binary_convert(
+        x: *const c_void,
         x_stride: u64,
+        x_bit: i32,
+        y: *mut c_void,
+        y_stride: u64,
+        y_bit: i32,
+        nodes: u64,
+        frames: u64,
+    ) -> i32;
+    pub(crate) fn bb5_lut_patterns(
+        x: *const c_void,
+        x_stride: u64,
+        x_bit: i32,
         table: *const i32,
         n: i32,
         patterns: *mut u8,
@@ -25,8 +41,9 @@ unsafe extern "C" {
     pub(crate) fn bb5_lut_lookup(
         patterns: *const u8,
         values: *const f32,
-        y: *mut f32,
+        y: *mut c_void,
         y_stride: u64,
+        y_bit: i32,
         nodes: u64,
         frames: u64,
     ) -> i32;
@@ -56,24 +73,28 @@ unsafe extern "C" {
         frames: u64,
     ) -> i32;
     pub(crate) fn bb5_average_lut_forward(
-        x: *const f32,
+        x: *const c_void,
         x_stride: u64,
+        x_bit: i32,
         table: *const i32,
         n: i32,
         binarize: i32,
-        y: *mut f32,
+        y: *mut c_void,
         y_stride: u64,
+        y_bit: i32,
         nodes: u64,
         frames: u64,
     ) -> i32;
     pub(crate) fn bb5_binary_lut_forward(
-        x: *const f32,
+        x: *const c_void,
         x_stride: u64,
+        x_bit: i32,
         table: *const i32,
         n: i32,
         lut: *const u64,
-        y: *mut f32,
+        y: *mut c_void,
         y_stride: u64,
+        y_bit: i32,
         nodes: u64,
         frames: u64,
     ) -> i32;
@@ -89,10 +110,12 @@ unsafe extern "C" {
         frames: u64,
     ) -> i32;
     pub(crate) fn bb5_lut_max_pooling_forward(
-        x: *const f32,
+        x: *const c_void,
         x_stride: u64,
-        y: *mut f32,
+        x_bit: i32,
+        y: *mut c_void,
         y_stride: u64,
+        y_bit: i32,
         channels: u64,
         h: u64,
         w: u64,
@@ -101,8 +124,9 @@ unsafe extern "C" {
         frames: u64,
     ) -> i32;
     pub(crate) fn bb5_lut_max_pooling_backward(
-        x: *const f32,
+        x: *const c_void,
         x_stride: u64,
+        x_bit: i32,
         dy: *const f32,
         dy_stride: u64,
         dx: *mut f32,
@@ -167,10 +191,11 @@ unsafe extern "C" {
         beta2: f32,
     ) -> i32;
     pub(crate) fn bb5_lut_im2col_forward(
-        x: *const f32,
+        x: *const c_void,
         x_stride: u64,
-        col: *mut f32,
+        col: *mut c_void,
         col_stride: u64,
+        bit: i32,
         channels: u64,
         h: u64,
         w: u64,
@@ -199,10 +224,11 @@ unsafe extern "C" {
         frames: u64,
     ) -> i32;
     pub(crate) fn bb5_lut_col2im_forward(
-        src: *const f32,
+        src: *const c_void,
         src_stride: u64,
-        dst: *mut f32,
+        dst: *mut c_void,
         dst_stride: u64,
+        bit: i32,
         channels: u64,
         pixels: u64,
         frames: u64,
@@ -219,8 +245,9 @@ unsafe extern "C" {
     pub(crate) fn bb5_lut_real_to_binary_forward(
         x: *const f32,
         x_stride: u64,
-        y: *mut f32,
+        y: *mut c_void,
         y_stride: u64,
+        y_bit: i32,
         nodes: u64,
         frames: u64,
         m: u64,
@@ -237,8 +264,9 @@ unsafe extern "C" {
         m: u64,
     ) -> i32;
     pub(crate) fn bb5_lut_binary_to_real_forward(
-        x: *const f32,
+        x: *const c_void,
         x_stride: u64,
+        x_bit: i32,
         y: *mut f32,
         y_stride: u64,
         nodes: u64,

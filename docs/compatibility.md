@@ -3,7 +3,7 @@
 | 領域 | 状態 |
 |---|---|
 | Memory、Tensor、FrameBuffer | 基盤実装済み。view/offset と全互換試験は未完了 |
-| DataType | BIT/BINARY、浮動小数、整数を実装 |
+| DataType | BIT/BINARY、浮動小数、整数を実装。LUT 層は `bin_dtype=BIT` で BIT フレームバッファを受け渡す（GPU は BIT のまま計算） |
 | 層 API | BinaryBrain4 と同じモデルインターフェース（`set_input_shape`、`forward(x, train)`、`backward`、`get_parameters`/`get_gradients`、`OptimizerAdam.set_variables`）。LUT 層と FP32 層を同じ `Sequential` に混在可能（[layers.md](layers.md)） |
 | LUT ネットワーク | DifferentiableLut（BN・2 値化）、AverageLut、RealToBinary、BinaryToReal を BinaryBrain4 と同じ数値仕様で CPU/CUDA 実装。BinaryBrain4 と数値比較済み |
 | Convolution2d / MaxPooling / Sequential | BinaryBrain4 と同じコンテナ型 Convolution2d（`padding="valid"` のみ）。MaxPooling は FP32 型・BIT 型の backward を `fw_dtype` で切り替え。CPU/CUDA |

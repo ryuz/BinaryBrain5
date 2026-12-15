@@ -40,8 +40,7 @@ bb.load_networks("./runs/lut_simple", net)       # 最新を読む
 - オブジェクト名の型（`DifferentiableLut6_bit_fp32` と
   `DifferentiableLut6_fp32_fp32` など）は、`bin_dtype` / `fw_dtype` の指定で
   決まる。読み込み時はどちらの型の名前も受け付ける。
-- 型の違いで計算結果は変わらない。BinaryBrain5 は 2 値を常に F32 の 0/1 で
-  持つ。
+- 型の違いで計算結果は変わらない（F32 の 0/1 と BIT は同じ値になる）。
 - `Sequential` と `Convolution2d` は、BinaryBrain4 の Python 版の形式で読み書き
   する。
 - BinaryBrain4 の `Binarize` の形式には `binary_low` / `binary_high` が含まれ

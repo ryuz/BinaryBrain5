@@ -16,7 +16,7 @@
 //! copies are refreshed when they are read or the layer runs on the host.
 
 use super::object::{ObjectReader, ObjectWriter};
-use super::{Layer, LayerError, Parameter, node_size, require_f32};
+use super::{Layer, LayerError, Parameter, f32_input, node_size, require_f32};
 use crate::tensor::{DType, FrameBuffer};
 
 const EPSILON: f32 = 1.0e-7;
@@ -474,7 +474,7 @@ impl Layer for BatchNormalization {
     }
 
     fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LayerError> {
-        require_f32(input)?;
+        let input = &f32_input(input)?;
         self.ensure_input_shape(input)?;
         #[cfg(feature = "cuda")]
         if super::device::use_device(input) {

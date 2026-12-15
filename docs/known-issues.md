@@ -4,8 +4,8 @@
   （StochasticLut、Dropout など）。
 - 非 2 値モードの DifferentiableLut、Sigmoid、Softmax、AveragePooling、
   UpSampling は CPU 実装のみ。
-- LUT 層は 2 値を F32（0/1）で保持しており、BIT パッキングによる省メモリ・
-  高速化は未対応。
+- BIT 型（`bin_dtype=BIT`）の LUT 層は、GPU では BIT のまま計算する。CPU では
+  F32 に展開して計算するため、速度は F32 と変わらない。
 - HLS 出力、PyTorch/DLPack は未対応。保存は `.bb_net` 形式のみで、
   `write_layers=True`、`.bin` / `.pickle` 形式、`RealToBinary` の深さ方向変調は
   未対応（[fpga.md](fpga.md)）。

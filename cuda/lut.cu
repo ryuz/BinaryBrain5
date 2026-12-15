@@ -1,6 +1,9 @@
 // Kernels of the BinaryBrain4 compatible layers (src/layers).
 //
-// Frame buffers are F32 `[node][stride]` (binary values are 0.0 / 1.0).
+// Frame buffers are `[node][stride]`. F32 buffers hold binary values as
+// 0.0 / 1.0; BIT buffers pack 32 frames into each 32-bit word (frame f is bit
+// f % 32 of word f / 32), and their stride is counted in words. Binary inputs
+// and outputs take a `*_bit` flag that selects the type.
 // All kernels run on bb5_cuda_stream() and return cudaGetLastError().
 #include "common.cuh"
 
@@ -24,11 +27,71 @@ inline int launch_status()
 }
 
 // ---------------------------------------------------------------------------
+// Binary frame access (F32 0/1 or BIT)
+// ---------------------------------------------------------------------------
+
+__device__ __forceinline__ bool bin_get(const void* p, u64 stride, int bit, u64 node, u64 frame)
+{
+    if (bit) {
+        return (static_cast<const unsigned*>(p)[node * stride + (frame >> 5)] >> (frame & 31)) & 1u;
+    }
+    return static_cast<const float*>(p)[node * stride + frame] > 0.5f;
+}
+
+__device__ __forceinline__ float value_get(const void* p, u64 stride, int bit, u64 node,
+                                           u64 frame)
+{
+    if (bit) return bin_get(p, stride, bit, node, frame) ? 1.0f : 0.0f;
+    return static_cast<const float*>(p)[node * stride + frame];
+}
+
+// Writes binary value `v` of `frame`. Every lane of the warp must call it (the
+// BIT path packs the warp's 32 frames with a ballot), with consecutive frames
+// starting at a multiple of 32. Frames past `frames` are written as 0 bits.
+__device__ __forceinline__ void bin_put(void* p, u64 stride, int bit, u64 node, u64 frame,
+                                        u64 frames, bool v)
+{
+    if (bit) {
+        const unsigned word = __ballot_sync(0xffffffffu, frame < frames && v);
+        if ((threadIdx.x & 31) == 0 && frame < frames) {
+            static_cast<unsigned*>(p)[node * stride + (frame >> 5)] = word;
+        }
+    } else if (frame < frames) {
+        static_cast<float*>(p)[node * stride + frame] = v ? 1.0f : 0.0f;
+    }
+}
+
+// Writes `value` (F32) or `value > 0.5` (BIT); same warp rule as bin_put.
+__device__ __forceinline__ void value_put(void* p, u64 stride, int bit, u64 node, u64 frame,
+                                          u64 frames, float value)
+{
+    if (bit) {
+        bin_put(p, stride, bit, node, frame, frames, value > 0.5f);
+    } else if (frame < frames) {
+        static_cast<float*>(p)[node * stride + frame] = value;
+    }
+}
+
+__global__ void convert_kernel(const void* x, u64 x_stride, int x_bit, void* y, u64 y_stride,
+                               int y_bit, u64 frames)
+{
+    const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const u64 node = blockIdx.y;
+    const float value = frame < frames ? value_get(x, x_stride, x_bit, node, frame) : 0.0f;
+    // F32 -> BIT: `value > 0` is 1 (FrameBuffer::from_values / set).
+    if (y_bit) {
+        bin_put(y, y_stride, 1, node, frame, frames, value > 0.0f);
+    } else {
+        value_put(y, y_stride, 0, node, frame, frames, value);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // DifferentiableLut (binary mode)
 // ---------------------------------------------------------------------------
 
 __global__ void lut_patterns_kernel(
-    const float* x, u64 x_stride, const int* table, int n,
+    const void* x, u64 x_stride, int x_bit, const int* table, int n,
     uint8_t* patterns, u64 frames)
 {
     const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -36,8 +99,8 @@ __global__ void lut_patterns_kernel(
     if (frame >= frames) return;
     int pattern = 0;
     for (int j = 0; j < n; ++j) {
-        const float value = x[static_cast<u64>(table[node * n + j]) * x_stride + frame];
-        pattern |= (value > 0.5f ? 1 : 0) << j;
+        const bool value = bin_get(x, x_stride, x_bit, static_cast<u64>(table[node * n + j]), frame);
+        pattern |= (value ? 1 : 0) << j;
     }
     patterns[node * frames + frame] = static_cast<uint8_t>(pattern);
 }
@@ -60,12 +123,12 @@ __global__ void lut_pattern_counts_kernel(
 }
 
 __global__ void lut_lookup_kernel(
-    const uint8_t* patterns, const float* values, float* y, u64 y_stride, u64 frames)
+    const uint8_t* patterns, const float* values, void* y, u64 y_stride, int y_bit, u64 frames)
 {
     const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
     const u64 node = blockIdx.y;
-    if (frame >= frames) return;
-    y[node * y_stride + frame] = values[node * 64 + patterns[node * frames + frame]];
+    const float value = frame < frames ? values[node * 64 + patterns[node * frames + frame]] : 0.0f;
+    value_put(y, y_stride, y_bit, node, frame, frames, value);
 }
 
 __global__ void lut_grad_sums_kernel(
@@ -315,27 +378,29 @@ __global__ void lut_node_backward_kernel(
 // ---------------------------------------------------------------------------
 
 __global__ void average_lut_forward_kernel(
-    const float* x, u64 x_stride, const int* table, int n, int binarize,
-    float* y, u64 y_stride, u64 frames)
+    const void* x, u64 x_stride, int x_bit, const int* table, int n, int binarize,
+    void* y, u64 y_stride, int y_bit, u64 frames)
 {
     const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
     const u64 node = blockIdx.y;
-    if (frame >= frames) return;
-    float value;
-    if (binarize) {
-        int ones = 0;
-        for (int i = 0; i < n; ++i) {
-            ones += x[static_cast<u64>(table[node * n + i]) * x_stride + frame] > 0.5f ? 1 : 0;
+    float value = 0.0f;
+    if (frame < frames) {
+        if (binarize) {
+            int ones = 0;
+            for (int i = 0; i < n; ++i) {
+                ones += bin_get(x, x_stride, x_bit, static_cast<u64>(table[node * n + i]), frame)
+                            ? 1 : 0;
+            }
+            value = 2 * ones > n ? 1.0f : 0.0f;
+        } else {
+            float sum = 0.0f;
+            for (int i = 0; i < n; ++i) {
+                sum += value_get(x, x_stride, x_bit, static_cast<u64>(table[node * n + i]), frame);
+            }
+            value = sum / static_cast<float>(n);
         }
-        value = 2 * ones > n ? 1.0f : 0.0f;
-    } else {
-        float sum = 0.0f;
-        for (int i = 0; i < n; ++i) {
-            sum += x[static_cast<u64>(table[node * n + i]) * x_stride + frame];
-        }
-        value = sum / static_cast<float>(n);
     }
-    y[node * y_stride + frame] = value;
+    value_put(y, y_stride, y_bit, node, frame, frames, value);
 }
 
 // ---------------------------------------------------------------------------
@@ -343,19 +408,20 @@ __global__ void average_lut_forward_kernel(
 // ---------------------------------------------------------------------------
 
 __global__ void binary_lut_forward_kernel(
-    const float* x, u64 x_stride, const int* table, int n,
-    const unsigned long long* lut, float* y, u64 y_stride, u64 frames)
+    const void* x, u64 x_stride, int x_bit, const int* table, int n,
+    const unsigned long long* lut, void* y, u64 y_stride, int y_bit, u64 frames)
 {
     const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
     const u64 node = blockIdx.y;
-    if (frame >= frames) return;
     int pattern = 0;
-    for (int i = 0; i < n; ++i) {
-        if (x[static_cast<u64>(table[node * n + i]) * x_stride + frame] > 0.5f) {
-            pattern |= 1 << i;
+    if (frame < frames) {
+        for (int i = 0; i < n; ++i) {
+            if (bin_get(x, x_stride, x_bit, static_cast<u64>(table[node * n + i]), frame)) {
+                pattern |= 1 << i;
+            }
         }
     }
-    y[node * y_stride + frame] = static_cast<float>((lut[node] >> pattern) & 1ull);
+    bin_put(y, y_stride, y_bit, node, frame, frames, (lut[node] >> pattern) & 1ull);
 }
 
 __global__ void average_lut_backward_kernel(
@@ -379,26 +445,29 @@ struct PoolShape {
     u64 channels, h, w, fh, fw, oh, ow;
 };
 
+// BIT input and output: the window OR (the maximum of 0/1 values).
 __global__ void max_pooling_forward_kernel(
-    const float* x, u64 x_stride, float* y, u64 y_stride, PoolShape s, u64 frames)
+    const void* x, u64 x_stride, int x_bit, void* y, u64 y_stride, int y_bit, PoolShape s,
+    u64 frames)
 {
     const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
     const u64 out_node = blockIdx.y;
-    if (frame >= frames) return;
     const u64 c = out_node / (s.oh * s.ow);
     const u64 oy = (out_node / s.ow) % s.oh;
     const u64 ox = out_node % s.ow;
     float best = -3.402823466e+38f;
-    for (u64 iy = oy * s.fh; iy < min((oy + 1) * s.fh, s.h); ++iy) {
-        for (u64 ix = ox * s.fw; ix < min((ox + 1) * s.fw, s.w); ++ix) {
-            best = fmaxf(best, x[((c * s.h + iy) * s.w + ix) * x_stride + frame]);
+    if (frame < frames) {
+        for (u64 iy = oy * s.fh; iy < min((oy + 1) * s.fh, s.h); ++iy) {
+            for (u64 ix = ox * s.fw; ix < min((ox + 1) * s.fw, s.w); ++ix) {
+                best = fmaxf(best, value_get(x, x_stride, x_bit, (c * s.h + iy) * s.w + ix, frame));
+            }
         }
     }
-    y[out_node * y_stride + frame] = best;
+    value_put(y, y_stride, y_bit, out_node, frame, frames, best);
 }
 
 __global__ void max_pooling_backward_kernel(
-    const float* x, u64 x_stride, const float* dy, u64 dy_stride,
+    const void* x, u64 x_stride, int x_bit, const float* dy, u64 dy_stride,
     float* dx, u64 dx_stride, PoolShape s, int binary, u64 frames)
 {
     const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -415,7 +484,7 @@ __global__ void max_pooling_backward_kernel(
     for (u64 iy = oy * s.fh; iy < min((oy + 1) * s.fh, s.h); ++iy) {
         for (u64 ix = ox * s.fw; ix < min((ox + 1) * s.fw, s.w); ++ix) {
             const u64 node = (c * s.h + iy) * s.w + ix;
-            const float v = x[node * x_stride + frame];
+            const float v = value_get(x, x_stride, x_bit, node, frame);
             if (binary ? (arg_node == ~0ull && v > 0.5f) : (v > best)) {
                 best = v;
                 arg_node = node;
@@ -458,11 +527,27 @@ struct ConvShape {
 };
 
 // col frame = input_frame * (oh * ow) + oy * ow + ox, col node = (c * fh + fy) * fw + fx
+// `x` and `col` have the same type (`bit`).
 __global__ void im2col_forward_kernel(
-    const float* x, u64 x_stride, float* col, u64 col_stride, ConvShape s, u64 col_frames)
+    const void* x, u64 x_stride, void* col, u64 col_stride, int bit, ConvShape s, u64 col_frames)
 {
     const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
     const u64 col_node = blockIdx.y;
+    if (bit) {
+        bool v = false;
+        if (frame < col_frames) {
+            const u64 pixels = s.oh * s.ow;
+            const u64 pixel = frame % pixels;
+            const u64 c = col_node / (s.fh * s.fw);
+            const u64 fy = (col_node / s.fw) % s.fh;
+            const u64 fx = col_node % s.fw;
+            const u64 iy = (pixel / s.ow) * s.sy + fy;
+            const u64 ix = (pixel % s.ow) * s.sx + fx;
+            v = bin_get(x, x_stride, 1, (c * s.h + iy) * s.w + ix, frame / pixels);
+        }
+        bin_put(col, col_stride, 1, col_node, frame, col_frames, v);
+        return;
+    }
     if (frame >= col_frames) return;
     const u64 pixels = s.oh * s.ow;
     const u64 input_frame = frame / pixels;
@@ -472,7 +557,8 @@ __global__ void im2col_forward_kernel(
     const u64 fx = col_node % s.fw;
     const u64 iy = (pixel / s.ow) * s.sy + fy;
     const u64 ix = (pixel % s.ow) * s.sx + fx;
-    col[col_node * col_stride + frame] = x[((c * s.h + iy) * s.w + ix) * x_stride + input_frame];
+    static_cast<float*>(col)[col_node * col_stride + frame] =
+        static_cast<const float*>(x)[((c * s.h + iy) * s.w + ix) * x_stride + input_frame];
 }
 
 // Gathers the gradient of every window position covering an input pixel.
@@ -503,15 +589,16 @@ __global__ void im2col_backward_kernel(
 }
 
 // dst[(c * pixels + p)][f] = src[c][f * pixels + p]
+// `src` and `dst` have the same type (`bit`).
 __global__ void col2im_forward_kernel(
-    const float* src, u64 src_stride, float* dst, u64 dst_stride, u64 pixels, u64 frames)
+    const void* src, u64 src_stride, void* dst, u64 dst_stride, int bit, u64 pixels, u64 frames)
 {
     const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
     const u64 dst_node = blockIdx.y;
-    if (frame >= frames) return;
     const u64 c = dst_node / pixels;
     const u64 p = dst_node % pixels;
-    dst[dst_node * dst_stride + frame] = src[c * src_stride + frame * pixels + p];
+    const float value = frame < frames ? value_get(src, src_stride, bit, c, frame * pixels + p) : 0.0f;
+    value_put(dst, dst_stride, bit, dst_node, frame, frames, value);
 }
 
 // src[c][f * pixels + p] = dst[(c * pixels + p)][f]
@@ -530,21 +617,25 @@ __global__ void col2im_backward_kernel(
 // RealToBinary / BinaryToReal
 // ---------------------------------------------------------------------------
 
+// One thread per output frame (input frame * m + i).
 __global__ void real_to_binary_forward_kernel(
-    const float* x, u64 x_stride, float* y, u64 y_stride, u64 frames, u64 m,
+    const float* x, u64 x_stride, void* y, u64 y_stride, int y_bit, u64 out_frames, u64 m,
     float lo, float scale)
 {
-    const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const u64 out_frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
     const u64 node = blockIdx.y;
-    if (frame >= frames) return;
-    const float step = 1.0f / static_cast<float>(m);
-    const float recip = static_cast<float>(m);
-    const float value = (x[node * x_stride + frame] - lo) * scale;
-    for (u64 i = 0; i < m; ++i) {
+    bool bit = false;
+    if (out_frame < out_frames) {
+        const u64 frame = out_frame / m;
+        const u64 i = out_frame % m;
+        const float step = 1.0f / static_cast<float>(m);
+        const float recip = static_cast<float>(m);
+        const float value = (x[node * x_stride + frame] - lo) * scale;
         float v = (value - static_cast<float>(i) * step) * recip;
         v = fminf(fmaxf(v, 0.0f), 1.0f);
-        y[node * y_stride + frame * m + i] = v > 0.5f ? 1.0f : 0.0f;
+        bit = v > 0.5f;
     }
+    bin_put(y, y_stride, y_bit, node, out_frame, out_frames, bit);
 }
 
 __global__ void real_to_binary_backward_kernel(
@@ -559,13 +650,17 @@ __global__ void real_to_binary_backward_kernel(
 }
 
 __global__ void binary_to_real_forward_kernel(
-    const float* x, u64 x_stride, float* y, u64 y_stride, u64 frames, u64 m)
+    const void* x, u64 x_stride, int x_bit, float* y, u64 y_stride, u64 frames, u64 m)
 {
     const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
     const u64 node = blockIdx.y;
     if (frame >= frames) return;
     int ones = 0;
-    for (u64 i = 0; i < m; ++i) ones += x[node * x_stride + frame * m + i] > 0.0f ? 1 : 0;
+    for (u64 i = 0; i < m; ++i) {
+        ones += (x_bit ? bin_get(x, x_stride, 1, node, frame * m + i)
+                       : static_cast<const float*>(x)[node * x_stride + frame * m + i] > 0.0f)
+                    ? 1 : 0;
+    }
     y[node * y_stride + frame] = static_cast<float>(ones) * (1.0f / static_cast<float>(m));
 }
 
@@ -597,12 +692,21 @@ inline unsigned reduction_blocks(u64 frames)
 
 extern "C" {
 
-int bb5_lut_patterns(const float* x, u64 x_stride, const int* table, int n,
+int bb5_binary_convert(const void* x, u64 x_stride, int x_bit, void* y, u64 y_stride, int y_bit,
+                       u64 nodes, u64 frames)
+{
+    if (nodes == 0 || frames == 0) return 0;
+    convert_kernel<<<grid_2d(frames, nodes), kThreads, 0, bb5_cuda_stream()>>>(
+        x, x_stride, x_bit, y, y_stride, y_bit, frames);
+    return launch_status();
+}
+
+int bb5_lut_patterns(const void* x, u64 x_stride, int x_bit, const int* table, int n,
                      uint8_t* patterns, u64 nodes, u64 frames)
 {
     if (nodes == 0 || frames == 0) return 0;
     lut_patterns_kernel<<<grid_2d(frames, nodes), kThreads, 0, bb5_cuda_stream()>>>(
-        x, x_stride, table, n, patterns, frames);
+        x, x_stride, x_bit, table, n, patterns, frames);
     return launch_status();
 }
 
@@ -616,12 +720,12 @@ int bb5_lut_pattern_counts(const uint8_t* patterns, u64 nodes, u64 frames, unsig
     return launch_status();
 }
 
-int bb5_lut_lookup(const uint8_t* patterns, const float* values, float* y, u64 y_stride,
-                   u64 nodes, u64 frames)
+int bb5_lut_lookup(const uint8_t* patterns, const float* values, void* y, u64 y_stride,
+                   int y_bit, u64 nodes, u64 frames)
 {
     if (nodes == 0 || frames == 0) return 0;
     lut_lookup_kernel<<<grid_2d(frames, nodes), kThreads, 0, bb5_cuda_stream()>>>(
-        patterns, values, y, y_stride, frames);
+        patterns, values, y, y_stride, y_bit, frames);
     return launch_status();
 }
 
@@ -652,22 +756,23 @@ int bb5_lut_backward_input(const uint8_t* patterns, const float* dy, u64 dy_stri
     return launch_status();
 }
 
-int bb5_average_lut_forward(const float* x, u64 x_stride, const int* table, int n,
-                            int binarize, float* y, u64 y_stride, u64 nodes, u64 frames)
+int bb5_average_lut_forward(const void* x, u64 x_stride, int x_bit, const int* table, int n,
+                            int binarize, void* y, u64 y_stride, int y_bit, u64 nodes,
+                            u64 frames)
 {
     if (nodes == 0 || frames == 0) return 0;
     average_lut_forward_kernel<<<grid_2d(frames, nodes), kThreads, 0, bb5_cuda_stream()>>>(
-        x, x_stride, table, n, binarize, y, y_stride, frames);
+        x, x_stride, x_bit, table, n, binarize, y, y_stride, y_bit, frames);
     return launch_status();
 }
 
-int bb5_binary_lut_forward(const float* x, u64 x_stride, const int* table, int n,
-                           const unsigned long long* lut, float* y, u64 y_stride, u64 nodes,
-                           u64 frames)
+int bb5_binary_lut_forward(const void* x, u64 x_stride, int x_bit, const int* table, int n,
+                           const unsigned long long* lut, void* y, u64 y_stride, int y_bit,
+                           u64 nodes, u64 frames)
 {
     if (nodes == 0 || frames == 0) return 0;
     binary_lut_forward_kernel<<<grid_2d(frames, nodes), kThreads, 0, bb5_cuda_stream()>>>(
-        x, x_stride, table, n, lut, y, y_stride, frames);
+        x, x_stride, x_bit, table, n, lut, y, y_stride, y_bit, frames);
     return launch_status();
 }
 
@@ -683,17 +788,20 @@ int bb5_average_lut_backward(const float* dy, u64 dy_stride, const int* table, i
     return launch_status();
 }
 
-int bb5_lut_max_pooling_forward(const float* x, u64 x_stride, float* y, u64 y_stride,
-                                u64 channels, u64 h, u64 w, u64 fh, u64 fw, u64 frames)
+int bb5_lut_max_pooling_forward(const void* x, u64 x_stride, int x_bit, void* y, u64 y_stride,
+                                int y_bit, u64 channels, u64 h, u64 w, u64 fh, u64 fw,
+                                u64 frames)
 {
     const PoolShape s{channels, h, w, fh, fw, (h + fh - 1) / fh, (w + fw - 1) / fw};
     if (frames == 0) return 0;
     max_pooling_forward_kernel<<<grid_2d(frames, channels * s.oh * s.ow), kThreads, 0,
-                                 bb5_cuda_stream()>>>(x, x_stride, y, y_stride, s, frames);
+                                 bb5_cuda_stream()>>>(x, x_stride, x_bit, y, y_stride, y_bit, s,
+                                                      frames);
     return launch_status();
 }
 
-int bb5_lut_max_pooling_backward(const float* x, u64 x_stride, const float* dy, u64 dy_stride,
+int bb5_lut_max_pooling_backward(const void* x, u64 x_stride, int x_bit, const float* dy,
+                                 u64 dy_stride,
                                  float* dx, u64 dx_stride, u64 channels, u64 h, u64 w, u64 fh,
                                  u64 fw, int binary, u64 frames)
 {
@@ -701,11 +809,11 @@ int bb5_lut_max_pooling_backward(const float* x, u64 x_stride, const float* dy, 
     if (frames == 0) return 0;
     max_pooling_backward_kernel<<<grid_2d(frames, channels * s.oh * s.ow), kThreads, 0,
                                   bb5_cuda_stream()>>>(
-        x, x_stride, dy, dy_stride, dx, dx_stride, s, binary, frames);
+        x, x_stride, x_bit, dy, dy_stride, dx, dx_stride, s, binary, frames);
     return launch_status();
 }
 
-int bb5_lut_im2col_forward(const float* x, u64 x_stride, float* col, u64 col_stride,
+int bb5_lut_im2col_forward(const void* x, u64 x_stride, void* col, u64 col_stride, int bit,
                            u64 channels, u64 h, u64 w, u64 fh, u64 fw, u64 oh, u64 ow, u64 sy,
                            u64 sx, u64 frames)
 {
@@ -713,7 +821,8 @@ int bb5_lut_im2col_forward(const float* x, u64 x_stride, float* col, u64 col_str
     const u64 col_frames = frames * oh * ow;
     if (col_frames == 0) return 0;
     im2col_forward_kernel<<<grid_2d(col_frames, channels * fh * fw), kThreads, 0,
-                            bb5_cuda_stream()>>>(x, x_stride, col, col_stride, s, col_frames);
+                            bb5_cuda_stream()>>>(x, x_stride, col, col_stride, bit, s,
+                                                 col_frames);
     return launch_status();
 }
 
@@ -728,12 +837,13 @@ int bb5_lut_im2col_backward(const float* dcol, u64 dcol_stride, float* dx, u64 d
     return launch_status();
 }
 
-int bb5_lut_col2im_forward(const float* src, u64 src_stride, float* dst, u64 dst_stride,
+int bb5_lut_col2im_forward(const void* src, u64 src_stride, void* dst, u64 dst_stride, int bit,
                            u64 channels, u64 pixels, u64 frames)
 {
     if (frames == 0) return 0;
     col2im_forward_kernel<<<grid_2d(frames, channels * pixels), kThreads, 0,
-                            bb5_cuda_stream()>>>(src, src_stride, dst, dst_stride, pixels, frames);
+                            bb5_cuda_stream()>>>(src, src_stride, dst, dst_stride, bit, pixels,
+                                                 frames);
     return launch_status();
 }
 
@@ -747,12 +857,14 @@ int bb5_lut_col2im_backward(const float* dy, u64 dy_stride, float* dcol, u64 dco
     return launch_status();
 }
 
-int bb5_lut_real_to_binary_forward(const float* x, u64 x_stride, float* y, u64 y_stride,
-                                   u64 nodes, u64 frames, u64 m, float lo, float scale)
+int bb5_lut_real_to_binary_forward(const float* x, u64 x_stride, void* y, u64 y_stride,
+                                   int y_bit, u64 nodes, u64 frames, u64 m, float lo,
+                                   float scale)
 {
     if (nodes == 0 || frames == 0) return 0;
-    real_to_binary_forward_kernel<<<grid_2d(frames, nodes), kThreads, 0, bb5_cuda_stream()>>>(
-        x, x_stride, y, y_stride, frames, m, lo, scale);
+    real_to_binary_forward_kernel<<<grid_2d(frames * m, nodes), kThreads, 0,
+                                    bb5_cuda_stream()>>>(
+        x, x_stride, y, y_stride, y_bit, frames * m, m, lo, scale);
     return launch_status();
 }
 
@@ -765,12 +877,12 @@ int bb5_lut_real_to_binary_backward(const float* dy, u64 dy_stride, float* dx, u
     return launch_status();
 }
 
-int bb5_lut_binary_to_real_forward(const float* x, u64 x_stride, float* y, u64 y_stride,
-                                   u64 nodes, u64 frames, u64 m)
+int bb5_lut_binary_to_real_forward(const void* x, u64 x_stride, int x_bit, float* y,
+                                   u64 y_stride, u64 nodes, u64 frames, u64 m)
 {
     if (nodes == 0 || frames == 0) return 0;
     binary_to_real_forward_kernel<<<grid_2d(frames, nodes), kThreads, 0, bb5_cuda_stream()>>>(
-        x, x_stride, y, y_stride, frames, m);
+        x, x_stride, x_bit, y, y_stride, frames, m);
     return launch_status();
 }
 

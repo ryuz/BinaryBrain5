@@ -26,14 +26,23 @@ int launch_status()
     return static_cast<int>(cudaGetLastError());
 }
 
+// With `y_bit` the output is BIT (`hi` = 1, `lo` = 0): 32 frames per word,
+// packed with a warp ballot (blockDim is a multiple of 32).
 __global__ void binarize_forward_kernel(
-    const float* x, u64 x_stride, float* y, u64 y_stride, u64 frames,
+    const float* x, u64 x_stride, void* y, u64 y_stride, int y_bit, u64 frames,
     float th, float lo, float hi)
 {
     const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
     const u64 node = blockIdx.y;
-    if (frame >= frames) return;
-    y[node * y_stride + frame] = x[node * x_stride + frame] > th ? hi : lo;
+    const bool v = frame < frames && x[node * x_stride + frame] > th;
+    if (y_bit) {
+        const unsigned word = __ballot_sync(0xffffffffu, v);
+        if ((threadIdx.x & 31) == 0 && frame < frames) {
+            static_cast<unsigned*>(y)[node * y_stride + (frame >> 5)] = word;
+        }
+    } else if (frame < frames) {
+        static_cast<float*>(y)[node * y_stride + frame] = v ? hi : lo;
+    }
 }
 
 __global__ void hardtanh_forward_kernel(
@@ -197,12 +206,12 @@ __global__ void bn_backward_kernel(
 }  // namespace
 
 extern "C" int bb5_binarize_forward(
-    const float* x, u64 x_stride, float* y, u64 y_stride, u64 nodes, u64 frames,
+    const float* x, u64 x_stride, void* y, u64 y_stride, int y_bit, u64 nodes, u64 frames,
     float th, float lo, float hi)
 {
     if (nodes == 0 || frames == 0) return 0;
     binarize_forward_kernel<<<frame_grid(frames, nodes), kThreads, 0, bb5_cuda_stream()>>>(
-        x, x_stride, y, y_stride, frames, th, lo, hi);
+        x, x_stride, y, y_stride, y_bit, frames, th, lo, hi);
     return launch_status();
 }
 

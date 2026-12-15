@@ -8,7 +8,7 @@
 
 use super::object::{self, ObjectReader, ObjectWriter};
 use super::parallel::{SharedMut, for_frame_ranges};
-use super::{Layer, LayerError, node_size, require_f32};
+use super::{Layer, LayerError, binary_output, f32_input, node_size, require_binary, require_f32};
 use crate::tensor::{DType, FrameBuffer};
 
 pub struct RealToBinary {
@@ -79,7 +79,7 @@ impl Layer for RealToBinary {
     }
 
     fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LayerError> {
-        require_f32(input)?;
+        let input = &f32_input(input)?;
         self.set_input_shape(input.node_shape())?;
         let m = self.frame_modulation_size;
         let frames = input.frame_size();
@@ -89,15 +89,17 @@ impl Layer for RealToBinary {
         let scale = 1.0 / (self.input_range.1 - self.input_range.0);
         #[cfg(feature = "cuda")]
         if super::device::use_device(input) {
-            let output = super::device::device_buffer(frames * m, &self.input_shape)?;
+            let output =
+                super::device::binary_device_buffer(frames * m, &self.input_shape, self.bit_dtype)?;
             let (x, x_stride) = input.f32_device_ptr()?;
-            let (y, y_stride) = output.f32_device_mut_ptr(true)?;
+            let (y, y_stride, y_bit) = output.binary_device_mut_ptr(true)?;
             super::device::check(unsafe {
                 crate::cuda::kernels::lut::bb5_lut_real_to_binary_forward(
                     x,
                     x_stride as u64,
                     y,
                     y_stride as u64,
+                    y_bit as i32,
                     nodes as u64,
                     frames as u64,
                     m as u64,
@@ -131,7 +133,7 @@ impl Layer for RealToBinary {
         if train {
             self.saved_frames = Some(frames);
         }
-        Ok(output)
+        binary_output(output, self.bit_dtype)
     }
 
     /// Sums the gradients of the `M` modulated frames (straight-through).
@@ -276,7 +278,7 @@ impl Layer for BinaryToReal {
     }
 
     fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LayerError> {
-        require_f32(input)?;
+        require_binary(input)?;
         self.set_input_shape(input.node_shape())?;
         let m = self.frame_integration_size;
         if input.frame_size() % m != 0 {
@@ -291,12 +293,13 @@ impl Layer for BinaryToReal {
         #[cfg(feature = "cuda")]
         if super::device::use_device(input) {
             let output = super::device::device_buffer(frames, &self.input_shape)?;
-            let (x, x_stride) = input.f32_device_ptr()?;
+            let (x, x_stride, x_bit) = input.binary_device_ptr()?;
             let (y, y_stride) = output.f32_device_mut_ptr(true)?;
             super::device::check(unsafe {
                 crate::cuda::kernels::lut::bb5_lut_binary_to_real_forward(
                     x,
                     x_stride as u64,
+                    x_bit as i32,
                     y,
                     y_stride as u64,
                     nodes as u64,
@@ -309,6 +312,7 @@ impl Layer for BinaryToReal {
             }
             return Ok(output);
         }
+        let input = &f32_input(input)?;
         let output = FrameBuffer::new(frames, self.input_shape.clone(), DType::F32, true)?;
         input.with_f32_host(|x, x_stride| {
             output.with_f32_host_mut(true, |y, y_stride| {
