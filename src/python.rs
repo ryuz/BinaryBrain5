@@ -1112,9 +1112,7 @@ impl PyConvolution2d {
             ),
         }
         .map_err(convert_error)?;
-        Ok(Self {
-            inner,
-        })
+        Ok(Self { inner })
     }
 
     fn output_shape(&self) -> Option<Vec<usize>> {
