@@ -3228,6 +3228,86 @@ mod tests {
         );
     }
 
+    /// Regression test for a stream-ordering race: host-to-device copies and
+    /// memsets used to run on the legacy default stream, which does not
+    /// synchronize with the non-blocking compute stream, so pooled device
+    /// buffers could be overwritten while queued kernels still used them.
+    #[cfg(feature = "cuda")]
+    #[test]
+    fn cuda_stacked_convolution_adam_training_matches_cpu() {
+        fn build() -> Sequential {
+            let mut model = Sequential::new();
+            model
+                .add_convolution(1, 4, 3, 3, 1, 1, "valid", Some(1))
+                .unwrap();
+            model.add_relu();
+            model
+                .add_convolution(4, 4, 3, 3, 1, 1, "valid", Some(2))
+                .unwrap();
+            model.add_max_pooling(2, 2).unwrap();
+            model.add_reshape(vec![4 * 3 * 3]).unwrap();
+            model.add_dense(4 * 3 * 3, 10, Some(7)).unwrap();
+            model
+        }
+        fn values(count: usize, seed: u32) -> Vec<f64> {
+            let mut state = seed.wrapping_mul(2_654_435_761).wrapping_add(1);
+            (0..count)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    (state as f64 / u32::MAX as f64) * 2.0 - 1.0
+                })
+                .collect()
+        }
+        let probe = FrameBuffer::from_values(1, vec![1], DType::F32, vec![0.0], false).unwrap();
+        if !probe.is_device_available() {
+            return;
+        }
+
+        // Results are read back only at the end: reading a buffer synchronizes
+        // the compute stream and would hide the race.
+        const FRAMES: usize = 16;
+        let mut outputs = Vec::new();
+        for host_only in [true, false] {
+            let mut model = build();
+            for step in 0..4u32 {
+                let x = FrameBuffer::from_values(
+                    FRAMES,
+                    vec![1, 10, 10],
+                    DType::F32,
+                    values(FRAMES * 100, step * 2 + 1),
+                    host_only,
+                )
+                .unwrap();
+                model.forward(&x).unwrap();
+                let g = FrameBuffer::from_values(
+                    FRAMES,
+                    vec![10],
+                    DType::F32,
+                    values(FRAMES * 10, step * 2 + 2),
+                    host_only,
+                )
+                .unwrap();
+                model.zero_grad();
+                model.backward(&g).unwrap();
+                model.step_adam(0.01, 0.9, 0.999).unwrap();
+            }
+            let x = FrameBuffer::from_values(
+                FRAMES,
+                vec![1, 10, 10],
+                DType::F32,
+                values(FRAMES * 100, 99),
+                host_only,
+            )
+            .unwrap();
+            outputs.push(model.forward(&x).unwrap().to_vec().unwrap());
+        }
+        for (cpu, gpu) in outputs[0].iter().zip(&outputs[1]) {
+            assert!((cpu - gpu).abs() < 1.0e-4, "cpu={cpu} gpu={gpu}");
+        }
+    }
+
     #[test]
     fn sequential_chains_forward_and_reverse_backward() {
         let mut model = Sequential::new();
