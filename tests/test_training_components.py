@@ -216,3 +216,26 @@ def test_verilog_export():
         f, [(np.array([[0.0, 0.9], [1.0, 0.2]], dtype=np.float32), np.array([3, 1]))],
         class_digits=4)
     assert f.getvalue() == "0011_10\n0001_01\n"
+
+
+def test_bit_dtype_lut_network_matches_fp32():
+    rng = np.random.default_rng(3)
+    x = rng.random((21, 16)).astype(np.float32)
+
+    def make(dtype):
+        net = bb.Sequential([
+            bb.RealToBinary(frame_modulation_size=3, bin_dtype=dtype),
+            bb.DifferentiableLut([12], bin_dtype=dtype),
+            bb.AverageLut([4], bin_dtype=dtype),
+            bb.BinaryToReal(frame_integration_size=3, bin_dtype=dtype),
+        ])
+        net.set_input_shape([16])
+        return net
+
+    outputs = []
+    for dtype in (bb.DType.FP32, bb.DType.BIT):
+        net = make(dtype)
+        hidden = net[0].forward(fb(x), train=False)
+        assert hidden.dtype == ("bit" if dtype == bb.DType.BIT else "f32")
+        outputs.append(net.forward(fb(x), train=False).to_numpy())
+    assert np.array_equal(outputs[0], outputs[1])

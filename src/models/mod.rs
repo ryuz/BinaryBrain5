@@ -46,6 +46,14 @@ impl From<TensorError> for ModelError {
     }
 }
 
+fn f32_model_input(buffer: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
+    if buffer.dtype() == DType::Bit {
+        return Ok(buffer.to_f32()?);
+    }
+    require_f32(buffer)?;
+    Ok(buffer.clone())
+}
+
 fn require_f32(buffer: &FrameBuffer) -> Result<(), ModelError> {
     if buffer.dtype() != DType::F32 {
         return Err(ModelError::UnsupportedDType(buffer.dtype()));
@@ -377,7 +385,8 @@ impl DenseAffine {
     }
 
     fn forward_impl(&mut self, input: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
-        require_f32(input)?;
+        // BIT inputs (from LUT layers with `bin_dtype=BIT`) are unpacked to F32.
+        let input = &f32_model_input(input)?;
         if input.node_size() != self.input_size {
             return Err(ModelError::ShapeMismatch);
         }
@@ -562,7 +571,8 @@ impl ReLU {
     }
 
     fn forward_impl(&mut self, input: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
-        require_f32(input)?;
+        // BIT inputs (from LUT layers with `bin_dtype=BIT`) are unpacked to F32.
+        let input = &f32_model_input(input)?;
         #[cfg(feature = "cuda")]
         if input.is_device_available() {
             let output = FrameBuffer::new(
@@ -683,7 +693,8 @@ impl Sigmoid {
     }
 
     fn forward_impl(&mut self, input: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
-        require_f32(input)?;
+        // BIT inputs (from LUT layers with `bin_dtype=BIT`) are unpacked to F32.
+        let input = &f32_model_input(input)?;
         let values = input
             .to_vec()?
             .into_iter()
@@ -739,7 +750,8 @@ impl Softmax {
     }
 
     fn forward_impl(&mut self, input: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
-        require_f32(input)?;
+        // BIT inputs (from LUT layers with `bin_dtype=BIT`) are unpacked to F32.
+        let input = &f32_model_input(input)?;
         let input_values = input.to_vec()?;
         let mut values = Vec::with_capacity(input_values.len());
         for frame in 0..input.frame_size() {
@@ -828,7 +840,8 @@ impl AveragePooling2d {
     }
 
     fn forward_impl(&mut self, input: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
-        require_f32(input)?;
+        // BIT inputs (from LUT layers with `bin_dtype=BIT`) are unpacked to F32.
+        let input = &f32_model_input(input)?;
         let shape = input.node_shape();
         if shape.len() != 3 {
             return Err(ModelError::InvalidParameter(
@@ -1045,7 +1058,8 @@ impl UpSampling2d {
     }
 
     fn forward_impl(&mut self, input: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
-        require_f32(input)?;
+        // BIT inputs (from LUT layers with `bin_dtype=BIT`) are unpacked to F32.
+        let input = &f32_model_input(input)?;
         let shape = input.node_shape();
         if shape.len() != 3 {
             return Err(ModelError::InvalidParameter(

@@ -10,7 +10,9 @@ use super::differentiable_lut::zeroed;
 use super::object::{self, ObjectReader, ObjectWriter};
 use super::parallel::{SharedMut, for_frame_ranges, tiles};
 use super::random::Rng;
-use super::{Connection, Layer, LayerError, LutTable, node_size, require_f32};
+use super::{
+    Connection, Layer, LayerError, LutTable, binary_output, f32_input, node_size, require_f32,
+};
 use crate::tensor::{DType, FrameBuffer};
 
 pub struct AverageLut {
@@ -125,7 +127,8 @@ impl Layer for AverageLut {
     }
 
     fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LayerError> {
-        require_f32(input)?;
+        // BIT output for `bin_dtype=BIT` (binary values only).
+        let bit_output = self.bit_dtype && self.binarize;
         if self.input_shape.as_slice() != input.node_shape() {
             self.set_input_shape(input.node_shape())?;
         }
@@ -134,19 +137,22 @@ impl Layer for AverageLut {
         let frames = input.frame_size();
         #[cfg(feature = "cuda")]
         if super::device::use_device(input) {
-            let output = super::device::device_buffer(frames, &self.output_shape)?;
+            let output =
+                super::device::binary_device_buffer(frames, &self.output_shape, bit_output)?;
             let table = self.device_table()?;
-            let (x, x_stride) = input.f32_device_ptr()?;
-            let (y, y_stride) = output.f32_device_mut_ptr(true)?;
+            let (x, x_stride, x_bit) = input.binary_device_ptr()?;
+            let (y, y_stride, y_bit) = output.binary_device_mut_ptr(true)?;
             super::device::check(unsafe {
                 crate::cuda::kernels::lut::bb5_average_lut_forward(
                     x,
                     x_stride as u64,
+                    x_bit as i32,
                     table,
                     n as i32,
                     self.binarize as i32,
                     y,
                     y_stride as u64,
+                    y_bit as i32,
                     nodes as u64,
                     frames as u64,
                 )
@@ -156,6 +162,7 @@ impl Layer for AverageLut {
             }
             return Ok(output);
         }
+        let input = &f32_input(input)?;
         let output = FrameBuffer::new(frames, self.output_shape.clone(), DType::F32, true)?;
         input.with_f32_host(|x, x_stride| {
             output.with_f32_host_mut(true, |y, y_stride| {
@@ -189,7 +196,7 @@ impl Layer for AverageLut {
         if train {
             self.saved_frames = Some(frames);
         }
-        Ok(output)
+        binary_output(output, bit_output)
     }
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {

@@ -74,15 +74,36 @@ BinaryBrain4（GPU）との数値比較（200 フレーム × 16 ノード、3 �
 - y・dx・dgamma・dbeta・running_mean・running_var・推論出力: BinaryBrain5 GPU で 7e-7 以下、CPU で 1e-6 以下。
 - `Binarize`・`HardTanh`: forward・backward とも完全一致。
 
-LUT 層の 2 値は F32 フレームバッファ上の `0.0` / `1.0` で表す。
+LUT 層の 2 値は `0` / `1` で表す。BinaryBrain4 の BIT 型と同じ意味であり、
+BinaryBrain4 の FP32 型の 2 値表現（`-1` / `+1`）は使わない（理由は
+[binarybrain4-issues.md](binarybrain4-issues.md)）。`bin_dtype` で、層の間で
+受け渡すフレームバッファの型を選ぶ。
 
-- これは BinaryBrain4 の BIT 型と同じ意味であり、BinaryBrain4 の FP32 型の 2 値
-  表現（`-1` / `+1`）は使わない（理由は [binarybrain4-issues.md](binarybrain4-issues.md)）。
-- 互換性のため `bin_dtype`・`fw_dtype` 引数（`bb.DType.BIT` / `bb.DType.FP32`）を
-  受け付けるが、動作が変わるのは `MaxPooling` の backward と `Binarize` の
-  出力値だけである。
-- `Binarize` は BinaryBrain4 と同じく既定（FP32 型）で `-1` / `+1` を出力する。
-  LUT 層へつなぐときは `bin_dtype=bb.DType.BIT` を指定して `0` / `1` にする。
+| `bin_dtype` | 2 値の出力 | 用途 |
+|---|---|---|
+| `bb.DType.FP32`（既定） | F32 の `0.0` / `1.0` | FP32 層と混在させる場合など |
+| `bb.DType.BIT` | BIT 型。フレーム方向に 8 フレーム/バイトで詰める（BinaryBrain4 と同じ配置） | LUT ネットワーク。中間データが F32 の 1/32 になる |
+
+- 次の層は `bin_dtype=BIT` で BIT を出力する（BinaryBrain4 と同じ）。
+  - `RealToBinary`、`DifferentiableLut`（2 値モード）、`AverageLut`（2 値化時）、
+    `BinaryLut`
+  - `Binarize`。`0` / `1` を出力する。
+- `MaxPooling` と `Convolution2d` の im2col/col2im は、入力と同じ型で出力する。
+- すべての層が、F32 と BIT のどちらの入力も受け付ける。
+  - FP32 層（`DenseAffine`、`BatchNormalization` など）と、非 2 値モードの
+    `DifferentiableLut` は、BIT の入力を F32 に展開してから計算する。
+  - `BinaryToReal` は BIT の入力を直接読む。
+- 勾配（backward の入出力）は常に F32。
+- 型による結果の違いはない。F32 と BIT で同じネットワークを学習させると、
+  結果は次のようになる（Rust テスト `bit_tests`）。
+  - CPU: forward・dx・パラメータが完全に一致する。
+  - GPU: forward は完全に一致する。dx とパラメータの差は 1e-5 以下。backward
+    の atomicAdd は加算順序が実行ごとに変わり、F32 同士でも同程度の差が出る。
+- GPU では BIT のまま計算する。読み出しはビット抽出で、書き込みは warp の
+  `__ballot_sync` で 32 フレームを 1 ワードに詰める。CPU では F32 に展開して
+  計算する。
+- `MaxPooling` の backward は `fw_dtype` で切り替える。`Binarize` は
+  BinaryBrain4 と同じく、既定（FP32 型）では `-1` / `+1` を出力する。
 
 ## 使い方（Python）
 
@@ -228,6 +249,7 @@ train loss 1.5585 → 1.5039、1 エポックの学習時間 159〜173 s
 | 実装 | 学習速度 |
 |---|---|
 | BinaryBrain4 GPU（BIT 型） | 4.27 it/s |
-| BinaryBrain5 GPU | 約 9.5 it/s（1 エポック 101〜105 s） |
+| BinaryBrain5 GPU（F32 型） | 約 9.5 it/s（1 エポック 101〜109 s） |
+| BinaryBrain5 GPU（BIT 型、`bin_dtype=BIT`。サンプルの既定） | 約 11.7 it/s（1 エポック 80 s） |
 | BinaryBrain4 CPU（host_only） | 16 枚のミニバッチで forward 15.7 s / backward 302 s |
 | BinaryBrain5 CPU（6 コア） | 16 枚のミニバッチで forward 約 1 s / backward 約 1.6 s |

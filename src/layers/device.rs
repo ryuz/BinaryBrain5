@@ -65,14 +65,24 @@ impl DeviceArray {
     }
 }
 
-/// True when the layers should run `input` on the GPU.
+/// True when the layers should run `input` (F32 or BIT) on the GPU.
 pub(crate) fn use_device(input: &FrameBuffer) -> bool {
-    input.dtype() == DType::F32 && input.is_device_available()
+    (input.dtype() == DType::F32 || input.dtype() == DType::Bit) && input.is_device_available()
 }
 
 /// New device F32 frame buffer.
 pub(crate) fn device_buffer(frames: usize, shape: &[usize]) -> Result<FrameBuffer, LayerError> {
     Ok(FrameBuffer::new(frames, shape.to_vec(), DType::F32, false)?)
+}
+
+/// New device frame buffer for binary values: BIT when `bit`, else F32.
+pub(crate) fn binary_device_buffer(
+    frames: usize,
+    shape: &[usize],
+    bit: bool,
+) -> Result<FrameBuffer, LayerError> {
+    let dtype = if bit { DType::Bit } else { DType::F32 };
+    Ok(FrameBuffer::new(frames, shape.to_vec(), dtype, false)?)
 }
 
 pub(crate) fn check(code: i32) -> Result<(), LayerError> {

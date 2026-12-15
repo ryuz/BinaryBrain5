@@ -236,6 +236,40 @@ pub(crate) fn node_size(shape: &[usize]) -> usize {
     shape.iter().product()
 }
 
+/// F32 form of a layer input: BIT frames are unpacked to 0.0 / 1.0, F32 is
+/// returned as a shallow clone, other types are rejected.
+pub(crate) fn f32_input(input: &crate::FrameBuffer) -> Result<crate::FrameBuffer, LayerError> {
+    f32_input_check(input.dtype())?;
+    Ok(input.to_f32()?)
+}
+
+/// Accepts F32 and BIT layer inputs (layers that read binary values).
+pub(crate) fn require_binary(input: &crate::FrameBuffer) -> Result<(), LayerError> {
+    f32_input_check(input.dtype())
+}
+
+fn f32_input_check(dtype: crate::DType) -> Result<(), LayerError> {
+    match dtype {
+        crate::DType::F32 | crate::DType::Bit => Ok(()),
+        other => Err(LayerError::InvalidParameter(format!(
+            "layers take F32 or BIT frame buffers, got {}",
+            other.name()
+        ))),
+    }
+}
+
+/// Packs an F32 0/1 layer output to BIT when `bit` (`bin_dtype=BIT`).
+pub(crate) fn binary_output(
+    output: crate::FrameBuffer,
+    bit: bool,
+) -> Result<crate::FrameBuffer, LayerError> {
+    if bit {
+        Ok(output.to_bit()?)
+    } else {
+        Ok(output)
+    }
+}
+
 pub(crate) fn require_f32(input: &crate::FrameBuffer) -> Result<(), LayerError> {
     if input.dtype() == crate::DType::F32 {
         Ok(())
@@ -247,6 +281,8 @@ pub(crate) fn require_f32(input: &crate::FrameBuffer) -> Result<(), LayerError> 
     }
 }
 
+#[cfg(test)]
+mod bit_tests;
 #[cfg(test)]
 mod serialization_tests;
 #[cfg(test)]

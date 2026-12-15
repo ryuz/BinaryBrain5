@@ -23,7 +23,10 @@
 use super::object::{self, ObjectReader, ObjectWriter};
 use super::parallel::{SharedMut, for_frame_ranges, for_item_ranges, tiles};
 use super::random::Rng;
-use super::{Connection, Layer, LayerError, LutTable, node_size, require_f32};
+use super::{
+    Connection, Layer, LayerError, LutTable, binary_output, f32_input, node_size, require_binary,
+    require_f32,
+};
 use crate::tensor::{DType, FrameBuffer};
 
 pub struct DifferentiableLut {
@@ -428,6 +431,7 @@ impl DifferentiableLut {
         let frames = input.frame_size();
         let mut patterns = vec![0u8; nodes * frames];
         let out = SharedMut(patterns.as_mut_ptr());
+        let input = &f32_input(input)?;
         input.with_f32_host(|x, stride| {
             for_frame_ranges(frames, |range| {
                 for tile in tiles(range) {
@@ -536,6 +540,7 @@ impl DifferentiableLut {
         if super::device::use_device(input) {
             return self.forward_binary_device(input, train);
         }
+        let input = &f32_input(input)?;
         let nodes = self.output_node_size();
         let size = self.table_size();
         let frames = input.frame_size();
@@ -562,7 +567,7 @@ impl DifferentiableLut {
             self.saved_patterns = Some(SavedPatterns::Host(patterns));
             self.saved_table = Some(table);
         }
-        Ok(output)
+        binary_output(output, self.bit_dtype)
     }
 
     #[cfg(feature = "cuda")]
@@ -578,11 +583,12 @@ impl DifferentiableLut {
         self.ensure_device()?;
         let input_table = self.device_table()?;
         let patterns = DeviceArray::new(nodes * frames)?;
-        let (x, x_stride) = input.f32_device_ptr()?;
+        let (x, x_stride, x_bit) = input.binary_device_ptr()?;
         check(unsafe {
             k::bb5_lut_patterns(
                 x,
                 x_stride as u64,
+                x_bit as i32,
                 input_table,
                 self.n as i32,
                 patterns.mut_ptr()?,
@@ -634,14 +640,17 @@ impl DifferentiableLut {
                 frames as u64,
             )
         })?;
-        let output = super::device::device_buffer(frames, &self.output_shape)?;
-        let (y, y_stride) = output.f32_device_mut_ptr(true)?;
+        // BIT output for `bin_dtype=BIT`; the levels are then 0 / 1.
+        let output =
+            super::device::binary_device_buffer(frames, &self.output_shape, self.bit_dtype)?;
+        let (y, y_stride, y_bit) = output.binary_device_mut_ptr(true)?;
         check(unsafe {
             k::bb5_lut_lookup(
                 patterns.ptr()?,
                 device.bits.ptr()?,
                 y,
                 y_stride as u64,
+                y_bit as i32,
                 nodes as u64,
                 frames as u64,
             )
@@ -1110,7 +1119,15 @@ impl Layer for DifferentiableLut {
     }
 
     fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LayerError> {
-        require_f32(input)?;
+        // Binary mode reads F32 or BIT input directly; real mode needs F32.
+        let converted;
+        let input = if self.binary_mode {
+            require_binary(input)?;
+            input
+        } else {
+            converted = f32_input(input)?;
+            &converted
+        };
         self.ensure_input_shape(input)?;
         #[cfg(feature = "cuda")]
         if !(self.binary_mode && super::device::use_device(input)) {

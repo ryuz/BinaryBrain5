@@ -9,8 +9,9 @@ unsafe extern "C" {
     pub(crate) fn bb5_binarize_forward(
         x: *const f32,
         x_stride: u64,
-        y: *mut f32,
+        y: *mut std::ffi::c_void,
         y_stride: u64,
+        y_bit: i32,
         nodes: u64,
         frames: u64,
         th: f32,

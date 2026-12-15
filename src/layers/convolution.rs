@@ -10,7 +10,10 @@
 use super::differentiable_lut::zeroed;
 use super::object::{self, ObjectReader, ObjectWriter};
 use super::parallel::{SharedMut, for_frame_ranges, map_ranges};
-use super::{Filter2dInfo, Filter2dKind, Layer, LayerError, node_size, require_f32};
+use super::{
+    Filter2dInfo, Filter2dKind, Layer, LayerError, binary_output, f32_input, node_size,
+    require_binary, require_f32,
+};
 use crate::tensor::{DType, FrameBuffer};
 
 pub struct Convolution2d {
@@ -95,15 +98,18 @@ impl Convolution2d {
         let frames = input.frame_size() * pixels;
         #[cfg(feature = "cuda")]
         if super::device::use_device(input) {
-            let col = super::device::device_buffer(frames, &self.col_shape())?;
-            let (x, x_stride) = input.f32_device_ptr()?;
-            let (y, y_stride) = col.f32_device_mut_ptr(true)?;
+            // The columns have the input type (BIT stays BIT).
+            let col =
+                super::device::binary_device_buffer(frames, &self.col_shape(), input.is_bit())?;
+            let (x, x_stride, bit) = input.binary_device_ptr()?;
+            let (y, y_stride, _) = col.binary_device_mut_ptr(true)?;
             super::device::check(unsafe {
                 crate::cuda::kernels::lut::bb5_lut_im2col_forward(
                     x,
                     x_stride as u64,
                     y,
                     y_stride as u64,
+                    bit as i32,
                     c_size as u64,
                     h as u64,
                     w as u64,
@@ -118,6 +124,8 @@ impl Convolution2d {
             })?;
             return Ok(col);
         }
+        let bit_output = input.is_bit();
+        let input = &f32_input(input)?;
         let col = FrameBuffer::new(frames, self.col_shape(), DType::F32, true)?;
         input.with_f32_host(|x, x_stride| {
             col.with_f32_host_mut(true, |y, y_stride| {
@@ -146,7 +154,7 @@ impl Convolution2d {
                 });
             })
         })??;
-        Ok(col)
+        binary_output(col, bit_output)
     }
 
     fn im2col_backward(
@@ -229,15 +237,16 @@ fn col2im(
 ) -> Result<FrameBuffer, LayerError> {
     #[cfg(feature = "cuda")]
     if super::device::use_device(input) {
-        let output = super::device::device_buffer(frames, &output_shape)?;
-        let (x, x_stride) = input.f32_device_ptr()?;
-        let (y, y_stride) = output.f32_device_mut_ptr(true)?;
+        let output = super::device::binary_device_buffer(frames, &output_shape, input.is_bit())?;
+        let (x, x_stride, bit) = input.binary_device_ptr()?;
+        let (y, y_stride, _) = output.binary_device_mut_ptr(true)?;
         super::device::check(unsafe {
             crate::cuda::kernels::lut::bb5_lut_col2im_forward(
                 x,
                 x_stride as u64,
                 y,
                 y_stride as u64,
+                bit as i32,
                 channels as u64,
                 pixels as u64,
                 frames as u64,
@@ -245,6 +254,8 @@ fn col2im(
         })?;
         return Ok(output);
     }
+    let bit_output = input.is_bit();
+    let input = &f32_input(input)?;
     let output = FrameBuffer::new(frames, output_shape, DType::F32, true)?;
     input.with_f32_host(|x, x_stride| {
         output.with_f32_host_mut(true, |y, y_stride| {
@@ -262,7 +273,7 @@ fn col2im(
             });
         })
     })??;
-    Ok(output)
+    binary_output(output, bit_output)
 }
 
 fn col2im_backward(
@@ -336,7 +347,7 @@ impl Layer for Convolution2d {
     }
 
     fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LayerError> {
-        require_f32(input)?;
+        require_binary(input)?;
         if self.input_shape.as_slice() != input.node_shape() {
             self.set_input_shape(input.node_shape())?;
         }
