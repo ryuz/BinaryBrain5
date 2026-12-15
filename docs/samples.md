@@ -8,6 +8,9 @@
 | `examples/mnist_stochastic_lut_cnn.py` | 確率的 LUT-CNN（非 2 値 DifferentiableLut + StochasticMaxPooling + Reduce）。学習後に BinaryLut（BIT 型）へ変換して評価 | `samples/python/mnist/MnistStochasticLutCnn.ipynb` |
 | `examples/mnist_differentiable_lut_hls.py` | HLS 向け LUT-MLP（Binarize + DifferentiableLut 3 層 + DepthwiseDenseAffineQuantize）。学習後に HLS ソースとテストベンチ用データを出力 | `samples/python/mnist/MnistDifferentiableLutHls.ipynb` |
 | `examples/mnist_dense_cnn.py` | FP32 CNN（DenseAffine を Convolution2d で畳み込み） | `samples/cpp/mnist/MnistDenseCnn.cpp`（DenseAffine + BatchNormalization + ReLU） |
+| `examples/cifar10_lut_cnn.py` | CIFAR-10 LUT-Network CNN（RealToBinary の時間・深さ方向変調 7・15、DifferentiableLutBlock）。`--verilog` で Cnv0〜2 を出力 | `samples/python/cifar10/Cifar10DifferentiableLutCnn.ipynb` |
+| `examples/cifar10_dense_cnn.py` | CIFAR-10 の DenseAffine CNN。FP32 と、BIT 型 2 値化（`ReLU(bin_dtype=BIT)`）の時間・深さ方向変調の 8 パターン（`--pattern`） | `samples/python/cifar10/Cifar10DenseCnn.ipynb` |
+| `examples/cifar10_data.py` | CIFAR-10（バイナリ版、MD5 検査）の読み込み。torchvision の `ToTensor` と同じ値 | — |
 | `examples/lut_cnn_model.py` | LUT-CNN のネットワーク定義（ノートブックと同一） | — |
 | `examples/mnist_data.py` | MNIST の読み込み・ミニバッチ・学習ループ（各サンプル共通） | — |
 | `examples/mnist_lut_cnn.rs` | LUT-CNN の Rust native 版（`--profile` で層別時間） | — |
@@ -21,7 +24,7 @@ Python サンプルは共通のオプションを持つ。
 
 | オプション | 意味 |
 |---|---|
-| `--data-path` | `MNIST/raw` を含むディレクトリ（無ければダウンロード）。既定 `./data` |
+| `--data-path` | `MNIST/raw`・`cifar-10-binary.tar.gz` を置くディレクトリ（無ければダウンロード）。既定 `./data` |
 | `--device cuda\|cpu` | 実行デバイス。既定 `cuda` |
 | `--epochs`、`--batch-size`、`--learning-rate` | 学習設定。既定値は対応する BinaryBrain4 サンプルと同じ |
 | `--smoke`、`--smoke-samples` | 少数データでの動作確認 |
@@ -57,6 +60,31 @@ BinaryBrain4（4.3.2、GPU）の値は同じネットワーク・同じデータ
 ばらつきは、Python 既定の `momentum=0.0` で推論用 BN 統計が最後のミニバッチ
 だけで決まるためで、BinaryBrain4 でも同じように揺れる。
 
+### CIFAR-10（ミニバッチ 32、8 エポック）
+
+BinaryBrain4 のノートブックには結果が記録されていないため、同じネットワーク
+定義・同じデータ読み込みで BinaryBrain4 を実行して比較した（エポック数は短縮）。
+
+| サンプル | BinaryBrain5 テスト精度（各エポック） | BinaryBrain4 テスト精度 | 1 エポックの学習時間 B5 / B4 |
+|---|---|---|---|
+| `cifar10_lut_cnn.py` | 0.283, 0.309, 0.366, 0.373, 0.371, 0.382, 0.322, 0.424 | 0.293（1 エポック） | 558 s / 1190 s |
+| `cifar10_dense_cnn.py` real | 0.700, 0.740, 0.783, 0.795, 0.800, 0.786, 0.816, 0.804 | 0.696, 0.732 | 6.6 s / 24.6〜29.1 s |
+| 〃 frame=1 | 0.258 → 0.451 | — | 6.7 s / — |
+| 〃 frame=3 | 0.332 → 0.501 | — | 16.7 s / — |
+| 〃 frame=7 | 0.388, 0.444, … → 0.586 | 0.386, 0.436 | 37.6 s / 71 s |
+| 〃 frame=15 | 0.354 → 0.625 | — | 79.8 s / — |
+| 〃 depth=3 | 0.289 → 0.475 | — | 7.2 s / — |
+| 〃 depth=7 | 0.285 → 0.530 | — | 8.1 s / — |
+| 〃 depth=15 | 0.301, 0.381, … → 0.550 | 0.297, 0.388 | 9.7 s / 37 s |
+
+精度は比較したエポックで BinaryBrain4 と同水準。深さ方向変調は入力チャネルを
+増やすだけなので、frame=15 の 1/8 の時間で 0.550 に達する（BinaryBrain4 の
+ノートブックの `depth=` パターンは深さ方向変調を使っていない。
+[binarybrain4-issues.md](binarybrain4-issues.md) の 23）。`cifar10_lut_cnn.py`
+の `--verilog` 出力は 55 モジュール（約 17 MB）。
+
+### 速度
+
 速度はすべてのサンプルで BinaryBrain4 を上回る。ウォームアップ 5 ステップを
 除いた定常速度（ミニバッチ 64、Python から実行）は次の通り。BinaryBrain4 は
 同じネットワークを同じ方法で測定した値。
@@ -66,7 +94,9 @@ BinaryBrain4（4.3.2、GPU）の値は同じネットワーク・同じデータ
 | `mnist_dense_cnn.py` | 290 it/s | 167〜183 it/s |
 | `mnist_differentiable_lut_simple.py` | 558 it/s | 328 it/s |
 | `mnist_dense.py` | 2088 it/s | 177 it/s |
-| `mnist_lut_cnn.py` | 11.7 it/s（BIT 型。F32 型は 9.5 it/s） | 4.27 it/s |
+| `mnist_lut_cnn.py` | 17.5 it/s（BIT 型、乱数入力。以前の実データ計測は 11.7 it/s） | 4.27 it/s |
+| `cifar10_lut_cnn.py`（ミニバッチ 32、乱数入力） | 2.99 it/s | 1.33 it/s |
+| `cifar10_dense_cnn.py` real / frame=7 / depth=15（ミニバッチ 32、乱数入力） | 259 / 44 / 176 it/s | 61 / 22 / 38 it/s |
 | `mnist_stochastic_lut_cnn.py`（ミニバッチ 32） | 115 it/s | 17.1 it/s |
 
 `mnist_differentiable_lut_hls.py` の最終精度の差（約 0.01）は初期値の違いと
