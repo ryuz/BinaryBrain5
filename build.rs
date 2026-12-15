@@ -10,7 +10,7 @@ fn main() {
             }
         }
 
-        println!("cargo:rerun-if-changed=src/cuda_kernels.cu");
+        println!("cargo:rerun-if-changed=cuda");
         compile_cuda_kernels(&cuda_root);
         println!("cargo:rerun-if-env-changed=CUDA_PATH");
         println!("cargo:rerun-if-env-changed=CUDA_HOME");
@@ -36,23 +36,45 @@ fn cuda_root() -> std::path::PathBuf {
 
 fn compile_cuda_kernels(cuda_root: &std::path::Path) {
     let out_dir = std::env::var_os("OUT_DIR").expect("OUT_DIR is set by Cargo");
-    let object = std::path::Path::new(&out_dir).join("cuda_kernels.o");
     let archive = std::path::Path::new(&out_dir).join("libbb5_cuda_kernels.a");
-    let nvcc = std::env::var_os("NVCC")
-        .map(Into::into)
-        .unwrap_or_else(|| cuda_root.join("bin/nvcc").into_os_string());
+    let nvcc: std::ffi::OsString =
+        std::env::var_os("NVCC").unwrap_or_else(|| cuda_root.join("bin/nvcc").into_os_string());
 
-    let status = std::process::Command::new(nvcc)
-        .args(["-c", "-Xcompiler", "-fPIC", "src/cuda_kernels.cu", "-o"])
-        .arg(&object)
-        .status()
-        .expect("failed to invoke nvcc; install CUDA or set NVCC");
-    assert!(status.success(), "nvcc failed to compile CUDA kernels");
+    // One translation unit per file in cuda/, mirroring src/cuda/kernels/*.rs.
+    let mut sources: Vec<_> = std::fs::read_dir("cuda")
+        .expect("cuda/ directory with CUDA sources is missing")
+        .map(|entry| entry.expect("failed to read cuda/ directory").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "cu"))
+        .collect();
+    sources.sort();
+    assert!(!sources.is_empty(), "no CUDA sources found in cuda/");
 
+    let mut objects = Vec::new();
+    for source in &sources {
+        let stem = source.file_stem().expect("CUDA source has a file name");
+        let object = std::path::Path::new(&out_dir)
+            .join(stem)
+            .with_extension("o");
+        let status = std::process::Command::new(&nvcc)
+            .args(["-c", "-Xcompiler", "-fPIC"])
+            .arg(source)
+            .arg("-o")
+            .arg(&object)
+            .status()
+            .expect("failed to invoke nvcc; install CUDA or set NVCC");
+        assert!(
+            status.success(),
+            "nvcc failed to compile {}",
+            source.display()
+        );
+        objects.push(object);
+    }
+
+    let _ = std::fs::remove_file(&archive);
     let status = std::process::Command::new("ar")
         .args(["crus"])
         .arg(&archive)
-        .arg(&object)
+        .args(&objects)
         .status()
         .expect("failed to invoke ar for CUDA kernels");
     assert!(status.success(), "ar failed to archive CUDA kernels");
