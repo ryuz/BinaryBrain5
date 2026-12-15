@@ -147,6 +147,12 @@ mod cuda {
             source: *const c_void,
             size: u64,
         ) -> i32;
+        pub fn bb5_cuda_memcpy_h2d(
+            destination: *mut c_void,
+            source: *const c_void,
+            size: u64,
+        ) -> i32;
+        pub fn bb5_cuda_memset(destination: *mut c_void, value: i32, size: u64) -> i32;
         pub fn bb5_cuda_synchronize_copy() -> i32;
         pub fn bb5_cuda_synchronize() -> i32;
     }
@@ -297,11 +303,10 @@ impl MemoryState {
             .as_ref()
             .ok_or(MemoryError::InvalidDevicePointer)?;
         let code = unsafe {
-            cuda::cudaMemcpy(
+            cuda::bb5_cuda_memcpy_h2d(
                 device.as_raw().cast(),
                 self.host.ptr.as_ptr().cast(),
-                self.size,
-                cuda::HOST_TO_DEVICE,
+                self.size as u64,
             )
         };
         if code != cuda::SUCCESS {
@@ -461,7 +466,8 @@ impl Memory {
                 .device
                 .as_ref()
                 .ok_or(MemoryError::InvalidDevicePointer)?;
-            let code = unsafe { cuda::cudaMemset(device.as_raw().cast(), 0, state.size) };
+            let code =
+                unsafe { cuda::bb5_cuda_memset(device.as_raw().cast(), 0, state.size as u64) };
             if code != cuda::SUCCESS {
                 return Err(MemoryError::Cuda {
                     code,
