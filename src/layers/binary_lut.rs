@@ -255,9 +255,13 @@ impl Layer for BinaryLut {
             }
             let mut rng = Rng::new(self.seed);
             self.input_shape = input_shape.to_vec();
-            self.input_table =
-                self.connection
-                    .build(input_size, self.output_node_size(), self.n, rng.next_u64());
+            let _ = input_size;
+            self.input_table = self.connection.build(
+                &self.input_shape,
+                &self.output_shape,
+                self.n,
+                rng.next_u64(),
+            )?;
             let mask = if self.n == 6 {
                 u64::MAX
             } else {

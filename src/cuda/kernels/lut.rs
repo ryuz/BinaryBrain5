@@ -11,6 +11,33 @@ use std::ffi::c_void;
 
 #[link(name = "bb5_cuda_kernels", kind = "static")]
 unsafe extern "C" {
+    pub(crate) fn bb5_upsampling_forward(
+        x: *const c_void,
+        x_stride: u64,
+        y: *mut c_void,
+        y_stride: u64,
+        bit: i32,
+        channels: u64,
+        h: u64,
+        w: u64,
+        fh: u64,
+        fw: u64,
+        fill: i32,
+        frames: u64,
+    ) -> i32;
+    pub(crate) fn bb5_upsampling_backward(
+        dy: *const f32,
+        dy_stride: u64,
+        dx: *mut f32,
+        dx_stride: u64,
+        channels: u64,
+        h: u64,
+        w: u64,
+        fh: u64,
+        fw: u64,
+        fill: i32,
+        frames: u64,
+    ) -> i32;
     /// Copies binary frames between F32 (0/1) and BIT buffers (`*_bit`).
     pub(crate) fn bb5_binary_convert(
         x: *const c_void,

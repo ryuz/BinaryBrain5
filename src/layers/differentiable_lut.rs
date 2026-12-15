@@ -1099,9 +1099,13 @@ impl Layer for DifferentiableLut {
         let size = self.table_size();
         let mut rng = Rng::new(self.seed);
         self.input_shape = input_shape.to_vec();
-        self.input_table = self
-            .connection
-            .build(input_size, nodes, self.n, rng.next_u64());
+        let _ = input_size;
+        self.input_table = self.connection.build(
+            &self.input_shape,
+            &self.output_shape,
+            self.n,
+            rng.next_u64(),
+        )?;
         #[cfg(feature = "cuda")]
         {
             self.device_table = None;

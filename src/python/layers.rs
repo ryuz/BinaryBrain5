@@ -11,9 +11,9 @@ use crate::FrameBuffer;
 use crate::layers::{
     AverageLut, BatchNormalization, Binarize, BinaryLut, BinaryToReal, BorderMode, Connection,
     Convolution2d, DifferentiableLut, HardTanh, Layer, MaxPooling, OptimizerAdam, RealToBinary,
-    Sequential, Shared, dump_layer, load_layer,
+    Sequential, Shared, UpSampling, dump_layer, load_layer,
 };
-use crate::models::{AveragePooling2d, DenseAffine, ReLU, Reshape, Sigmoid, Softmax, UpSampling2d};
+use crate::models::{AveragePooling2d, DenseAffine, ReLU, Reshape, Sigmoid, Softmax};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBytes, PyList};
@@ -769,14 +769,40 @@ layer_methods!(PyAveragePooling {
 
 #[pyclass(name = "UpSampling")]
 pub struct PyUpSampling {
-    inner: Shared<UpSampling2d>,
+    inner: Shared<UpSampling>,
 }
 
 layer_methods!(PyUpSampling {
+    /// BinaryBrain4 `UpSampling`: each pixel fills a `filter_size` block
+    /// (`fill=False`: only the block center). BIT input gives BIT output.
     #[new]
-    #[pyo3(signature = (filter_size=(2, 2)))]
-    fn new(filter_size: (usize, usize)) -> PyResult<Self> {
-        let layer = UpSampling2d::new(filter_size.0, filter_size.1).map_err(convert_error)?;
+    #[pyo3(signature = (
+        filter_size=(2, 2),
+        *,
+        fill=true,
+        input_shape=None,
+        name=None,
+        fw_dtype=None,
+        bw_dtype=None,
+    ))]
+    fn new(
+        filter_size: (usize, usize),
+        fill: bool,
+        input_shape: Option<Vec<usize>>,
+        name: Option<String>,
+        fw_dtype: Option<&Bound<'_, PyAny>>,
+        bw_dtype: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let _ = name;
+        let bit = binary_dtype_arg(fw_dtype)?.unwrap_or(false);
+        real_dtype_arg(bw_dtype)?;
+        let mut layer = UpSampling::new(filter_size.0, filter_size.1)
+            .map_err(convert_error)?
+            .with_fill(fill)
+            .with_bit_dtype(bit);
+        if let Some(shape) = input_shape {
+            layer.set_input_shape(&shape).map_err(convert_error)?;
+        }
         Ok(Self {
             inner: Shared::new(layer),
         })

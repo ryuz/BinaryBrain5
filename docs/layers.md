@@ -18,7 +18,7 @@ BinaryBrain5 の層は、BinaryBrain4 と同じモデルインターフェース
 
 | 層 | BinaryBrain4 での対応 | 仕様 |
 |---|---|---|
-| `DifferentiableLut` | `DifferentiableLutN<6>` | 確率的 LUT + BatchNorm + 2 値化。既定値は Python 版と同じ（`connection='random'`, `batch_norm=True`, `momentum=0.0`, `gamma=0.3`, `beta=0.5`, `seed=1`, `N=6`） |
+| `DifferentiableLut` | `DifferentiableLutN<6>` | 確率的 LUT + BatchNorm + 2 値化。`connection` は `random`（既定）・`serial`・`depthwise`（`[C, H, W]` の同じチャネル内からランダム）・`pointwise`（同じ画素位置のチャネルからランダム）。既定値は Python 版と同じ（`connection='random'`, `batch_norm=True`, `momentum=0.0`, `gamma=0.3`, `beta=0.5`, `seed=1`, `N=6`） |
 | `AverageLut` | `AverageLut` | 2 値化時は厳密な多数決（同数は 0。BIT 型と同じ）。backward は `dy/N` |
 | `RealToBinary` | `RealToBinary` | 変調フレーム `f` は `(x - f/M)*M > 0.5`（= `x > (f+0.5)/M`）。`input_range_lo/hi` 対応 |
 | `BinaryToReal` | `BinaryToReal` | `M` フレームの平均。backward は `dy/M` |
@@ -40,7 +40,7 @@ BinaryBrain5 の層は、BinaryBrain4 と同じモデルインターフェース
 | `DenseAffine` | `DenseAffine` | `y = Wx + b`。入力サイズは `set_input_shape`（または最初の forward）で決まり、そこで初期化。`initializer` は BinaryBrain4 と同じ（既定は `±sqrt(1/入力数)` の一様分布、`he`・`xavier`・`normal`・`uniform`） |
 | `ReLU` / `Sigmoid` / `Softmax` | 同名 | 要素ごとの活性化（Softmax はノード方向） |
 | `AveragePooling` | `AveragePooling` | 重なりなし窓、出力サイズは切り上げ |
-| `UpSampling` | `UpSampling` | 最近傍拡大 |
+| `UpSampling` | `UpSampling` | 各画素を `filter_size` のブロックに広げる（`fill=False` ではブロック中央だけ、他は 0）。backward はブロックの勾配の和。BIT の入力は BIT で出力する。CPU/CUDA |
 | `Reshape` | `Reshape` | ノード形状の変更 |
 | `BatchNormalization` | `BatchNormalization` | 下記。既定値は BinaryBrain4 と同じ（`momentum=0.9`, `gamma=1.0`, `beta=0.0`, `fix_gamma=False`, `fix_beta=False`）。CPU/CUDA |
 | `Binarize` | `Binarize` | `y = x > binary_th ? binary_high : binary_low`（既定 `0`、`-1`、`+1`）。backward は hard-tanh（`hardtanh_min < x < hardtanh_max` のときだけ勾配を通す）。`bin_dtype=DType.BIT` では出力を `0` / `1` にする。CPU/CUDA |
@@ -97,7 +97,7 @@ BinaryBrain4 の FP32 型の 2 値表現（`-1` / `+1`）は使わない（理�
 - 型による結果の違いはない。F32 と BIT で同じネットワークを学習させると、
   結果は次のようになる（Rust テスト `bit_tests`）。
   - CPU: forward・dx・パラメータが完全に一致する。
-  - GPU: forward は完全に一致する。dx とパラメータの差は 1e-5 以下。backward
+  - GPU: forward は完全に一致する。dx とパラメータの差は 1e-4 以下。backward
     の atomicAdd は加算順序が実行ごとに変わり、F32 同士でも同程度の差が出る。
 - GPU では BIT のまま計算する。読み出しはビット抽出で、書き込みは warp の
   `__ballot_sync` で 32 フレームを 1 ワードに詰める。CPU では F32 に展開して

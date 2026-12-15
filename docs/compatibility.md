@@ -9,7 +9,8 @@
 | Convolution2d / MaxPooling / Sequential | BinaryBrain4 と同じコンテナ型 Convolution2d（`padding="valid"` / `"same"`、境界モード 5 種、`border_value`。BinaryBrain4 の stride ≥ 2 の backward などの不具合は直した実装。[binarybrain4-issues.md](binarybrain4-issues.md) の 14〜16）。MaxPooling は FP32 型・BIT 型の backward を `fw_dtype` で切り替え。CPU/CUDA |
 | DenseAffine / ReLU | CPU/CUDA。DenseAffine の初期化方式は BinaryBrain4 と同じ（乱数系列は異なる） |
 | BatchNormalization / Binarize / HardTanh | CPU/CUDA。BinaryBrain4 と数値比較済み（BatchNormalization は相対誤差 1e-6 以下、Binarize・HardTanh は完全一致） |
-| Sigmoid / Softmax / AveragePooling / UpSampling / Reshape | CPU（CUDA 入力は host で計算） |
+| UpSampling | BinaryBrain4 と同じ（`fill`、BIT）。CPU/CUDA。BinaryBrain4 と完全一致・保存形式も同一 |
+| Sigmoid / Softmax / AveragePooling / Reshape | CPU（CUDA 入力は host で計算） |
 | OptimizerAdam | BinaryBrain4 の更新式。host パラメータは CPU、device パラメータは CUDA で更新 |
 | Loss / Metrics | `LossSoftmaxCrossEntropy`、`LossMeanSquaredError`（`reduction`）、`LossSigmoidCrossEntropy`（CPU/CUDA）。`MetricsCategoricalAccuracy`、`MetricsBinaryCategoricalAccuracy`、`MetricsMeanSquaredError`（`get_metrics_string()` 付き）。BinaryBrain4 と数値比較済み（CPU は完全一致） |
 | データローダ | MNIST IDX / gzip IDX の Rust/Python 読み込みを実装 |

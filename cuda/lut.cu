@@ -655,6 +655,50 @@ __global__ void col2im_backward_kernel(
 }
 
 // ---------------------------------------------------------------------------
+// UpSampling (BinaryBrain4: each input pixel fills an fh x fw block, or only
+// its center with fill = 0)
+// ---------------------------------------------------------------------------
+
+__global__ void upsampling_forward_kernel(
+    const void* x, u64 x_stride, void* y, u64 y_stride, int bit, u64 h, u64 w, u64 fh, u64 fw,
+    int fill, u64 frames)
+{
+    const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const u64 out_node = blockIdx.y;
+    const u64 oh = h * fh, ow = w * fw;
+    const u64 c = out_node / (oh * ow);
+    const u64 oy = (out_node / ow) % oh;
+    const u64 ox = out_node % ow;
+    float value = 0.0f;
+    if (frame < frames && (fill || (oy % fh == fh / 2 && ox % fw == fw / 2))) {
+        value = value_get(x, x_stride, bit, (c * h + oy / fh) * w + ox / fw, frame);
+    }
+    value_put(y, y_stride, bit, out_node, frame, frames, value);
+}
+
+__global__ void upsampling_backward_kernel(
+    const float* dy, u64 dy_stride, float* dx, u64 dx_stride, u64 h, u64 w, u64 fh, u64 fw,
+    int fill, u64 frames)
+{
+    const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const u64 node = blockIdx.y;
+    if (frame >= frames) return;
+    const u64 c = node / (h * w);
+    const u64 iy = (node / w) % h;
+    const u64 ix = node % w;
+    const u64 ow = w * fw;
+    float sum = 0.0f;
+    for (u64 fy = 0; fy < fh; ++fy) {
+        for (u64 fx = 0; fx < fw; ++fx) {
+            if (!fill && !(fy == fh / 2 && fx == fw / 2)) continue;
+            const u64 out_node = (c * h * fh + iy * fh + fy) * ow + ix * fw + fx;
+            sum += dy[out_node * dy_stride + frame];
+        }
+    }
+    dx[node * dx_stride + frame] = sum;
+}
+
+// ---------------------------------------------------------------------------
 // RealToBinary / BinaryToReal
 // ---------------------------------------------------------------------------
 
@@ -968,6 +1012,26 @@ int bb5_layers_adam_update(float* params, float* grads, float* m, float* v, u64 
     if (n == 0) return 0;
     adam_kernel<<<static_cast<unsigned>((n + kThreads - 1) / kThreads), kThreads, 0,
                   bb5_cuda_stream()>>>(params, grads, m, v, n, lr_t, beta1, beta2);
+    return launch_status();
+}
+
+int bb5_upsampling_forward(const void* x, u64 x_stride, void* y, u64 y_stride, int bit,
+                           u64 channels, u64 h, u64 w, u64 fh, u64 fw, int fill, u64 frames)
+{
+    if (frames == 0) return 0;
+    upsampling_forward_kernel<<<grid_2d(frames, channels * h * fh * w * fw), kThreads, 0,
+                                bb5_cuda_stream()>>>(x, x_stride, y, y_stride, bit, h, w, fh, fw,
+                                                     fill, frames);
+    return launch_status();
+}
+
+int bb5_upsampling_backward(const float* dy, u64 dy_stride, float* dx, u64 dx_stride,
+                            u64 channels, u64 h, u64 w, u64 fh, u64 fw, int fill, u64 frames)
+{
+    if (frames == 0) return 0;
+    upsampling_backward_kernel<<<grid_2d(frames, channels * h * w), kThreads, 0,
+                                 bb5_cuda_stream()>>>(dy, dy_stride, dx, dx_stride, h, w, fh, fw,
+                                                      fill, frames);
     return launch_status();
 }
 
