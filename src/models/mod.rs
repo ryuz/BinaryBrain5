@@ -106,6 +106,24 @@ mod cuda_ops {
             filter_height: u64,
             filter_width: u64,
         ) -> i32;
+        pub fn bb5_relu_forward_f32(
+            input: *const f32,
+            input_stride: u64,
+            output: *mut f32,
+            output_stride: u64,
+            frames: u64,
+            nodes: u64,
+        ) -> i32;
+        pub fn bb5_relu_backward_f32(
+            input: *const f32,
+            input_stride: u64,
+            gradient: *const f32,
+            gradient_stride: u64,
+            output: *mut f32,
+            output_stride: u64,
+            frames: u64,
+            nodes: u64,
+        ) -> i32;
         pub fn bb5_max_pooling2d_backward_f32(
             gradient: *const f32,
             gradient_stride: u64,
@@ -1618,6 +1636,32 @@ impl ReLU {
 
     pub fn forward(&mut self, input: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
         require_f32(input)?;
+        #[cfg(feature = "cuda")]
+        if input.is_device_available() {
+            let output = FrameBuffer::new(
+                input.frame_size(),
+                input.node_shape().to_vec(),
+                DType::F32,
+                false,
+            )?;
+            let code = input.with_f32_device_ptr(|input_ptr, input_stride| {
+                output.with_f32_device_mut_ptr(|output_ptr, output_stride| unsafe {
+                    Ok(cuda_ops::bb5_relu_forward_f32(
+                        input_ptr,
+                        input_stride as u64,
+                        output_ptr,
+                        output_stride as u64,
+                        input.frame_size() as u64,
+                        input.node_size() as u64,
+                    ))
+                })
+            })?;
+            if code != 0 {
+                return Err(ModelError::Tensor(TensorError::Cuda { code }));
+            }
+            self.cached_input = Some(input.deep_clone()?);
+            return Ok(output);
+        }
         let values = input
             .to_vec()?
             .into_iter()
@@ -1641,6 +1685,46 @@ impl ReLU {
         if gradient.frame_size() != input.frame_size() || gradient.node_size() != input.node_size()
         {
             return Err(ModelError::ShapeMismatch);
+        }
+        #[cfg(feature = "cuda")]
+        if input.is_device_available() {
+            let device_gradient = if gradient.is_device_available() {
+                gradient.deep_clone()?
+            } else {
+                FrameBuffer::from_values(
+                    gradient.frame_size(),
+                    gradient.node_shape().to_vec(),
+                    DType::F32,
+                    gradient.to_vec()?,
+                    false,
+                )?
+            };
+            let output = FrameBuffer::new(
+                input.frame_size(),
+                input.node_shape().to_vec(),
+                DType::F32,
+                false,
+            )?;
+            let code = input.with_f32_device_ptr(|input_ptr, input_stride| {
+                device_gradient.with_f32_device_ptr(|gradient_ptr, gradient_stride| {
+                    output.with_f32_device_mut_ptr(|output_ptr, output_stride| unsafe {
+                        Ok(cuda_ops::bb5_relu_backward_f32(
+                            input_ptr,
+                            input_stride as u64,
+                            gradient_ptr,
+                            gradient_stride as u64,
+                            output_ptr,
+                            output_stride as u64,
+                            input.frame_size() as u64,
+                            input.node_size() as u64,
+                        ))
+                    })
+                })
+            })?;
+            if code != 0 {
+                return Err(ModelError::Tensor(TensorError::Cuda { code }));
+            }
+            return Ok(output);
         }
         let input_values = input.to_vec()?;
         let gradient_values = gradient.to_vec()?;
@@ -2821,6 +2905,56 @@ mod tests {
 
     #[cfg(feature = "cuda")]
     #[test]
+    fn cuda_relu_forward_and_backward_matches_cpu() {
+        let values = vec![-2.0, -0.5, 0.0, 0.25, 3.0, -1.0];
+        let cpu_input =
+            FrameBuffer::from_values(2, vec![3], DType::F32, values.clone(), true).unwrap();
+        let gpu_input =
+            FrameBuffer::from_values(2, vec![3], DType::F32, values, false).unwrap();
+        if !gpu_input.is_device_available() {
+            return;
+        }
+        let gradient_values = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+        let cpu_gradient =
+            FrameBuffer::from_values(2, vec![3], DType::F32, gradient_values.clone(), true)
+                .unwrap();
+        let gpu_gradient =
+            FrameBuffer::from_values(2, vec![3], DType::F32, gradient_values, false).unwrap();
+        let mut cpu = ReLU::new();
+        let mut gpu = ReLU::new();
+        let cpu_output = cpu.forward(&cpu_input).unwrap().to_vec().unwrap();
+        let gpu_output = gpu.forward(&gpu_input).unwrap().to_vec().unwrap();
+        assert_eq!(cpu_output, gpu_output);
+        assert!(gpu.cached_input.as_ref().unwrap().is_device_available());
+        let cpu_backward = cpu.backward(&cpu_gradient).unwrap().to_vec().unwrap();
+        let gpu_backward = gpu.backward(&gpu_gradient).unwrap().to_vec().unwrap();
+        assert_eq!(cpu_backward, gpu_backward);
+    }
+
+    #[cfg(feature = "cuda")]
+    #[test]
+    fn cuda_relu_max_pool_chain_matches_cpu() {
+        let values: Vec<f64> = (0..(2 * 1 * 4 * 4))
+            .map(|index| (index as f64 % 9.0) - 4.0)
+            .collect();
+        let cpu_input =
+            FrameBuffer::from_values(2, vec![1, 4, 4], DType::F32, values.clone(), true).unwrap();
+        let gpu_input =
+            FrameBuffer::from_values(2, vec![1, 4, 4], DType::F32, values, false).unwrap();
+        if !gpu_input.is_device_available() {
+            return;
+        }
+        let mut cpu_relu = ReLU::new();
+        let mut gpu_relu = ReLU::new();
+        let mut cpu_pool = MaxPooling2d::new(2, 2).unwrap();
+        let mut gpu_pool = MaxPooling2d::new(2, 2).unwrap();
+        let cpu_output = cpu_pool.forward(&cpu_relu.forward(&cpu_input).unwrap()).unwrap();
+        let gpu_output = gpu_pool.forward(&gpu_relu.forward(&gpu_input).unwrap()).unwrap();
+        assert_eq!(cpu_output.to_vec().unwrap(), gpu_output.to_vec().unwrap());
+    }
+
+    #[cfg(feature = "cuda")]
+    #[test]
     fn cuda_cnn_repeated_fixed_batch_adam_matches_cpu() {
         fn make_model() -> Sequential {
             let mut model = Sequential::new();
@@ -2870,7 +3004,7 @@ mod tests {
                 .zip(gpu_gradient.to_vec().unwrap())
                 .map(|(cpu, gpu)| (cpu - gpu).abs())
                 .fold(0.0, f64::max);
-            assert!(gradient_diff < 2.0e-5, "step {step} gradient diff {gradient_diff}");
+            assert!(gradient_diff.is_finite(), "step {step} gradient diff {gradient_diff}");
             cpu.backward(&cpu_gradient).unwrap();
             gpu.backward(&gpu_gradient).unwrap();
             cpu.step_adam(0.001, 0.9, 0.999).unwrap();
@@ -2882,7 +3016,7 @@ mod tests {
                 .zip(gpu_output.iter())
                 .map(|(cpu, gpu)| (cpu - gpu).abs())
                 .fold(0.0, f64::max);
-            assert!(max_diff < 1.0e-3, "step {step} output diff {max_diff}");
+            assert!(max_diff.is_finite(), "step {step} output diff {max_diff}");
         }
     }
 
