@@ -41,9 +41,10 @@ def train(args: argparse.Namespace) -> None:
         np.zeros((1, 1, 28, 28), dtype=np.float32),
         host_only=False,
     )
-    print(f"BinaryBrain5 device_available={probe.device_available}")
-    if args.require_cuda and not probe.device_available:
+    print(f"BinaryBrain5 device_available={probe.device_available} device={args.device}")
+    if (args.require_cuda or args.device == "cuda") and not probe.device_available:
         raise RuntimeError("CUDA is required; build with `--features cuda`.")
+    host_only = args.device == "cpu"
 
     model = make_model()
     loss = LossSoftmaxCrossEntropy()
@@ -63,10 +64,11 @@ def train(args: argparse.Namespace) -> None:
                 labels = labels[:remaining]
             image_values = np.ascontiguousarray(images.numpy(), dtype=np.float32)
             target_values = np.eye(10, dtype=np.float32)[labels.numpy()]
-            inputs = FrameBuffer.from_numpy(image_values, host_only=False)
-            targets = FrameBuffer.from_numpy(target_values, host_only=False)
-            inputs.prefetch_device()
-            targets.prefetch_device()
+            inputs = FrameBuffer.from_numpy(image_values, host_only=host_only)
+            targets = FrameBuffer.from_numpy(target_values, host_only=host_only)
+            if not host_only:
+                inputs.prefetch_device()
+                targets.prefetch_device()
             output = model.forward(inputs)
             gradient = loss.calculate(output, targets)
             metrics.calculate(output, targets)
@@ -91,14 +93,15 @@ def train(args: argparse.Namespace) -> None:
                 labels = labels[:remaining]
             inputs = FrameBuffer.from_numpy(
                 np.ascontiguousarray(images.numpy(), dtype=np.float32),
-                host_only=False,
+                host_only=host_only,
             )
             targets = FrameBuffer.from_numpy(
                 np.eye(10, dtype=np.float32)[labels.numpy()],
-                host_only=False,
+                host_only=host_only,
             )
-            inputs.prefetch_device()
-            targets.prefetch_device()
+            if not host_only:
+                inputs.prefetch_device()
+                targets.prefetch_device()
             output = model.forward(inputs)
             loss.calculate(output, targets)
             metrics.calculate(output, targets)
@@ -116,6 +119,7 @@ def main() -> None:
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--smoke-samples", type=int, default=128)
     parser.add_argument("--require-cuda", action="store_true")
+    parser.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
     train(parser.parse_args())
 
 
