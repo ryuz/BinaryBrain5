@@ -9,11 +9,16 @@ BinaryBrain5 rebuilds selected BinaryBrain4 concepts in Rust and exposes them to
 - `FrameBuffer` using CHWN-oriented logical access
 - BIT, BINARY, FP16/32/64, and signed/unsigned integer dtypes
 - Python bindings and NumPy conversion
-- `RealToBinary`, `DifferentiableLut`, and `BinaryToReal`
-- Rust/Python `Sequential`, `DenseAffine`, `Convolution2d`, activation, 2D pooling, Reshape, and UpSampling model APIs
-- Uncompressed MNIST IDX loader with FrameBuffer batch conversion
-- Loss, categorical accuracy, Adam updates, LUT gradients, and straight-through learning
-- Optional CUDA FP32 Tensor / FrameBuffer operations and LUT forward/backward kernels
+- BinaryBrain4 compatible layer API (see `docs/layers.md`)
+  - LUT network: `DifferentiableLut` (BN + binarize), `AverageLut`,
+    `RealToBinary`, `BinaryToReal` with BinaryBrain4's numerical semantics
+  - Generic: `Sequential`, `Convolution2d` (container taking any sub
+    network as filter), `MaxPooling`, `OptimizerAdam`
+  - FP32: `DenseAffine`, `ReLU`, `Sigmoid`, `Softmax`, `AveragePooling`,
+    `UpSampling`, `Reshape`
+- Softmax cross entropy loss and categorical accuracy
+- MNIST IDX loader
+- Optional CUDA execution (all LUT layers, DenseAffine, ReLU, loss, metrics)
 
 Native Rust usage, design, compatibility, CUDA, samples, and known limitations are
 documented under `docs/`.
@@ -74,20 +79,43 @@ NumPy examples:
 python BinaryBrain5/examples/numpy_operations.py
 ```
 
-CPU MNIST dense training:
+## MNIST samples
+
+The samples use the same networks and settings as the BinaryBrain4 samples
+(see `docs/samples.md`).
 
 ```bash
-python BinaryBrain5/examples/mnist_dense.py --epochs 1 --train-limit 512 --test-limit 256
+python BinaryBrain5/examples/mnist_lut_cnn.py --data-path ./data                  # LUT-CNN
+python BinaryBrain5/examples/mnist_differentiable_lut_simple.py --data-path ./data # LUT-MLP
+python BinaryBrain5/examples/mnist_dense.py --data-path ./data                    # FP32 MLP
+python BinaryBrain5/examples/mnist_dense_cnn.py --data-path ./data                # FP32 CNN
 ```
 
-## BinaryBrain4-compatible MNIST Differentiable LUT training
+Use `--device cpu` for CPU execution and `--smoke` for a quick check.
 
-The example implements the six-stage LUT topology, `AverageLut`, frame
-modulation, and `BinaryToReal` from `MnistDifferentiableLutSimple.py`. It
-supports CPU smoke tests and CUDA execution when a CUDA-capable wheel and
-device are available.
+Class names and arguments follow BinaryBrain4, so BinaryBrain4 code runs
+after replacing the import with `import binarybrain5 as bb`.
 
-```bash
-python BinaryBrain5/examples/mnist_differentiable_lut.py \
-  --epochs 1 --batch-size 64 --smoke --smoke-samples 128
+```python
+import binarybrain5 as bb
+
+net = bb.Sequential([
+    bb.RealToBinary(frame_modulation_size=15),
+    bb.DifferentiableLut([6 * 6 * 64]),
+    bb.DifferentiableLut([6 * 64]),
+    bb.DifferentiableLut([64]),
+    bb.DifferentiableLut([6 * 6 * 10]),
+    bb.DifferentiableLut([6 * 10]),
+    bb.DifferentiableLut([10]),
+    bb.BinaryToReal(frame_integration_size=15),
+])
+net.set_input_shape([1, 28, 28])
+
+loss = bb.LossSoftmaxCrossEntropy()
+optimizer = bb.OptimizerAdam()
+optimizer.set_variables(net.get_parameters(), net.get_gradients())
+
+y = net.forward(x_buf, train=True)
+net.backward(loss.calculate(y, t_buf))
+optimizer.update()
 ```

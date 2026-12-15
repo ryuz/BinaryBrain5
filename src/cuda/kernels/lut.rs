@@ -1,4 +1,4 @@
-//! Kernels of the BinaryBrain4 compatible LUT network (`crate::lut`),
+//! Kernels of the BinaryBrain4 compatible layers (`crate::layers`),
 //! implemented in `cuda/lut.cu`.
 //!
 //! The functions are declared directly (callers pass `u64` sizes and strides
@@ -101,7 +101,18 @@ unsafe extern "C" {
         w: u64,
         fh: u64,
         fw: u64,
+        binary: i32,
         frames: u64,
+    ) -> i32;
+    pub(crate) fn bb5_layers_adam_update(
+        params: *mut f32,
+        grads: *mut f32,
+        m: *mut f32,
+        v: *mut f32,
+        n: u64,
+        lr_t: f32,
+        beta1: f32,
+        beta2: f32,
     ) -> i32;
     pub(crate) fn bb5_lut_im2col_forward(
         x: *const f32,

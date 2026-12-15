@@ -7,7 +7,7 @@
 //! consecutive frames back into one frame and spreads the gradient as `dy / M`.
 
 use super::parallel::{SharedMut, for_frame_ranges};
-use super::{Layer, LutError, require_f32};
+use super::{Layer, LayerError, require_f32};
 use crate::tensor::{DType, FrameBuffer};
 
 pub struct RealToBinary {
@@ -18,9 +18,9 @@ pub struct RealToBinary {
 }
 
 impl RealToBinary {
-    pub fn new(frame_modulation_size: usize) -> Result<Self, LutError> {
+    pub fn new(frame_modulation_size: usize) -> Result<Self, LayerError> {
         if frame_modulation_size == 0 {
-            return Err(LutError::InvalidParameter(
+            return Err(LayerError::InvalidParameter(
                 "frame_modulation_size must be nonzero".into(),
             ));
         }
@@ -34,6 +34,18 @@ impl RealToBinary {
 
     pub fn frame_modulation_size(&self) -> usize {
         self.frame_modulation_size
+    }
+
+    /// Input value range mapped to `[0, 1]` (BinaryBrain4's
+    /// `input_range_lo` / `input_range_hi`, default `(0, 1)`).
+    pub fn with_input_range(mut self, lo: f32, hi: f32) -> Result<Self, LayerError> {
+        if hi <= lo {
+            return Err(LayerError::InvalidParameter(format!(
+                "input range must satisfy lo < hi, got ({lo}, {hi})"
+            )));
+        }
+        self.input_range = (lo, hi);
+        Ok(self)
     }
 
     /// BinaryBrain4's modulation: `clamp((x - lo) / (hi - lo) - f / M) * M > 0.5`,
@@ -51,12 +63,12 @@ impl Layer for RealToBinary {
         "RealToBinary"
     }
 
-    fn set_input_shape(&mut self, input_shape: &[usize]) -> Result<Vec<usize>, LutError> {
+    fn set_input_shape(&mut self, input_shape: &[usize]) -> Result<Vec<usize>, LayerError> {
         self.input_shape = input_shape.to_vec();
         Ok(input_shape.to_vec())
     }
 
-    fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LutError> {
+    fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LayerError> {
         require_f32(input)?;
         self.set_input_shape(input.node_shape())?;
         let m = self.frame_modulation_size;
@@ -113,11 +125,11 @@ impl Layer for RealToBinary {
     }
 
     /// Sums the gradients of the `M` modulated frames (straight-through).
-    fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LutError> {
+    fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
         let frames = self
             .saved_frames
             .take()
-            .ok_or(LutError::NoForwardState("RealToBinary"))?;
+            .ok_or(LayerError::NoForwardState("RealToBinary"))?;
         require_f32(grad_output)?;
         let m = self.frame_modulation_size;
         check_grad(grad_output, frames * m, &self.input_shape)?;
@@ -162,9 +174,9 @@ pub struct BinaryToReal {
 }
 
 impl BinaryToReal {
-    pub fn new(frame_integration_size: usize) -> Result<Self, LutError> {
+    pub fn new(frame_integration_size: usize) -> Result<Self, LayerError> {
         if frame_integration_size == 0 {
-            return Err(LutError::InvalidParameter(
+            return Err(LayerError::InvalidParameter(
                 "frame_integration_size must be nonzero".into(),
             ));
         }
@@ -181,17 +193,17 @@ impl Layer for BinaryToReal {
         "BinaryToReal"
     }
 
-    fn set_input_shape(&mut self, input_shape: &[usize]) -> Result<Vec<usize>, LutError> {
+    fn set_input_shape(&mut self, input_shape: &[usize]) -> Result<Vec<usize>, LayerError> {
         self.input_shape = input_shape.to_vec();
         Ok(input_shape.to_vec())
     }
 
-    fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LutError> {
+    fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LayerError> {
         require_f32(input)?;
         self.set_input_shape(input.node_shape())?;
         let m = self.frame_integration_size;
         if input.frame_size() % m != 0 {
-            return Err(LutError::InvalidParameter(format!(
+            return Err(LayerError::InvalidParameter(format!(
                 "frame size {} is not a multiple of frame_integration_size {m}",
                 input.frame_size()
             )));
@@ -238,11 +250,11 @@ impl Layer for BinaryToReal {
         Ok(output)
     }
 
-    fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LutError> {
+    fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
         let frames = self
             .saved_frames
             .take()
-            .ok_or(LutError::NoForwardState("BinaryToReal"))?;
+            .ok_or(LayerError::NoForwardState("BinaryToReal"))?;
         require_f32(grad_output)?;
         let m = self.frame_integration_size;
         check_grad(grad_output, frames, &self.input_shape)?;
@@ -282,10 +294,10 @@ impl Layer for BinaryToReal {
     }
 }
 
-fn check_grad(grad: &FrameBuffer, frames: usize, shape: &[usize]) -> Result<(), LutError> {
+fn check_grad(grad: &FrameBuffer, frames: usize, shape: &[usize]) -> Result<(), LayerError> {
     let nodes: usize = shape.iter().product();
     if grad.frame_size() != frames || grad.node_size() != nodes {
-        return Err(LutError::ShapeMismatch {
+        return Err(LayerError::ShapeMismatch {
             expected: vec![frames, nodes],
             actual: vec![grad.frame_size(), grad.node_size()],
         });

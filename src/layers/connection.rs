@@ -1,6 +1,6 @@
 //! Input connection rules of sparse LUT layers.
 
-use super::LutError;
+use super::LayerError;
 use super::random::Rng;
 use std::collections::VecDeque;
 
@@ -15,11 +15,11 @@ pub enum Connection {
 }
 
 impl Connection {
-    pub fn parse(name: &str) -> Result<Self, LutError> {
+    pub fn parse(name: &str) -> Result<Self, LayerError> {
         match name {
             "" | "random" => Ok(Self::Random),
             "serial" => Ok(Self::Serial),
-            other => Err(LutError::InvalidParameter(format!(
+            other => Err(LayerError::InvalidParameter(format!(
                 "unsupported connection rule {other:?} (use \"random\" or \"serial\")"
             ))),
         }

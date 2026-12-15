@@ -285,18 +285,6 @@ impl Tensor {
     }
 
     #[cfg(feature = "cuda")]
-    pub(crate) fn write_f32_values(&self, values: &[f32]) -> Result<(), TensorError> {
-        if self.dtype != DType::F32 || values.len() != self.size {
-            return Err(TensorError::InvalidDataLength);
-        }
-        let mut bytes = vec![0; values.len() * std::mem::size_of::<f32>()];
-        for (index, value) in values.iter().copied().enumerate() {
-            encode_value(DType::F32, &mut bytes, index, value as f64);
-        }
-        self.write_bytes(&bytes)
-    }
-
-    #[cfg(feature = "cuda")]
     pub(crate) fn with_device_ptr<R>(
         &self,
         f: impl FnOnce(*const u8) -> Result<R, TensorError>,
@@ -890,24 +878,6 @@ impl FrameBuffer {
         let mut guard = self.storage.memory.lock_device(true)?;
         let stride = self.frame_stride / std::mem::size_of::<f32>();
         f(guard.as_mut_ptr().cast(), stride)
-    }
-
-    #[cfg(feature = "cuda")]
-    pub(crate) fn with_device_ptr<R>(
-        &self,
-        f: impl FnOnce(*const u8, usize) -> Result<R, TensorError>,
-    ) -> Result<R, TensorError> {
-        let guard = self.storage.memory.lock_device_const()?;
-        f(guard.as_ptr(), self.frame_stride)
-    }
-
-    #[cfg(feature = "cuda")]
-    pub(crate) fn with_device_mut_ptr<R>(
-        &self,
-        f: impl FnOnce(*mut u8, usize) -> Result<R, TensorError>,
-    ) -> Result<R, TensorError> {
-        let mut guard = self.storage.memory.lock_device(true)?;
-        f(guard.as_mut_ptr(), self.frame_stride)
     }
 
     fn value_offset(&self, frame: usize, node: usize) -> Result<usize, TensorError> {

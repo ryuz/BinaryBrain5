@@ -5,7 +5,7 @@
 ```text
 Python API / examples
         ↓
-models / operators / losses / metrics / optimizers
+layers (Layer トレイト・コンテナ・LUT 層・Adam) / models (FP32 層) / losses / metrics
         ↓
 FrameBuffer / Tensor / dtype
         ↓
@@ -22,15 +22,15 @@ CHWN 相当の論理アクセス、frame stride、BIT/BINARY packing を一元�
 
 - `src/memory/`: CPU/GPU メモリと同期
 - `src/tensor/`: Tensor、FrameBuffer、dtype storage
-- `src/operators/`: FrameBuffer 演算子
-- `src/models/`: DenseAffine、ReLU などの学習モデル
+- `src/layers/`: `Layer` トレイト（BinaryBrain4 の `Model` に相当）、
+  `Sequential`、`Convolution2d`、`MaxPooling`、LUT 層、`OptimizerAdam`
+  （[layers.md](layers.md)）
+- `src/models/`: FP32 層（DenseAffine、ReLU など）。`Layer` を実装する
 - `src/losses/`: 損失（互換の `loss` モジュールも維持）
 - `src/metrics/`: 評価指標
-- `src/optimizers/`: 最適化（互換の `optimizer` モジュールも維持）
-- `src/lut/`: BinaryBrain4 互換 LUT ネットワーク（[lut.md](lut.md)）
 - `src/cuda/`: CUDA 境界（Runtime とカーネルラッパー。`extern "C"` はここだけ）
 - `cuda/`: CUDA カーネル本体（`.cu`）
-- `src/python.rs`: PyO3 の薄い adapter
+- `src/python.rs`, `src/python/`: PyO3 の薄い adapter（層は `src/python/layers.rs`）
 
 ## 互換性
 

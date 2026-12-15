@@ -12,8 +12,8 @@ CUDA の呼出しは `src/cuda/` に集約し、他のモジュールは `extern
 |---|---|---|
 | `src/cuda/runtime.rs` | `cuda/runtime.cu` | CUDA Runtime（確保・転送）、共有ストリーム、プリフェッチ |
 | `src/cuda/kernels/tensor.rs` | `cuda/tensor.cu` | Tensor 加算・ゼロクリア |
-| `src/cuda/kernels/operators.rs` | `cuda/operators.cu` | RealToBinary / BinaryToReal / LUT / AverageLut / Adam |
-| `src/cuda/kernels/models.rs` | `cuda/models.cu` | Dense / Convolution2d / MaxPooling2d / ReLU |
+| `src/cuda/kernels/lut.rs` | `cuda/lut.cu` | DifferentiableLut / AverageLut / RealToBinary / BinaryToReal / MaxPooling / Convolution2d（im2col・col2im）/ Adam |
+| `src/cuda/kernels/models.rs` | `cuda/models.cu` | DenseAffine / ReLU |
 | `src/cuda/kernels/losses.rs` | `cuda/losses.cu` | Softmax Cross Entropy |
 | `src/cuda/kernels/metrics.rs` | `cuda/metrics.cu` | Categorical Accuracy |
 | — | `cuda/common.cuh` | ストリーム宣言、共有の静的カーネル |
@@ -41,13 +41,14 @@ CUDA の呼出しは `src/cuda/` に集約し、他のモジュールは `extern
 ## 対応状況
 
 - FP32 Tensor / FrameBuffer 加算
-- FP32 / BIT の RealToBinary、BinaryToReal、DifferentiableLut、AverageLut
-- FP32 DenseAffine、Convolution2d、MaxPooling2d、ReLU、Reshape の forward/backward
-- Softmax Cross Entropy、Categorical Accuracy、Adam
+- DifferentiableLut（2 値モード）、AverageLut、RealToBinary、BinaryToReal、
+  MaxPooling、Convolution2d（im2col / col2im）の forward/backward
+- DenseAffine、ReLU、Reshape の forward/backward
+- Softmax Cross Entropy、Categorical Accuracy、Adam（device パラメータ）
 - Host/Device 同期と明示的な device guard
 
-CUDA で学習した層ではデバイス側のパラメータが正となり、`weights()` などは
-デバイスから読み戻す。
+CUDA で学習した DenseAffine ではデバイス側のパラメータが正となり、
+`weights()` などはデバイスから読み戻す。
 
-Normalization、Sigmoid/Softmax 層、AveragePooling、UpSampling などの CUDA 対応は
-今後の段階で追加する。
+非 2 値モードの DifferentiableLut、Sigmoid/Softmax 層、AveragePooling、
+UpSampling の CUDA 対応は今後の段階で追加する（現在は host で計算する）。

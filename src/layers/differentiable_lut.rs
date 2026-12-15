@@ -22,7 +22,7 @@
 
 use super::parallel::{SharedMut, for_frame_ranges, for_item_ranges, tiles};
 use super::random::Rng;
-use super::{Connection, Layer, LutError, node_size, require_f32};
+use super::{Connection, Layer, LayerError, node_size, require_f32};
 use crate::tensor::{DType, FrameBuffer};
 
 pub struct DifferentiableLut {
@@ -63,9 +63,9 @@ impl DifferentiableLut {
     /// Creates a 6-input LUT layer with BinaryBrain4's Python defaults:
     /// random connection, batch normalization, binary output,
     /// `momentum = 0.0`, `gamma = 0.3`, `beta = 0.5`, `seed = 1`.
-    pub fn new(output_shape: Vec<usize>) -> Result<Self, LutError> {
+    pub fn new(output_shape: Vec<usize>) -> Result<Self, LayerError> {
         if output_shape.is_empty() || output_shape.contains(&0) {
-            return Err(LutError::InvalidParameter(
+            return Err(LayerError::InvalidParameter(
                 "DifferentiableLut output shape must be non-empty".into(),
             ));
         }
@@ -97,9 +97,9 @@ impl DifferentiableLut {
     }
 
     /// Number of LUT inputs (2..=6).
-    pub fn with_n(mut self, n: usize) -> Result<Self, LutError> {
+    pub fn with_n(mut self, n: usize) -> Result<Self, LayerError> {
         if !(2..=6).contains(&n) {
-            return Err(LutError::InvalidParameter("N must be in 2..=6".into()));
+            return Err(LayerError::InvalidParameter("N must be in 2..=6".into()));
         }
         self.n = n;
         Ok(self)
@@ -166,9 +166,9 @@ impl DifferentiableLut {
         &self.w
     }
 
-    pub fn set_w(&mut self, w: &[f32]) -> Result<(), LutError> {
+    pub fn set_w(&mut self, w: &[f32]) -> Result<(), LayerError> {
         if w.len() != self.w.len() {
-            return Err(LutError::ShapeMismatch {
+            return Err(LayerError::ShapeMismatch {
                 expected: vec![self.w.len()],
                 actual: vec![w.len()],
             });
@@ -192,13 +192,13 @@ impl DifferentiableLut {
         output_node: usize,
         input_index: usize,
         input_node: usize,
-    ) -> Result<(), LutError> {
+    ) -> Result<(), LayerError> {
         let input_size = node_size(&self.input_shape);
         if output_node >= self.output_node_size()
             || input_index >= self.n
             || input_node >= input_size
         {
-            return Err(LutError::InvalidParameter(
+            return Err(LayerError::InvalidParameter(
                 "connection index out of range".into(),
             ));
         }
@@ -218,9 +218,9 @@ impl DifferentiableLut {
         &self.running_var
     }
 
-    pub fn set_running_stats(&mut self, mean: &[f32], var: &[f32]) -> Result<(), LutError> {
+    pub fn set_running_stats(&mut self, mean: &[f32], var: &[f32]) -> Result<(), LayerError> {
         if mean.len() != self.running_mean.len() || var.len() != self.running_var.len() {
-            return Err(LutError::ShapeMismatch {
+            return Err(LayerError::ShapeMismatch {
                 expected: vec![self.running_mean.len()],
                 actual: vec![mean.len(), var.len()],
             });
@@ -230,7 +230,7 @@ impl DifferentiableLut {
         Ok(())
     }
 
-    fn ensure_input_shape(&mut self, input: &FrameBuffer) -> Result<(), LutError> {
+    fn ensure_input_shape(&mut self, input: &FrameBuffer) -> Result<(), LayerError> {
         if self.input_shape.as_slice() != input.node_shape() {
             self.set_input_shape(input.node_shape())?;
         }
@@ -304,7 +304,7 @@ impl DifferentiableLut {
 
     /// Input pattern (`bit j` = input `j` is 1) of every node and frame,
     /// laid out `[node][frame]`.
-    fn compute_patterns(&self, input: &FrameBuffer) -> Result<Vec<u8>, LutError> {
+    fn compute_patterns(&self, input: &FrameBuffer) -> Result<Vec<u8>, LayerError> {
         let n = self.n;
         let nodes = self.output_node_size();
         let frames = input.frame_size();
@@ -413,7 +413,7 @@ impl DifferentiableLut {
         &mut self,
         input: &FrameBuffer,
         train: bool,
-    ) -> Result<FrameBuffer, LutError> {
+    ) -> Result<FrameBuffer, LayerError> {
         #[cfg(feature = "cuda")]
         if super::device::use_device(input) {
             return self.forward_binary_device(input, train);
@@ -451,7 +451,7 @@ impl DifferentiableLut {
         &mut self,
         input: &FrameBuffer,
         train: bool,
-    ) -> Result<FrameBuffer, LutError> {
+    ) -> Result<FrameBuffer, LayerError> {
         use super::device::{DeviceArray, check};
         use crate::cuda::kernels::lut as k;
         let nodes = self.output_node_size();
@@ -508,7 +508,7 @@ impl DifferentiableLut {
     }
 
     #[cfg(feature = "cuda")]
-    fn device_table(&mut self) -> Result<*const i32, LutError> {
+    fn device_table(&mut self) -> Result<*const i32, LayerError> {
         if self.device_table.is_none() {
             self.device_table = Some(super::device::upload_table(&self.input_table)?);
         }
@@ -593,7 +593,7 @@ impl DifferentiableLut {
         &mut self,
         input: &FrameBuffer,
         grad_output: &FrameBuffer,
-    ) -> Result<FrameBuffer, LutError> {
+    ) -> Result<FrameBuffer, LayerError> {
         let n = self.n;
         let nodes = self.output_node_size();
         let size = self.table_size();
@@ -704,7 +704,7 @@ impl DifferentiableLut {
         table: &[f32],
         mask: &[bool],
         frames: usize,
-    ) -> Result<FrameBuffer, LutError> {
+    ) -> Result<FrameBuffer, LayerError> {
         use super::device::{DeviceArray, check};
         use crate::cuda::kernels::lut as k;
         let n = self.n;
@@ -780,7 +780,7 @@ impl DifferentiableLut {
     }
 
     /// Generic (non binary mode) LUT output of every node and frame.
-    fn lut_outputs(&self, input: &FrameBuffer) -> Result<Vec<f32>, LutError> {
+    fn lut_outputs(&self, input: &FrameBuffer) -> Result<Vec<f32>, LayerError> {
         let n = self.n;
         let nodes = self.output_node_size();
         let size = self.table_size();
@@ -807,7 +807,11 @@ impl DifferentiableLut {
         Ok(outputs)
     }
 
-    fn forward_real(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LutError> {
+    fn forward_real(
+        &mut self,
+        input: &FrameBuffer,
+        train: bool,
+    ) -> Result<FrameBuffer, LayerError> {
         let nodes = self.output_node_size();
         let frames = input.frame_size();
         let outputs = self.lut_outputs(input)?;
@@ -852,7 +856,7 @@ impl DifferentiableLut {
         &mut self,
         input: &FrameBuffer,
         grad_output: &FrameBuffer,
-    ) -> Result<FrameBuffer, LutError> {
+    ) -> Result<FrameBuffer, LayerError> {
         let n = self.n;
         let nodes = self.output_node_size();
         let size = self.table_size();
@@ -918,13 +922,13 @@ impl Layer for DifferentiableLut {
         "DifferentiableLut"
     }
 
-    fn set_input_shape(&mut self, input_shape: &[usize]) -> Result<Vec<usize>, LutError> {
+    fn set_input_shape(&mut self, input_shape: &[usize]) -> Result<Vec<usize>, LayerError> {
         if self.input_shape.as_slice() == input_shape {
             return Ok(self.output_shape.clone());
         }
         let input_size = node_size(input_shape);
         if input_size == 0 {
-            return Err(LutError::InvalidParameter(
+            return Err(LayerError::InvalidParameter(
                 "input shape must be non-empty".into(),
             ));
         }
@@ -950,7 +954,7 @@ impl Layer for DifferentiableLut {
         Ok(self.output_shape.clone())
     }
 
-    fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LutError> {
+    fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LayerError> {
         require_f32(input)?;
         self.ensure_input_shape(input)?;
         self.clamp_if_pending();
@@ -965,16 +969,16 @@ impl Layer for DifferentiableLut {
         Ok(output)
     }
 
-    fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LutError> {
+    fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
         let input = self
             .saved_input
             .take()
-            .ok_or(LutError::NoForwardState("DifferentiableLut"))?;
+            .ok_or(LayerError::NoForwardState("DifferentiableLut"))?;
         require_f32(grad_output)?;
         if grad_output.frame_size() != input.frame_size()
             || grad_output.node_size() != self.output_node_size()
         {
-            return Err(LutError::ShapeMismatch {
+            return Err(LayerError::ShapeMismatch {
                 expected: vec![input.frame_size(), self.output_node_size()],
                 actual: vec![grad_output.frame_size(), grad_output.node_size()],
             });
@@ -988,8 +992,11 @@ impl Layer for DifferentiableLut {
         }
     }
 
-    fn visit_parameters(&mut self, visitor: &mut dyn FnMut(&mut [f32], &mut [f32])) {
-        visitor(&mut self.w, &mut self.dw);
+    fn visit_parameters(&mut self, visitor: &mut dyn FnMut(super::Parameter<'_>)) {
+        visitor(super::Parameter::Host {
+            value: &mut self.w,
+            grad: &mut self.dw,
+        });
     }
 }
 
@@ -1045,14 +1052,14 @@ fn stochastic_lut_backward(x: &[f32], dx: &mut [f32], dy: f32, w: &[f32], dw: &m
     }
 }
 
-pub(crate) fn zeroed(frames: usize, shape: &[usize]) -> Result<FrameBuffer, LutError> {
+pub(crate) fn zeroed(frames: usize, shape: &[usize]) -> Result<FrameBuffer, LayerError> {
     let buffer = FrameBuffer::new(frames, shape.to_vec(), DType::F32, true)?;
     buffer.with_f32_host_mut(true, |values, _| values.fill(0.0))?;
     Ok(buffer)
 }
 
 /// Copies an F32 frame buffer to a dense `[node][frame]` vector.
-fn input_values(buffer: &FrameBuffer) -> Result<Vec<f32>, LutError> {
+fn input_values(buffer: &FrameBuffer) -> Result<Vec<f32>, LayerError> {
     let frames = buffer.frame_size();
     let nodes = buffer.node_size();
     Ok(buffer.with_f32_host(|values, stride| {

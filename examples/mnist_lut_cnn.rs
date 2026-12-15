@@ -10,9 +10,9 @@
 //! cargo run --release --features cuda --example mnist_lut_cnn -- --profile --max-steps 20
 //! ```
 
-use binarybrain5::lut::{
-    self, AverageLut, BinaryToReal, Connection, Convolution2d, DifferentiableLut, Layer, LutError,
-    MaxPooling, OptimizerAdam, RealToBinary, Sequential,
+use binarybrain5::{
+    AverageLut, BinaryToReal, Connection, Convolution2d, DifferentiableLut, Layer, LayerError,
+    MaxPooling, OptimizerAdam, Parameter, RealToBinary, Sequential, device_synchronize,
 };
 use binarybrain5::{
     DType, FrameBuffer, LossSoftmaxCrossEntropy, MetricsCategoricalAccuracy, MnistDataset,
@@ -33,32 +33,32 @@ impl Layer for Timed {
     fn name(&self) -> &'static str {
         "Timed"
     }
-    fn set_input_shape(&mut self, shape: &[usize]) -> Result<Vec<usize>, LutError> {
+    fn set_input_shape(&mut self, shape: &[usize]) -> Result<Vec<usize>, LayerError> {
         self.inner.set_input_shape(shape)
     }
-    fn forward(&mut self, x: &FrameBuffer, train: bool) -> Result<FrameBuffer, LutError> {
+    fn forward(&mut self, x: &FrameBuffer, train: bool) -> Result<FrameBuffer, LayerError> {
         let Some(profile) = &self.profile else {
             return self.inner.forward(x, train);
         };
-        lut::device_synchronize()?;
+        device_synchronize()?;
         let started = Instant::now();
         let y = self.inner.forward(x, train)?;
-        lut::device_synchronize()?;
+        device_synchronize()?;
         profile.lock().unwrap()[self.index].1 += started.elapsed();
         Ok(y)
     }
-    fn backward(&mut self, dy: &FrameBuffer) -> Result<FrameBuffer, LutError> {
+    fn backward(&mut self, dy: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
         let Some(profile) = &self.profile else {
             return self.inner.backward(dy);
         };
-        lut::device_synchronize()?;
+        device_synchronize()?;
         let started = Instant::now();
         let dx = self.inner.backward(dy)?;
-        lut::device_synchronize()?;
+        device_synchronize()?;
         profile.lock().unwrap()[self.index].2 += started.elapsed();
         Ok(dx)
     }
-    fn visit_parameters(&mut self, visitor: &mut dyn FnMut(&mut [f32], &mut [f32])) {
+    fn visit_parameters(&mut self, visitor: &mut dyn FnMut(Parameter<'_>)) {
         self.inner.visit_parameters(visitor);
     }
     fn after_update(&mut self) {
@@ -94,7 +94,10 @@ fn make_network(modulation: usize, profile: Option<Profile>) -> Sequential {
             "conv2",
             conv(vec![dlut(2 * 36 * 6, Random), average(2 * 36)], 3),
         ),
-        ("pool1", Box::new(MaxPooling::new(2, 2).unwrap())),
+        (
+            "pool1",
+            Box::new(MaxPooling::new(2, 2).unwrap().with_binary(true)),
+        ),
         (
             "conv3",
             conv(vec![dlut(2 * 36 * 6, Random), average(2 * 36)], 3),
@@ -103,7 +106,10 @@ fn make_network(modulation: usize, profile: Option<Profile>) -> Sequential {
             "conv4",
             conv(vec![dlut(4 * 36 * 6, Random), average(4 * 36)], 3),
         ),
-        ("pool2", Box::new(MaxPooling::new(2, 2).unwrap())),
+        (
+            "pool2",
+            Box::new(MaxPooling::new(2, 2).unwrap().with_binary(true)),
+        ),
         (
             "conv5",
             conv(
@@ -243,7 +249,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             metrics.calculate(&y, &t)?;
             net.backward(&dy)?;
             let update_started = Instant::now();
-            optimizer.update(&mut net);
+            optimizer.update(&mut net)?;
             update_time += update_started.elapsed();
             steps += 1;
         }
