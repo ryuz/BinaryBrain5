@@ -726,11 +726,18 @@ impl PyLossSoftmaxCrossEntropy {
     fn get(&self) -> f64 {
         self.inner.get()
     }
-    fn calculate(&mut self, y: &PyFrameBuffer, target: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+    #[pyo3(signature = (y, target, mini_batch_size=None))]
+    fn calculate(
+        &mut self,
+        y: &PyFrameBuffer,
+        target: &PyFrameBuffer,
+        mini_batch_size: Option<usize>,
+    ) -> PyResult<PyFrameBuffer> {
+        let mini_batch_size = mini_batch_size.unwrap_or_else(|| y.inner.frame_size());
         Ok(PyFrameBuffer {
             inner: self
                 .inner
-                .calculate(&y.inner, &target.inner)
+                .calculate_with_mini_batch_size(&y.inner, &target.inner, mini_batch_size)
                 .map_err(convert_error)?,
         })
     }
