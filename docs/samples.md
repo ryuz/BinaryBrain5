@@ -70,7 +70,7 @@ BinaryBrain4（4.3.2、GPU）の値は同じネットワーク・同じデータ
 `mnist_stochastic_lut_cnn.py` の精度が BinaryBrain4 より高いのは、
 BinaryBrain4 の GPU 版 backward の不具合（[binarybrain4-issues.md](binarybrain4-issues.md)
 の 20・21）のため。同じ初期値から学習すると、BinaryBrain5 は BinaryBrain4 の
-CPU 実行と 1 ステップ目の勾配が 1e-9 の差で一致し、GPU 実行とは一致しない。
+CPU 実行と 1 ステップ目の勾配が 1e-9 の差で一致し、GPU 実行とは一致しない（修正した BinaryBrain4 では GPU 実行とも一致する）。
 
 以前は FP32 CNN が約 35 倍、LUT-MLP が約 8 倍遅かった。計測（nsys と層別
 タイマー）で判明した原因と対策は次の通り（詳細は [cuda.md](cuda.md)）。

@@ -5,6 +5,11 @@ BinaryBrain5 への移植中に見つけた BinaryBrain4（4.3.2）の不具合�
 
 「確認済み」は、BinaryBrain4 を実行して現象を再現したもの。
 
+BinaryBrain4 リポジトリのブランチ `fix/b5-found-issues` で、1・3・4・8・10・12・13・
+15・16・17・19・20・21 を修正した（1 件 1 コミット）。修正後の BinaryBrain4 で
+各現象が解消することを確認済み。20・21 の修正後は、`MnistStochasticLutCnn` を
+同じ初期値から学習すると BinaryBrain4（GPU）と BinaryBrain5 の経過が一致する。
+
 ## 不具合
 
 ### 1. `BatchNormalization`: フレーム数 1 で `running_var` が NaN になる（確認済み）
@@ -194,10 +199,10 @@ BinaryBrain5 は `[c, h, w]` の順で復元する。
 
 BinaryBrain5 は host 版と同じく判定を行わない（x は [0, 1] に clamp して計算）。
 
-### 21. 確率的 LUT2 の CUDA backward が誤った式を使う（確認済み）
+### 21. 確率的 LUT2 の CUDA 実装が誤った式を使う（確認済み）
 
-LUT2 特殊化の `NodeBackward` は LUT4 版の式を流用しており、
-`dW[0] += x10 * x00 * dy` のように 2 入力の積を 2 つ掛けている。dW と dx は
+LUT2 特殊化の `NodeForward` / `NodeBackward` は LUT4 版の式を流用しており、
+`W[0] * x10 * x00` のように 2 入力の積を 2 つ掛けている。forward・dW・dx は
 x の値によらず誤り、入力 `[40]`・出力 `[30]` で host 版と dx が最大 1.45
 ずれる。
 
