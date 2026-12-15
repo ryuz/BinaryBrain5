@@ -1310,3 +1310,122 @@ in_data0;\n    index[1] = in_data1;\n    \n    const ap_uint<1> table[4] = {0,1,
 L_lut_0(in_data[3],in_data[1]);\n    return out_data;\n}\n\n";
     assert_eq!(text, expected);
 }
+
+#[test]
+fn real_to_binary_depth_modulation_matches_binarybrain4() {
+    // Input [2 channels, 3 points]; depth modulation 4, frame modulation 3.
+    let (depth, points, dm, m, frames) = (2usize, 3usize, 4usize, 3usize, 5usize);
+    let mut rng = Lcg(11);
+    let x: Vec<f32> = (0..frames * depth * points).map(|_| rng.next()).collect();
+    let dy: Vec<f32> = (0..frames * m * depth * dm * points)
+        .map(|_| rng.next() - 0.5)
+        .collect();
+    for host_only in [true, false] {
+        for bit in [false, true] {
+            let mut layer = RealToBinary::new(m)
+                .unwrap()
+                .with_depth_modulation_size(dm)
+                .unwrap()
+                .with_bit_dtype(bit);
+            assert_eq!(
+                layer.set_input_shape(&[depth, points]).unwrap(),
+                vec![depth * dm, points]
+            );
+            let input = FrameBuffer::from_values(
+                frames,
+                vec![depth, points],
+                DType::F32,
+                x.iter().map(|&v| v as f64).collect(),
+                host_only,
+            )
+            .unwrap();
+            let y = values(&layer.forward(&input, true).unwrap().to_f32().unwrap());
+            let out_nodes = depth * dm * points;
+            for f in 0..frames {
+                for c in 0..depth {
+                    for p in 0..points {
+                        let v = x[f * depth * points + c * points + p];
+                        for d in 0..dm {
+                            // BinaryBrain4 order: depth, then frame modulation.
+                            let t = (v - d as f32 * (1.0 / dm as f32)) * dm as f32;
+                            for i in 0..m {
+                                let u = ((t - i as f32 * (1.0 / m as f32)) * m as f32)
+                                    .clamp(0.0, 1.0);
+                                let expected = if u > 0.5 { 1.0 } else { 0.0 };
+                                let node = (c * dm + d) * points + p;
+                                assert_eq!(y[(f * m + i) * out_nodes + node], expected);
+                            }
+                        }
+                    }
+                }
+            }
+            let grad = FrameBuffer::from_values(
+                frames * m,
+                vec![depth * dm, points],
+                DType::F32,
+                dy.iter().map(|&v| v as f64).collect(),
+                host_only,
+            )
+            .unwrap();
+            let dx = values(&layer.backward(&grad).unwrap());
+            for f in 0..frames {
+                for c in 0..depth {
+                    for p in 0..points {
+                        let expected: f32 = (0..dm)
+                            .flat_map(|d| (0..m).map(move |i| (d, i)))
+                            .map(|(d, i)| dy[(f * m + i) * out_nodes + (c * dm + d) * points + p])
+                            .sum();
+                        let got = dx[f * depth * points + c * points + p];
+                        assert!((got - expected).abs() < 1e-5, "dx {got} vs {expected}");
+                    }
+                }
+            }
+            // The object keeps the depth modulation.
+            let mut restored = RealToBinary::new(1).unwrap();
+            let bytes = crate::layers::dump_layer(&layer).unwrap();
+            crate::layers::load_layer(&mut restored, &bytes).unwrap();
+            assert_eq!(restored.depth_modulation_size(), dm);
+            assert_eq!(crate::layers::dump_layer(&restored).unwrap(), bytes);
+        }
+    }
+}
+
+#[test]
+fn relu_binary_mode_binarizes_and_reads_bit_as_plus_minus_one() {
+    use crate::models::{DenseAffine, ReLU};
+    let x = [-0.5f32, 0.0, 0.25, 2.0];
+    for host_only in [true, false] {
+        let input = FrameBuffer::from_values(
+            1,
+            vec![4],
+            DType::F32,
+            x.iter().map(|&v| v as f64).collect(),
+            host_only,
+        )
+        .unwrap();
+        // FP32 + "binary true": Binarize with -1 / +1, hard-tanh backward.
+        let mut relu = ReLU::new();
+        relu.command(&["binary", "true"]);
+        assert_eq!(values(&relu.forward(&input, true).unwrap()), vec![-1.0, -1.0, 1.0, 1.0]);
+        let grad = FrameBuffer::from_values(1, vec![4], DType::F32, vec![1.0; 4], host_only).unwrap();
+        assert_eq!(values(&relu.backward(&grad).unwrap()), vec![1.0, 1.0, 1.0, 0.0]);
+        relu.command(&["binary", "false"]);
+        assert_eq!(values(&relu.forward(&input, false).unwrap()), vec![0.0, 0.0, 0.25, 2.0]);
+
+        // BIT output (always binary); a following DenseAffine reads it as -1 / +1.
+        let mut relu = ReLU::new().with_bit_dtype(true);
+        relu.command(&["binary", "false"]);
+        let y = relu.forward(&input, false).unwrap();
+        assert_eq!(y.dtype(), DType::Bit);
+        let mut dense = DenseAffine::new(4, 1).unwrap();
+        dense
+            .set_parameters(vec![1.0, 10.0, 100.0, 1000.0], vec![0.0])
+            .unwrap();
+        assert_eq!(values(&dense.forward(&y, false).unwrap()), vec![-1.0 - 10.0 + 100.0 + 1000.0]);
+        let mut restored = ReLU::new();
+        let bytes = crate::layers::dump_layer(&relu).unwrap();
+        crate::layers::load_layer(&mut restored, &bytes).unwrap();
+        assert!(restored.binary_mode());
+        assert_eq!(crate::layers::dump_layer(&restored).unwrap(), bytes);
+    }
+}

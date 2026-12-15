@@ -49,7 +49,7 @@ bb.load_networks("./runs/lut_simple", net)       # 最新を読む
 - 次は未対応。
   - `write_layers=True`（層ごとのファイル）
   - `.bin` / `.pickle` 形式
-  - `RealToBinary` の深さ方向変調・値生成器
+  - `RealToBinary` の値生成器（`framewise` を含む）
   - `BinaryToReal` の深さ方向積分
 
 ### 確認した結果

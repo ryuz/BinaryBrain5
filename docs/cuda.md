@@ -104,5 +104,20 @@ StochasticMaxPooling、Reduce、UpSampling は CUDA で計算する。
 - 素朴な実装（入力ごとに 2^N 項を展開）は N=6 で配列がローカルメモリに
   あふれ、MnistStochasticLutCnn が 11 it/s だった。現在は 115 it/s
   （BinaryBrain4 は 17 it/s）。
+2 値モード DifferentiableLut の入力勾配は gather 形式で求める。
+
+- 接続表の逆引き（入力ごとに `node * 8 + i` を昇順に並べた CSR）を GPU に
+  置き、1 スレッドが 1 つの（入力, フレーム）について接続先ノードの項を
+  足す。atomicAdd を使わないため結果は実行ごとに変わらず、加算順は host 版
+  （ノード順）と同じ。
+- grid は x を入力、y をフレームのチャンクにする。同じフレーム範囲の
+  ブロックが続けて走るので、各ノードの pattern / dy の行（n 個の入力で共有）
+  は DRAM から 1 回だけ読まれる。
+- 以前の scatter 形式（ノードごとに n 個の atomicAdd）は、ファンインが大きい
+  層（CIFAR-10 の第 1 層は入力 45 に対し 6912 接続）で同じアドレスへの
+  atomic が集中していた。Cifar10DifferentiableLutCnn（ミニバッチ 32）は
+  1.97 → 2.99 it/s（BinaryBrain4 は 1.33 it/s）、MNIST の LUT-CNN は
+  11.7 → 17.5 it/s になった。
+
 Sigmoid/Softmax 層と AveragePooling の CUDA 対応は今後の段階で追加する
 （現在は host で計算する）。

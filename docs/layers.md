@@ -20,7 +20,7 @@ BinaryBrain5 の層は、BinaryBrain4 と同じモデルインターフェース
 |---|---|---|
 | `DifferentiableLut` | `DifferentiableLutN<6>` | 確率的 LUT + BatchNorm + 2 値化。`connection` は `random`（既定）・`serial`・`depthwise`（`[C, H, W]` の同じチャネル内からランダム）・`pointwise`（同じ画素位置のチャネルからランダム）。`binarize=False`（または `send_command("binary false")`）の非 2 値モードは、入力を `[0, 1]` に切り詰めた確率として計算する確率的 LUT（CPU/CUDA）。`send_command("lut_binarize true")` で LUT テーブルを `W > 0.5` の 0/1 として使う（両モード）。既定値は Python 版と同じ（`connection='random'`, `batch_norm=True`, `momentum=0.0`, `gamma=0.3`, `beta=0.5`, `seed=1`, `N=6`） |
 | `AverageLut` | `AverageLut` | 2 値化時は厳密な多数決（同数は 0。BIT 型と同じ）。backward は `dy/N` |
-| `RealToBinary` | `RealToBinary` | 変調フレーム `f` は `(x - f/M)*M > 0.5`（= `x > (f+0.5)/M`）。`input_range_lo/hi` 対応 |
+| `RealToBinary` | `RealToBinary` | 変調フレーム `f` は `(x - f/M)*M > 0.5`（= `x > (f+0.5)/M`）。`input_range_lo/hi` 対応。`depth_modulation_size=D` では入力チャネル `c` を `c*D+d` の `D` チャネルに広げ、先に `(x - d/D)*D` で変調する（BinaryBrain4 と同じ演算順）。backward は変調した全フレーム・チャネルの勾配の和 |
 | `BinaryToReal` | `BinaryToReal` | `M` フレームの平均。backward は `dy/M` |
 | `StochasticMaxPooling` | `StochasticMaxPooling2x2` / `StochasticMaxPooling` | 確率の OR（`y = 1 - Π(1 - x)`）。重なりなし窓、出力サイズは切り上げ。backward は `dy * Π_{j≠i}(1 - x_j)`。積の順序と精度は BinaryBrain4 の CUDA 版と同じ（2x2 は完全一致）。2x2 以外の窓、奇数サイズの端も正しく計算する（BinaryBrain4 の不具合 17・18） |
 | `Reduce` | `Reduce` | 多重化された出力を平均で折り返す（`y[o] = Σ_i x[o + i·出力数] / 倍率`）。`integration_size` 指定にも対応 |
@@ -42,7 +42,7 @@ BinaryBrain5 の層は、BinaryBrain4 と同じモデルインターフェース
 |---|---|---|
 | `DenseAffine` | `DenseAffine` | `y = Wx + b`。入力サイズは `set_input_shape`（または最初の forward）で決まり、そこで初期化。`initializer` は BinaryBrain4 と同じ（既定は `±sqrt(1/入力数)` の一様分布、`he`・`xavier`・`normal`・`uniform`） |
 | `DepthwiseDenseAffineQuantize` | `DepthwiseDenseAffineQuantize` | 入力と出力のノードを `depth` 個のグループに分け、グループごとに `y = bQ + WQ·xQ`。`WQ`・`bQ` は `weight_bits` ビット（刻み `weight_scale`）、`xQ` は `input_bits` ビットに符号付き量子化（`clamp` のあと `floor(v / scale + 0.5)·scale`）。backward は量子化をそのまま通す（`dx` は `WQ`、`dW` は `xQ` で計算）。`depth` は `depth_size`、`input_point_size`、`output_shape[0]` の順に決まる。`W()`、`b()`、`dW()`、`db()`、`WQ()`、`bQ()` は `(depth, 出力点数, 入力点数)` / `(depth, 出力点数)` の numpy 配列。`output_bits` は BinaryBrain4 と同じく保存するだけで使わない。コマンド `quantize`。CPU/CUDA。保存形式は BinaryBrain4 と同一 |
-| `ReLU` / `Sigmoid` / `Softmax` | 同名 | 要素ごとの活性化（Softmax はノード方向） |
+| `ReLU` / `Sigmoid` / `Softmax` | 同名 | 要素ごとの活性化（Softmax はノード方向）。`ReLU` は BinaryBrain4 と同じく `bin_dtype=BIT`（常に 2 値）または `send_command("binary true")` で `Binarize`（`x > 0`、FP32 型は `±1`、BIT 型は 0/1。backward は `[-1, 1]` の hard-tanh）になる |
 | `AveragePooling` | `AveragePooling` | 重なりなし窓、出力サイズは切り上げ |
 | `UpSampling` | `UpSampling` | 各画素を `filter_size` のブロックに広げる（`fill=False` ではブロック中央だけ、他は 0）。backward はブロックの勾配の和。BIT の入力は BIT で出力する。CPU/CUDA |
 | `Reshape` | `Reshape` | ノード形状の変更 |
@@ -94,8 +94,10 @@ BinaryBrain4 の FP32 型の 2 値表現（`-1` / `+1`）は使わない（理�
   - `Binarize`。`0` / `1` を出力する。
 - `MaxPooling` と `Convolution2d` の im2col/col2im は、入力と同じ型で出力する。
 - すべての層が、F32 と BIT のどちらの入力も受け付ける。
-  - FP32 層（`DenseAffine`、`BatchNormalization` など）と、非 2 値モードの
-    `DifferentiableLut` は、BIT の入力を F32 に展開してから計算する。
+  - FP32 層（`DenseAffine`、`ReLU`、`Sigmoid`、`Softmax`）は、BinaryBrain4 の
+    `FrameBuffer::ConvertTo` と同じく BIT の `0` / `1` を `-1` / `+1` に展開する。
+  - LUT 層（非 2 値モードの `DifferentiableLut` など）と `BatchNormalization`
+    は、BIT の入力を `0` / `1` の F32 に展開する。
   - `BinaryToReal` は BIT の入力を直接読む。
 - 勾配（backward の入出力）は常に F32。
 - 型による結果の違いはない。F32 と BIT で同じネットワークを学習させると、
@@ -121,7 +123,7 @@ BinaryBrain4 の FP32 型の 2 値表現（`-1` / `+1`）は使わない（理�
 |---|---|---|
 | `parameter_lock true/false` | DifferentiableLut、DenseAffine、BatchNormalization | パラメータを optimizer に渡さない。BatchNormalization は forward を推論モードにし、backward を `dy * gamma / sqrt(running_var + 1e-7)` とする。DifferentiableLut は backward の BN 部分で `running_mean` と `1 / sqrt(running_var + 1e-7)` を使う |
 | `switch_model name` | Switcher | 現在のモデルを切り替える |
-| `binary true/false` | DifferentiableLut（BIT 型以外）、AverageLut | 2 値モードの切り替え |
+| `binary true/false` | DifferentiableLut（BIT 型以外）、AverageLut、ReLU（BIT 型以外） | 2 値モードの切り替え |
 | `lut_binarize true/false` | DifferentiableLut | LUT テーブルを 0/1 にして使う |
 | `batch_norm`、`momentum` | DifferentiableLut | 設定の変更 |
 

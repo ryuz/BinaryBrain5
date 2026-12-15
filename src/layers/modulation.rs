@@ -3,7 +3,10 @@
 //!
 //! `RealToBinary` with modulation size `M` turns each input frame into `M`
 //! binary frames: frame `f * M + i` is `1` when `(x - i / M) * M > 0.5`,
-//! i.e. `x > (i + 0.5) / M` (computed in BinaryBrain4's operation order). `BinaryToReal` averages each group of `M`
+//! i.e. `x > (i + 0.5) / M` (computed in BinaryBrain4's operation order).
+//! With depth modulation size `D` each input channel `c` becomes the `D`
+//! channels `c * D + d`, the value first modulated as `(x - d / D) * D`.
+//! `BinaryToReal` averages each group of `M`
 //! consecutive frames back into one frame and spreads the gradient as `dy / M`.
 
 use super::object::{self, ObjectReader, ObjectWriter};
@@ -13,6 +16,7 @@ use crate::tensor::{DType, FrameBuffer};
 
 pub struct RealToBinary {
     frame_modulation_size: usize,
+    depth_modulation_size: usize,
     input_range: (f32, f32),
     bit_dtype: bool,
     input_shape: Vec<usize>,
@@ -28,6 +32,7 @@ impl RealToBinary {
         }
         Ok(Self {
             frame_modulation_size,
+            depth_modulation_size: 1,
             input_range: (0.0, 1.0),
             bit_dtype: false,
             input_shape: Vec::new(),
@@ -37,6 +42,35 @@ impl RealToBinary {
 
     pub fn frame_modulation_size(&self) -> usize {
         self.frame_modulation_size
+    }
+
+    /// Depth (channel) modulation (BinaryBrain4 `depth_modulation_size`).
+    pub fn with_depth_modulation_size(mut self, size: usize) -> Result<Self, LayerError> {
+        if size == 0 {
+            return Err(LayerError::InvalidParameter(
+                "depth_modulation_size must be nonzero".into(),
+            ));
+        }
+        self.depth_modulation_size = size;
+        Ok(self)
+    }
+
+    pub fn depth_modulation_size(&self) -> usize {
+        self.depth_modulation_size
+    }
+
+    fn output_shape(&self) -> Vec<usize> {
+        let mut shape = self.input_shape.clone();
+        if let Some(depth) = shape.first_mut() {
+            *depth *= self.depth_modulation_size;
+        }
+        shape
+    }
+
+    /// `(input depth, points per depth)`.
+    fn depth_points(&self) -> (usize, usize) {
+        let depth = self.input_shape.first().copied().unwrap_or(0);
+        (depth, node_size(&self.input_shape).checked_div(depth).unwrap_or(0))
     }
 
     /// BinaryBrain4 data type of the binary output (`BIT` when `true`), used
@@ -58,11 +92,14 @@ impl RealToBinary {
         Ok(self)
     }
 
-    /// BinaryBrain4's modulation: `clamp((x - lo) / (hi - lo) - f / M) * M > 0.5`,
-    /// i.e. modulated frame `f` is `1` when `x > (f + 0.5) / M`.
+    /// BinaryBrain4's modulation: `x = (v - lo) / (hi - lo)`, then
+    /// `x = (x - d / D) * D` for depth `d` and
+    /// `clamp((x - f / M) * M) > 0.5` for frame `f`.
     #[inline]
-    fn modulate(&self, value: f32, step: f32, recip: f32, scale: f32, frame: usize) -> f32 {
+    fn modulate(&self, value: f32, step: f32, recip: f32, scale: f32, frame: usize, depth: usize) -> f32 {
+        let dm = self.depth_modulation_size;
         let x = (value - self.input_range.0) * scale;
+        let x = (x - depth as f32 * (1.0 / dm as f32)) * dm as f32;
         let y = ((x - frame as f32 * step) * recip).clamp(0.0, 1.0);
         if y > 0.5 { 1.0 } else { 0.0 }
     }
@@ -75,12 +112,15 @@ impl Layer for RealToBinary {
 
     fn set_input_shape(&mut self, input_shape: &[usize]) -> Result<Vec<usize>, LayerError> {
         self.input_shape = input_shape.to_vec();
-        Ok(input_shape.to_vec())
+        Ok(self.output_shape())
     }
 
     fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LayerError> {
         let input = &f32_input(input)?;
         self.set_input_shape(input.node_shape())?;
+        let output_shape = self.output_shape();
+        let dm = self.depth_modulation_size;
+        let (_, points) = self.depth_points();
         let m = self.frame_modulation_size;
         let frames = input.frame_size();
         let nodes = input.node_size();
@@ -90,7 +130,7 @@ impl Layer for RealToBinary {
         #[cfg(feature = "cuda")]
         if super::device::use_device(input) {
             let output =
-                super::device::binary_device_buffer(frames * m, &self.input_shape, self.bit_dtype)?;
+                super::device::binary_device_buffer(frames * m, &output_shape, self.bit_dtype)?;
             let (x, x_stride) = input.f32_device_ptr()?;
             let (y, y_stride, y_bit) = output.binary_device_mut_ptr(true)?;
             super::device::check(unsafe {
@@ -100,11 +140,13 @@ impl Layer for RealToBinary {
                     y,
                     y_stride as u64,
                     y_bit as i32,
-                    nodes as u64,
+                    (nodes * dm) as u64,
                     frames as u64,
                     m as u64,
                     self.input_range.0,
                     scale,
+                    dm as u64,
+                    points as u64,
                 )
             })?;
             if train {
@@ -112,18 +154,22 @@ impl Layer for RealToBinary {
             }
             return Ok(output);
         }
-        let output = FrameBuffer::new(frames * m, self.input_shape.clone(), DType::F32, true)?;
+        let output = FrameBuffer::new(frames * m, output_shape, DType::F32, true)?;
         input.with_f32_host(|x, x_stride| {
             output.with_f32_host_mut(true, |y, y_stride| {
                 let y = SharedMut(y.as_mut_ptr());
                 for_frame_ranges(frames, |range| {
                     for node in 0..nodes {
+                        let (depth, point) = (node / points, node % points);
                         for frame in range.clone() {
                             let value = x[node * x_stride + frame];
-                            for i in 0..m {
-                                let bit = self.modulate(value, step, recip, scale, i);
-                                // SAFETY: output frames f*m..f*m+m belong to input frame f.
-                                unsafe { y.write(node * y_stride + frame * m + i, bit) };
+                            for d in 0..dm {
+                                let out_node = (depth * dm + d) * points + point;
+                                for i in 0..m {
+                                    let bit = self.modulate(value, step, recip, scale, i, d);
+                                    // SAFETY: output frames f*m..f*m+m belong to input frame f.
+                                    unsafe { y.write(out_node * y_stride + frame * m + i, bit) };
+                                }
                             }
                         }
                     }
@@ -144,8 +190,10 @@ impl Layer for RealToBinary {
             .ok_or(LayerError::NoForwardState("RealToBinary"))?;
         require_f32(grad_output)?;
         let m = self.frame_modulation_size;
-        check_grad(grad_output, frames * m, &self.input_shape)?;
-        let nodes = grad_output.node_size();
+        let dm = self.depth_modulation_size;
+        let (_, points) = self.depth_points();
+        check_grad(grad_output, frames * m, &self.output_shape())?;
+        let nodes = node_size(&self.input_shape);
         #[cfg(feature = "cuda")]
         if super::device::use_device(grad_output) {
             let grad_input = super::device::device_buffer(frames, &self.input_shape)?;
@@ -160,6 +208,8 @@ impl Layer for RealToBinary {
                     nodes as u64,
                     frames as u64,
                     m as u64,
+                    dm as u64,
+                    points as u64,
                 )
             })?;
             return Ok(grad_input);
@@ -168,9 +218,15 @@ impl Layer for RealToBinary {
         grad_output.with_f32_host(|dy, dy_stride| {
             grad_input.with_f32_host_mut(true, |dx, dx_stride| {
                 for node in 0..nodes {
+                    let (depth, point) = (node / points, node % points);
                     for frame in 0..frames {
-                        let base = node * dy_stride + frame * m;
-                        dx[node * dx_stride + frame] = dy[base..base + m].iter().sum();
+                        let mut sum = 0.0f32;
+                        for d in 0..dm {
+                            let out_node = (depth * dm + d) * points + point;
+                            let base = out_node * dy_stride + frame * m;
+                            sum += dy[base..base + m].iter().sum::<f32>();
+                        }
+                        dx[node * dx_stride + frame] = sum;
                     }
                 }
             })
@@ -186,14 +242,14 @@ impl Layer for RealToBinary {
         w.i64(1);
         w.model_base("");
         w.bool(true); // binary_mode
-        let depth = self.input_shape.first().copied().unwrap_or(0);
+        let (depth, points) = self.depth_points();
         w.indices(&self.input_shape); // x_node_shape
-        w.indices(&self.input_shape); // y_node_shape (depth_modulation_size = 1)
-        w.index(node_size(&self.input_shape).checked_div(depth).unwrap_or(0)); // point_size
+        w.indices(&self.output_shape()); // y_node_shape
+        w.index(points); // point_size
         w.index(depth); // x_depth_size
-        w.index(depth); // y_depth_size
+        w.index(depth * self.depth_modulation_size); // y_depth_size
         w.index(self.frame_modulation_size);
-        w.index(1); // depth_modulation_size
+        w.index(self.depth_modulation_size);
         w.bool(false); // framewise
         w.f32(self.input_range.0);
         w.f32(self.input_range.1);
@@ -217,20 +273,19 @@ impl Layer for RealToBinary {
         let lo = r.f32()?;
         let hi = r.f32()?;
         let has_value_generator = r.bool()?;
-        if depth_modulation_size != 1 || framewise || has_value_generator {
+        if framewise || has_value_generator {
             return Err(LayerError::InvalidParameter(
-                "RealToBinary object: depth modulation, framewise and value generators \
-                 are not supported"
-                    .into(),
+                "RealToBinary object: framewise and value generators are not supported".into(),
             ));
         }
-        if frame_modulation_size == 0 || hi <= lo {
+        if frame_modulation_size == 0 || depth_modulation_size == 0 || hi <= lo {
             return Err(LayerError::InvalidParameter(
                 "RealToBinary object: invalid parameters".into(),
             ));
         }
         self.bit_dtype = bit;
         self.frame_modulation_size = frame_modulation_size;
+        self.depth_modulation_size = depth_modulation_size;
         self.input_range = (lo, hi);
         self.input_shape = input_shape;
         Ok(())

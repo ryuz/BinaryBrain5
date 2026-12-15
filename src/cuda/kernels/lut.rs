@@ -146,6 +146,17 @@ unsafe extern "C" {
         nodes: u64,
         frames: u64,
     ) -> i32;
+    /// BIT -> F32 with the values `lo` (bit 0) and `hi` (bit 1).
+    pub(crate) fn bb5_bit_to_levels(
+        x: *const c_void,
+        x_stride: u64,
+        y: *mut f32,
+        y_stride: u64,
+        nodes: u64,
+        frames: u64,
+        lo: f32,
+        hi: f32,
+    ) -> i32;
     pub(crate) fn bb5_lut_patterns(
         x: *const c_void,
         x_stride: u64,
@@ -184,7 +195,7 @@ unsafe extern "C" {
         patterns: *const u8,
         dy: *const f32,
         dy_stride: u64,
-        table: *const i32,
+        reverse: *const i32,
         n: i32,
         scale: *const f32,
         offset: *const f32,
@@ -387,6 +398,8 @@ unsafe extern "C" {
         m: u64,
         lo: f32,
         scale: f32,
+        dm: u64,
+        points: u64,
     ) -> i32;
     pub(crate) fn bb5_lut_real_to_binary_backward(
         dy: *const f32,
@@ -396,6 +409,8 @@ unsafe extern "C" {
         nodes: u64,
         frames: u64,
         m: u64,
+        dm: u64,
+        points: u64,
     ) -> i32;
     pub(crate) fn bb5_lut_binary_to_real_forward(
         x: *const c_void,

@@ -68,6 +68,11 @@ pub struct DifferentiableLut {
     saved_raw: Option<FrameBuffer>,
     #[cfg(feature = "cuda")]
     device_table: Option<super::device::DeviceArray>,
+    /// Reverse connection table for the gather form of the input gradient:
+    /// `offsets[input_nodes + 1]` then the `node * 8 + i` entries of every
+    /// input in ascending order (the host's accumulation order).
+    #[cfg(feature = "cuda")]
+    device_reverse: Option<super::device::DeviceArray>,
     /// Binary mode on the GPU: parameters and statistics live on the device
     /// (the host copies are stale while this is set).
     #[cfg(feature = "cuda")]
@@ -138,6 +143,8 @@ impl DifferentiableLut {
             device: None,
             #[cfg(feature = "cuda")]
             device_table: None,
+            #[cfg(feature = "cuda")]
+            device_reverse: None,
         })
     }
 
@@ -291,6 +298,7 @@ impl DifferentiableLut {
         #[cfg(feature = "cuda")]
         {
             self.device_table = None;
+            self.device_reverse = None;
         }
         Ok(())
     }
@@ -741,6 +749,31 @@ impl DifferentiableLut {
         self.device_table.as_ref().expect("uploaded").ptr()
     }
 
+    #[cfg(feature = "cuda")]
+    fn device_reverse(&mut self) -> Result<*const i32, LayerError> {
+        if self.device_reverse.is_none() {
+            let inputs = node_size(&self.input_shape);
+            let mut offsets = vec![0i32; inputs + 1];
+            for &input in &self.input_table {
+                offsets[input as usize + 1] += 1;
+            }
+            for i in 0..inputs {
+                offsets[i + 1] += offsets[i];
+            }
+            let mut next: Vec<i32> = offsets[..inputs].to_vec();
+            let mut values = offsets.clone();
+            values.resize(inputs + 1 + self.input_table.len(), 0);
+            // Entries are `node * 8 + i` (n <= 6), in ascending order.
+            for (k, &input) in self.input_table.iter().enumerate() {
+                let slot = &mut next[input as usize];
+                values[inputs + 1 + *slot as usize] = ((k / self.n) * 8 + k % self.n) as i32;
+                *slot += 1;
+            }
+            self.device_reverse = Some(super::device::DeviceArray::from_slice(&values)?);
+        }
+        self.device_reverse.as_ref().expect("uploaded").ptr()
+    }
+
     /// Host side of the binary backward: from the per pattern frame counts
     /// and masked gradient sums, accumulates dW and returns the per pattern
     /// input gradient terms `(scale, offset, mask, coefficients)`.
@@ -940,7 +973,6 @@ impl DifferentiableLut {
         use crate::cuda::kernels::lut as k;
         let n = self.n;
         let nodes = self.output_node_size();
-        let input_table = self.device_table()?;
         let (lo, hi) = self.binary_levels();
         let device = self
             .device
@@ -993,6 +1025,11 @@ impl DifferentiableLut {
                 i32::from(self.lut_binarize),
             )
         })?;
+        let reverse = self.device_reverse()?;
+        let device = self
+            .device
+            .as_ref()
+            .ok_or(LayerError::NoForwardState("DifferentiableLut"))?;
         let grad_input = super::device::device_buffer(frames, &self.input_shape)?;
         let (dx, dx_stride) = grad_input.f32_device_mut_ptr(true)?;
         check(unsafe {
@@ -1000,7 +1037,7 @@ impl DifferentiableLut {
                 patterns.ptr()?,
                 dy,
                 dy_stride as u64,
-                input_table,
+                reverse,
                 n as i32,
                 scale.ptr()?,
                 offset.ptr()?,
@@ -1300,6 +1337,7 @@ impl Layer for DifferentiableLut {
         #[cfg(feature = "cuda")]
         {
             self.device_table = None;
+            self.device_reverse = None;
             self.device = None;
         }
         self.w = (0..nodes * size)

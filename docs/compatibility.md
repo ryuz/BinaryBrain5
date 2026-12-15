@@ -5,16 +5,16 @@
 | Memory、Tensor、FrameBuffer | 基盤実装済み。view/offset と全互換試験は未完了 |
 | DataType | BIT/BINARY、浮動小数、整数を実装。LUT 層は `bin_dtype=BIT` で BIT フレームバッファを受け渡す（GPU は BIT のまま計算） |
 | 層 API | BinaryBrain4 と同じモデルインターフェース（`set_input_shape`、`forward(x, train)`、`backward`、`get_parameters`/`get_gradients`、`OptimizerAdam.set_variables`）。LUT 層と FP32 層を同じ `Sequential` に混在可能（[layers.md](layers.md)） |
-| LUT ネットワーク | DifferentiableLut（BN・2 値化）、AverageLut、RealToBinary、BinaryToReal を BinaryBrain4 と同じ数値仕様で CPU/CUDA 実装。BinaryBrain4 と数値比較済み |
+| LUT ネットワーク | DifferentiableLut（BN・2 値化）、AverageLut、RealToBinary（深さ方向変調を含む）、BinaryToReal を BinaryBrain4 と同じ数値仕様で CPU/CUDA 実装。BinaryBrain4 と数値比較済み（RealToBinary・ReLU の保存形式はバイト単位で一致） |
 | Convolution2d / MaxPooling / Sequential | BinaryBrain4 と同じコンテナ型 Convolution2d（`padding="valid"` / `"same"`、境界モード 5 種、`border_value`。BinaryBrain4 の stride ≥ 2 の backward などの不具合は直した実装。[binarybrain4-issues.md](binarybrain4-issues.md) の 14〜16）。MaxPooling は FP32 型・BIT 型の backward を `fw_dtype` で切り替え。CPU/CUDA |
-| DenseAffine / ReLU | CPU/CUDA。DenseAffine の初期化方式は BinaryBrain4 と同じ（乱数系列は異なる） |
+| DenseAffine / ReLU | CPU/CUDA。DenseAffine の初期化方式は BinaryBrain4 と同じ（乱数系列は異なる）。`ReLU(bin_dtype=BIT)` と `binary` コマンドによる 2 値化、BIT 入力の `±1` 展開も BinaryBrain4 と同じ。Cifar10DenseCnn 型の BIT ネットワークは同一パラメータで 1 ステップ学習後の出力まで BinaryBrain4 と一致 |
 | BatchNormalization / Binarize / HardTanh | CPU/CUDA。BinaryBrain4 と数値比較済み（BatchNormalization は相対誤差 1e-6 以下、Binarize・HardTanh は完全一致） |
 | UpSampling | BinaryBrain4 と同じ（`fill`、BIT）。CPU/CUDA。BinaryBrain4 と完全一致・保存形式も同一 |
 | Switcher / send_command | `Switcher`、`send_command`（`parameter_lock`、`switch_model`、`binary` など）、`name=`、Sequential のサブクラス化。Switcher の保存形式は BinaryBrain4 と同一。`parameter_lock` 時の forward は完全一致、backward は相対 1e-5（加算順序） |
 | Sigmoid / Softmax / AveragePooling / Reshape | CPU（CUDA 入力は host で計算） |
 | OptimizerAdam | BinaryBrain4 の更新式。host パラメータは CPU、device パラメータは CUDA で更新 |
 | Loss / Metrics | `LossSoftmaxCrossEntropy`、`LossMeanSquaredError`（`reduction`）、`LossSigmoidCrossEntropy`（CPU/CUDA）。`MetricsCategoricalAccuracy`、`MetricsBinaryCategoricalAccuracy`、`MetricsMeanSquaredError`（`get_metrics_string()` 付き）。BinaryBrain4 と数値比較済み（CPU は完全一致） |
-| データローダ | MNIST IDX / gzip IDX の Rust/Python 読み込みを実装 |
+| データローダ | MNIST IDX / gzip IDX の Rust/Python 読み込みを実装。CIFAR-10 はサンプル（`examples/cifar10_data.py`、バイナリ版）で読み込む |
 | Python / NumPy | PyO3/maturin と NumPy 変換。`bb.DType` は BinaryBrain4 と同じ値 |
 | BinaryLut | 推論用 LUT（N=1〜6）。`import_layer` / `from_sparse_model` のテーブルは BinaryBrain4 とバイト単位で一致。CPU/CUDA |
 | 保存・読み込み | BinaryBrain4 の `.bb_net` 形式（`save_networks` / `load_networks` / `dumps` / `loads`）。上記の全層で相互に読み書きでき、書き戻しはバイト単位で一致（[fpga.md](fpga.md)） |

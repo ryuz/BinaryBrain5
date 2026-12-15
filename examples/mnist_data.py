@@ -123,14 +123,17 @@ def add_common_arguments(parser, *, epochs: int, batch_size: int = 64) -> None:
                         help="load the newest network under --save-path before training")
 
 
-def fit(net, args) -> list[float]:
+def fit(net, args, dataset=None) -> list[float]:
     """BinaryBrain4 notebook style training loop (softmax cross entropy,
-    categorical accuracy, Adam). Returns the test accuracy of every epoch."""
+    categorical accuracy, Adam). Returns the test accuracy of every epoch.
+
+    ``dataset(data_path)`` returns ``(train_x, train_t, test_x, test_t)``
+    (default: :func:`load_mnist`)."""
     import time
 
     host_only = check_device(args.device)
     print(f"device={args.device}", flush=True)
-    train_x, train_t, test_x, test_t = load_mnist(args.data_path)
+    train_x, train_t, test_x, test_t = (dataset or load_mnist)(args.data_path)
     limit = args.smoke_samples if args.smoke else None
     rng = np.random.default_rng(args.seed)
 
