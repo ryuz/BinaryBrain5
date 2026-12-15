@@ -48,8 +48,30 @@ pub struct DifferentiableLut {
     saved_input: Option<FrameBuffer>,
     /// Binary mode: input patterns of the last training forward.
     saved_patterns: Option<SavedPatterns>,
+    /// Binary mode: per node and pattern LUT outputs of the last training
+    /// forward (W does not change before the matching backward).
+    saved_table: Option<Vec<f32>>,
     #[cfg(feature = "cuda")]
     device_table: Option<super::device::DeviceArray>,
+    /// Binary mode on the GPU: parameters and statistics live on the device
+    /// (the host copies are stale while this is set).
+    #[cfg(feature = "cuda")]
+    device: Option<DeviceState>,
+}
+
+/// Device resident state of a binary mode layer running on the GPU.
+#[cfg(feature = "cuda")]
+struct DeviceState {
+    w: super::device::DeviceArray,
+    dw: super::device::DeviceArray,
+    running_mean: super::device::DeviceArray,
+    running_var: super::device::DeviceArray,
+    mean: super::device::DeviceArray,
+    rstd: super::device::DeviceArray,
+    /// `[node][64]` LUT output, output bit and backward mask of every pattern.
+    table: super::device::DeviceArray,
+    bits: super::device::DeviceArray,
+    mask: super::device::DeviceArray,
 }
 
 /// Input patterns kept from the training forward for the backward pass.
@@ -91,6 +113,9 @@ impl DifferentiableLut {
             clamp_pending: false,
             saved_input: None,
             saved_patterns: None,
+            saved_table: None,
+            #[cfg(feature = "cuda")]
+            device: None,
             #[cfg(feature = "cuda")]
             device_table: None,
         })
@@ -161,12 +186,18 @@ impl DifferentiableLut {
         1 << self.n
     }
 
-    /// LUT entries, `[output_node][2^n]`.
-    pub fn w(&self) -> &[f32] {
-        &self.w
+    /// LUT entries, `[output_node][2^n]` (read back from the GPU when the
+    /// layer runs there).
+    pub fn w(&self) -> Result<Vec<f32>, LayerError> {
+        #[cfg(feature = "cuda")]
+        if let Some(device) = &self.device {
+            return device.w.to_vec(self.w.len());
+        }
+        Ok(self.w.clone())
     }
 
     pub fn set_w(&mut self, w: &[f32]) -> Result<(), LayerError> {
+        self.pull_to_host()?;
         if w.len() != self.w.len() {
             return Err(LayerError::ShapeMismatch {
                 expected: vec![self.w.len()],
@@ -174,12 +205,18 @@ impl DifferentiableLut {
             });
         }
         self.w.copy_from_slice(w);
+        // Backward recomputes the pattern table from the new W, as BinaryBrain4.
+        self.saved_table = None;
         Ok(())
     }
 
     /// Accumulated gradients of [`Self::w`].
-    pub fn dw(&self) -> &[f32] {
-        &self.dw
+    pub fn dw(&self) -> Result<Vec<f32>, LayerError> {
+        #[cfg(feature = "cuda")]
+        if let Some(device) = &self.device {
+            return device.dw.to_vec(self.dw.len());
+        }
+        Ok(self.dw.clone())
     }
 
     /// Input node of `(output_node, input_index)`.
@@ -210,15 +247,61 @@ impl DifferentiableLut {
         Ok(())
     }
 
-    pub fn running_mean(&self) -> &[f32] {
-        &self.running_mean
+    pub fn running_mean(&self) -> Result<Vec<f32>, LayerError> {
+        #[cfg(feature = "cuda")]
+        if let Some(device) = &self.device {
+            return device.running_mean.to_vec(self.running_mean.len());
+        }
+        Ok(self.running_mean.clone())
     }
 
-    pub fn running_var(&self) -> &[f32] {
-        &self.running_var
+    pub fn running_var(&self) -> Result<Vec<f32>, LayerError> {
+        #[cfg(feature = "cuda")]
+        if let Some(device) = &self.device {
+            return device.running_var.to_vec(self.running_var.len());
+        }
+        Ok(self.running_var.clone())
+    }
+
+    /// Moves the device resident state back to the host (no-op without it).
+    fn pull_to_host(&mut self) -> Result<(), LayerError> {
+        #[cfg(feature = "cuda")]
+        if let Some(device) = self.device.take() {
+            let nodes = self.output_node_size();
+            self.w = device.w.to_vec(self.w.len())?;
+            self.dw = device.dw.to_vec(self.dw.len())?;
+            self.running_mean = device.running_mean.to_vec(nodes)?;
+            self.running_var = device.running_var.to_vec(nodes)?;
+            self.mean = device.mean.to_vec(nodes)?;
+            self.rstd = device.rstd.to_vec(nodes)?;
+            // A pending backward would need the device patterns.
+            self.saved_patterns = None;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "cuda")]
+    fn ensure_device(&mut self) -> Result<(), LayerError> {
+        use super::device::DeviceArray;
+        if self.device.is_none() {
+            let nodes = self.output_node_size();
+            self.device = Some(DeviceState {
+                w: DeviceArray::from_slice(&self.w)?,
+                dw: DeviceArray::from_slice(&self.dw)?,
+                running_mean: DeviceArray::from_slice(&self.running_mean)?,
+                running_var: DeviceArray::from_slice(&self.running_var)?,
+                mean: DeviceArray::from_slice(&self.mean)?,
+                rstd: DeviceArray::from_slice(&self.rstd)?,
+                table: DeviceArray::new(nodes * 64 * 4)?,
+                bits: DeviceArray::new(nodes * 64 * 4)?,
+                mask: DeviceArray::new(nodes * 64)?,
+            });
+        }
+        Ok(())
     }
 
     pub fn set_running_stats(&mut self, mean: &[f32], var: &[f32]) -> Result<(), LayerError> {
+        self.pull_to_host()?;
         if mean.len() != self.running_mean.len() || var.len() != self.running_var.len() {
             return Err(LayerError::ShapeMismatch {
                 expected: vec![self.running_mean.len()],
@@ -238,6 +321,11 @@ impl DifferentiableLut {
     }
 
     fn clamp_if_pending(&mut self) {
+        #[cfg(feature = "cuda")]
+        if self.device.is_some() {
+            // Clamped by the device forward kernel.
+            return;
+        }
         if self.clamp_pending {
             for value in &mut self.w {
                 *value = value.clamp(0.0, 1.0);
@@ -262,40 +350,59 @@ impl DifferentiableLut {
         let size = self.table_size();
         let (lo, hi) = self.binary_levels();
         let nodes = self.output_node_size();
+        let f = |pattern: usize, k: usize, j: usize| {
+            let x = if (pattern >> j) & 1 == 1 { hi } else { lo };
+            if (k >> j) & 1 == 1 { x } else { 1.0 - x }
+        };
+        // The factors depend only on (k, pattern), not on the node: for N = 6
+        // y = sum_k (W[k] * a[k][p]) * b[k][p] with a = x5x4 * x3x2 and
+        // b = x1x0, which is exactly BinaryBrain4's operation order. The
+        // inner loop over patterns vectorizes.
+        let mut a = vec![1.0f32; size * size];
+        let mut b = vec![1.0f32; size * size];
+        for k in 0..size {
+            for pattern in 0..size {
+                let index = k * size + pattern;
+                if n == 6 {
+                    let x0 = f(pattern, k, 1) * f(pattern, k, 0);
+                    let x1 = f(pattern, k, 3) * f(pattern, k, 2);
+                    let x2 = f(pattern, k, 5) * f(pattern, k, 4);
+                    a[index] = x2 * x1;
+                    b[index] = x0;
+                }
+            }
+        }
         let mut table = vec![0.0f32; nodes * size];
         let out = SharedMut(table.as_mut_ptr());
         let w_all = &self.w;
+        let (a, b) = (&a, &b);
         for_item_ranges(nodes, |range| {
+            let mut acc = [0.0f32; 64];
             for node in range {
                 let w = &w_all[node * size..(node + 1) * size];
-                for pattern in 0..size {
-                    let xp = |j: usize| if (pattern >> j) & 1 == 1 { hi } else { lo };
-                    let f = |k: usize, j: usize| {
-                        if (k >> j) & 1 == 1 {
-                            xp(j)
-                        } else {
-                            1.0 - xp(j)
-                        }
-                    };
-                    let mut acc = 0.0f32;
-                    if n == 6 {
-                        for (k, &weight) in w.iter().enumerate() {
-                            let x0 = f(k, 1) * f(k, 0);
-                            let x1 = f(k, 3) * f(k, 2);
-                            let x2 = f(k, 5) * f(k, 4);
-                            acc += weight * (x2 * x1) * x0;
-                        }
-                    } else {
-                        for (k, &weight) in w.iter().enumerate() {
-                            let mut value = weight;
-                            for j in 0..n {
-                                value *= f(k, j);
-                            }
-                            acc += value;
+                acc[..size].fill(0.0);
+                if n == 6 {
+                    for (k, &weight) in w.iter().enumerate() {
+                        let (ak, bk) = (&a[k * size..(k + 1) * size], &b[k * size..(k + 1) * size]);
+                        for p in 0..size {
+                            acc[p] += (weight * ak[p]) * bk[p];
                         }
                     }
+                } else {
+                    // Generic order: W[k] * x0 * x1 * ...
+                    for (k, &weight) in w.iter().enumerate() {
+                        for (p, value) in acc.iter_mut().take(size).enumerate() {
+                            let mut term = weight;
+                            for j in 0..n {
+                                term *= f(p, k, j);
+                            }
+                            *value += term;
+                        }
+                    }
+                }
+                for (p, &value) in acc.iter().take(size).enumerate() {
                     // SAFETY: each worker writes its own nodes.
-                    unsafe { out.write(node * size + pattern, acc) };
+                    unsafe { out.write(node * size + p, value) };
                 }
             }
         });
@@ -442,6 +549,7 @@ impl DifferentiableLut {
         })?;
         if train {
             self.saved_patterns = Some(SavedPatterns::Host(patterns));
+            self.saved_table = Some(table);
         }
         Ok(output)
     }
@@ -455,11 +563,10 @@ impl DifferentiableLut {
         use super::device::{DeviceArray, check};
         use crate::cuda::kernels::lut as k;
         let nodes = self.output_node_size();
-        let size = self.table_size();
         let frames = input.frame_size();
-        let table = self.pattern_outputs();
-        let patterns = DeviceArray::new(nodes * frames)?;
+        self.ensure_device()?;
         let input_table = self.device_table()?;
+        let patterns = DeviceArray::new(nodes * frames)?;
         let (x, x_stride) = input.f32_device_ptr()?;
         check(unsafe {
             k::bb5_lut_patterns(
@@ -473,28 +580,55 @@ impl DifferentiableLut {
             )
         })?;
         let counts = if train && self.batch_norm {
-            let counts_device = DeviceArray::new(nodes * 64 * 4)?;
+            let counts = DeviceArray::new(nodes * 64 * 4)?;
             check(unsafe {
                 k::bb5_lut_pattern_counts(
                     patterns.ptr()?,
                     nodes as u64,
                     frames as u64,
-                    counts_device.mut_ptr()?,
+                    counts.mut_ptr()?,
                 )
             })?;
-            let counts64: Vec<u32> = counts_device.to_vec(nodes * 64)?;
-            Some(compact_counts(&counts64, nodes, size))
+            Some(counts)
         } else {
             None
         };
-        let out_bits = self.output_bits(&table, counts.as_deref(), frames, train);
-        let values = DeviceArray::from_slice(&expand_patterns(&out_bits, nodes, size))?;
+        let clamp = std::mem::take(&mut self.clamp_pending);
+        let (lo, hi) = self.binary_levels();
+        let device = self.device.as_ref().expect("device state");
+        check(unsafe {
+            k::bb5_lut_node_forward(
+                device.w.mut_ptr_keep()?,
+                match &counts {
+                    Some(counts) => counts.ptr()?,
+                    None => std::ptr::null(),
+                },
+                device.table.mut_ptr_keep()?,
+                device.mean.mut_ptr_keep()?,
+                device.rstd.mut_ptr_keep()?,
+                device.running_mean.mut_ptr_keep()?,
+                device.running_var.mut_ptr_keep()?,
+                device.bits.mut_ptr_keep()?,
+                device.mask.mut_ptr_keep()?,
+                nodes as u64,
+                self.n as i32,
+                i32::from(self.batch_norm),
+                i32::from(train),
+                i32::from(clamp),
+                lo,
+                hi,
+                self.momentum,
+                self.gamma,
+                self.beta,
+                frames as u64,
+            )
+        })?;
         let output = super::device::device_buffer(frames, &self.output_shape)?;
         let (y, y_stride) = output.f32_device_mut_ptr(true)?;
         check(unsafe {
             k::bb5_lut_lookup(
                 patterns.ptr()?,
-                values.ptr()?,
+                device.bits.ptr()?,
                 y,
                 y_stride as u64,
                 nodes as u64,
@@ -598,7 +732,17 @@ impl DifferentiableLut {
         let nodes = self.output_node_size();
         let size = self.table_size();
         let frames = input.frame_size();
-        let table = self.pattern_outputs();
+        #[cfg(feature = "cuda")]
+        if let Some(SavedPatterns::Device(_)) = &self.saved_patterns {
+            let Some(SavedPatterns::Device(patterns)) = self.saved_patterns.take() else {
+                unreachable!("checked above");
+            };
+            return self.backward_binary_device(patterns, grad_output, frames);
+        }
+        let table = match self.saved_table.take() {
+            Some(table) if table.len() == nodes * size => table,
+            _ => self.pattern_outputs(),
+        };
 
         // Hard-tanh mask of every node and pattern.
         let mut mask = vec![true; nodes * size];
@@ -615,10 +759,6 @@ impl DifferentiableLut {
         }
 
         let saved = self.saved_patterns.take();
-        #[cfg(feature = "cuda")]
-        if let Some(SavedPatterns::Device(patterns)) = saved {
-            return self.backward_binary_device(patterns, grad_output, &table, &mask, frames);
-        }
         let patterns = match saved {
             Some(SavedPatterns::Host(patterns)) if patterns.len() == nodes * frames => patterns,
             _ => self.compute_patterns(input)?,
@@ -701,61 +841,64 @@ impl DifferentiableLut {
         &mut self,
         patterns: super::device::DeviceArray,
         grad_output: &FrameBuffer,
-        table: &[f32],
-        mask: &[bool],
         frames: usize,
     ) -> Result<FrameBuffer, LayerError> {
         use super::device::{DeviceArray, check};
         use crate::cuda::kernels::lut as k;
         let n = self.n;
         let nodes = self.output_node_size();
-        let size = self.table_size();
-        let mask64: Vec<u8> = expand_patterns(
-            &mask.iter().map(|&m| m as u8).collect::<Vec<u8>>(),
-            nodes,
-            size,
-        );
-        let mask_device = DeviceArray::from_slice(&mask64)?;
+        let input_table = self.device_table()?;
+        let (lo, hi) = self.binary_levels();
+        let device = self
+            .device
+            .as_ref()
+            .ok_or(LayerError::NoForwardState("DifferentiableLut"))?;
         let (dy, dy_stride) = grad_output.f32_device_ptr()?;
-        let counts_device = DeviceArray::new(nodes * 64 * 4)?;
-        let sums_device = DeviceArray::new(nodes * 64 * 4)?;
+        let counts = DeviceArray::new(nodes * 64 * 4)?;
+        let sums = DeviceArray::new(nodes * 64 * 4)?;
         check(unsafe {
             k::bb5_lut_pattern_counts(
                 patterns.ptr()?,
                 nodes as u64,
                 frames as u64,
-                counts_device.mut_ptr()?,
+                counts.mut_ptr()?,
             )
         })?;
         check(unsafe {
             k::bb5_lut_grad_sums(
                 patterns.ptr()?,
-                mask_device.ptr()?,
+                device.mask.ptr()?,
                 dy,
                 dy_stride as u64,
                 nodes as u64,
                 frames as u64,
-                sums_device.mut_ptr()?,
+                sums.mut_ptr()?,
             )
         })?;
-        let counts = compact_counts(&counts_device.to_vec::<u32>(nodes * 64)?, nodes, size);
-        let sums32: Vec<f32> = sums_device.to_vec(nodes * 64)?;
-        let sums: Vec<f64> = compact(&sums32, nodes, size)
-            .into_iter()
-            .map(|v| v as f64)
-            .collect();
-
-        let (scale, offset, coefficients) =
-            self.binary_backward_terms(table, &counts, &sums, frames);
-        let offset_device = DeviceArray::from_slice(&expand_patterns(&offset, nodes, size))?;
-        let mut coefficients64 = vec![0.0f32; nodes * 64 * n];
-        for node in 0..nodes {
-            let src = &coefficients[node * size * n..(node + 1) * size * n];
-            coefficients64[node * 64 * n..node * 64 * n + size * n].copy_from_slice(src);
-        }
-        let coefficients_device = DeviceArray::from_slice(&coefficients64)?;
-        let scale_device = DeviceArray::from_slice(&scale)?;
-        let input_table = self.device_table()?;
+        let scale = DeviceArray::new(nodes * 4)?;
+        let offset = DeviceArray::new(nodes * 64 * 4)?;
+        let coefficients = DeviceArray::new(nodes * 64 * n * 4)?;
+        check(unsafe {
+            k::bb5_lut_node_backward(
+                device.w.ptr()?,
+                device.table.ptr()?,
+                device.mean.ptr()?,
+                device.rstd.ptr()?,
+                counts.ptr()?,
+                sums.ptr()?,
+                device.dw.mut_ptr_keep()?,
+                scale.mut_ptr()?,
+                offset.mut_ptr()?,
+                coefficients.mut_ptr()?,
+                nodes as u64,
+                n as i32,
+                i32::from(self.batch_norm),
+                lo,
+                hi,
+                self.gamma,
+                frames as u64,
+            )
+        })?;
         let grad_input = super::device::device_buffer(frames, &self.input_shape)?;
         let (dx, dx_stride) = grad_input.f32_device_mut_ptr(true)?;
         check(unsafe {
@@ -765,10 +908,10 @@ impl DifferentiableLut {
                 dy_stride as u64,
                 input_table,
                 n as i32,
-                scale_device.ptr()?,
-                offset_device.ptr()?,
-                mask_device.ptr()?,
-                coefficients_device.ptr()?,
+                scale.ptr()?,
+                offset.ptr()?,
+                device.mask.ptr()?,
+                coefficients.ptr()?,
                 dx,
                 dx_stride as u64,
                 node_size(&self.input_shape) as u64,
@@ -942,6 +1085,7 @@ impl Layer for DifferentiableLut {
         #[cfg(feature = "cuda")]
         {
             self.device_table = None;
+            self.device = None;
         }
         self.w = (0..nodes * size)
             .map(|_| rng.normal(0.5, 0.01) as f32)
@@ -957,6 +1101,10 @@ impl Layer for DifferentiableLut {
     fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LayerError> {
         require_f32(input)?;
         self.ensure_input_shape(input)?;
+        #[cfg(feature = "cuda")]
+        if !(self.binary_mode && super::device::use_device(input)) {
+            self.pull_to_host()?;
+        }
         self.clamp_if_pending();
         let output = if self.binary_mode {
             self.forward_binary(input, train)?
@@ -993,6 +1141,17 @@ impl Layer for DifferentiableLut {
     }
 
     fn visit_parameters(&mut self, visitor: &mut dyn FnMut(super::Parameter<'_>)) {
+        #[cfg(feature = "cuda")]
+        if let Some(device) = &self.device {
+            if let (Ok(value), Ok(grad)) = (device.w.mut_ptr_keep(), device.dw.mut_ptr_keep()) {
+                visitor(super::Parameter::Device {
+                    value,
+                    grad,
+                    len: self.w.len(),
+                });
+            }
+            return;
+        }
         visitor(super::Parameter::Host {
             value: &mut self.w,
             grad: &mut self.dw,
@@ -1109,29 +1268,34 @@ fn derivative_transform(values: &mut [f32], n: usize, i: usize, lo: f32, hi: f32
     }
 }
 
-/// `[node][size]` -> `[node][64]` (device kernels index patterns by 64).
-#[cfg(feature = "cuda")]
-fn expand_patterns<T: Copy + Default>(values: &[T], nodes: usize, size: usize) -> Vec<T> {
-    let mut expanded = vec![T::default(); nodes * 64];
-    for node in 0..nodes {
-        expanded[node * 64..node * 64 + size]
-            .copy_from_slice(&values[node * size..(node + 1) * size]);
+#[cfg(test)]
+mod pattern_table_tests {
+    use super::*;
+
+    /// The vectorized pattern table is bit-identical to BinaryBrain4's CUDA
+    /// operation order `(W[k] * (x5x4 * x3x2)) * x1x0`, accumulated in `k`.
+    #[test]
+    fn pattern_outputs_match_binarybrain4_operation_order() {
+        let mut layer = DifferentiableLut::new(vec![37]).unwrap();
+        layer.set_input_shape(&[50]).unwrap();
+        let mut rng = Rng::new(3);
+        let w: Vec<f32> = (0..37 * 64).map(|_| rng.next_f64() as f32).collect();
+        layer.set_w(&w).unwrap();
+        let table = layer.pattern_outputs();
+        let (lo, hi) = layer.binary_levels();
+        for node in 0..37 {
+            for pattern in 0..64 {
+                let x = |j: usize| if (pattern >> j) & 1 == 1 { hi } else { lo };
+                let f = |k: usize, j: usize| if (k >> j) & 1 == 1 { x(j) } else { 1.0 - x(j) };
+                let mut acc = 0.0f32;
+                for k in 0..64 {
+                    let x0 = f(k, 1) * f(k, 0);
+                    let x1 = f(k, 3) * f(k, 2);
+                    let x2 = f(k, 5) * f(k, 4);
+                    acc += w[node * 64 + k] * (x2 * x1) * x0;
+                }
+                assert_eq!(table[node * 64 + pattern].to_bits(), acc.to_bits());
+            }
+        }
     }
-    expanded
-}
-
-/// `[node][64]` -> `[node][size]`.
-#[cfg(feature = "cuda")]
-fn compact<T: Copy>(values: &[T], nodes: usize, size: usize) -> Vec<T> {
-    (0..nodes)
-        .flat_map(|node| values[node * 64..node * 64 + size].iter().copied())
-        .collect()
-}
-
-#[cfg(feature = "cuda")]
-fn compact_counts(values: &[u32], nodes: usize, size: usize) -> Vec<u64> {
-    compact(values, nodes, size)
-        .into_iter()
-        .map(u64::from)
-        .collect()
 }

@@ -397,11 +397,11 @@ impl DenseAffine {
             self.ensure_device_state()?;
             let weights = self.weights_device.as_ref().unwrap();
             let bias = self.bias_device.as_ref().unwrap();
-            let output = output_buffer(
+            let output = FrameBuffer::new(
                 input.frame_size(),
-                self.output_size,
-                vec![0.0; input.frame_size() * self.output_size],
-                true,
+                vec![self.output_size],
+                DType::F32,
+                false,
             )?;
             let code = input.with_f32_device_ptr(|input_ptr, input_stride| {
                 output.with_f32_device_mut_ptr(|output_ptr, output_stride| {
@@ -484,12 +484,8 @@ impl DenseAffine {
         #[cfg(feature = "cuda")]
         if input.is_device_available() && gradient.is_device_available() {
             let weights = self.weights_device.as_ref().unwrap();
-            let output_gradient = output_buffer(
-                input.frame_size(),
-                self.input_size,
-                vec![0.0; input.frame_size() * self.input_size],
-                true,
-            )?;
+            let output_gradient =
+                FrameBuffer::new(input.frame_size(), vec![self.input_size], DType::F32, false)?;
             let grad_weights = self.grad_weights_device.as_ref().unwrap();
             let grad_bias = self.grad_bias_device.as_ref().unwrap();
             let code = input.with_f32_device_ptr(|input_ptr, input_stride| {

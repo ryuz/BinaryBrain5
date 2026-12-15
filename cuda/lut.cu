@@ -108,6 +108,209 @@ __global__ void lut_backward_input_kernel(
 }
 
 // ---------------------------------------------------------------------------
+// DifferentiableLut: per node work (one block of 64 threads per node).
+// Compiled with --fmad=false: the float operation order is the host's
+// (DifferentiableLut::pattern_outputs / output_bits / binary_backward_terms).
+// ---------------------------------------------------------------------------
+
+struct LutNodeParams {
+    int n;
+    int batch_norm;
+    int train;
+    int clamp;
+    float lo, hi;
+    float momentum, gamma, beta;
+    u64 frames;
+};
+
+__device__ inline float lut_factor(int pattern, int k, int j, float lo, float hi)
+{
+    const float x = ((pattern >> j) & 1) ? hi : lo;
+    return ((k >> j) & 1) ? x : 1.0f - x;
+}
+
+__global__ void lut_node_forward_kernel(
+    float* w, const unsigned int* counts, float* table, float* mean, float* rstd,
+    float* running_mean, float* running_var, float* bits, uint8_t* mask, LutNodeParams prm)
+{
+    __shared__ float sw[64];
+    __shared__ float st[64];
+    __shared__ float s_mean, s_rstd;
+    const u64 node = blockIdx.x;
+    const int p = threadIdx.x;
+    const int size = 1 << prm.n;
+    if (p < size) {
+        float v = w[node * size + p];
+        if (prm.clamp) {
+            v = fminf(fmaxf(v, 0.0f), 1.0f);
+            w[node * size + p] = v;
+        }
+        sw[p] = v;
+    }
+    __syncthreads();
+    if (p < size) {
+        float acc = 0.0f;
+        for (int k = 0; k < size; ++k) {
+            if (prm.n == 6) {
+                const float x0 = lut_factor(p, k, 1, prm.lo, prm.hi) * lut_factor(p, k, 0, prm.lo, prm.hi);
+                const float x1 = lut_factor(p, k, 3, prm.lo, prm.hi) * lut_factor(p, k, 2, prm.lo, prm.hi);
+                const float x2 = lut_factor(p, k, 5, prm.lo, prm.hi) * lut_factor(p, k, 4, prm.lo, prm.hi);
+                acc += (sw[k] * (x2 * x1)) * x0;
+            } else {
+                float term = sw[k];
+                for (int j = 0; j < prm.n; ++j) term *= lut_factor(p, k, j, prm.lo, prm.hi);
+                acc += term;
+            }
+        }
+        st[p] = acc;
+        table[node * 64 + p] = acc;
+    }
+    __syncthreads();
+    if (p == 0 && prm.batch_norm) {
+        float m, r;
+        if (prm.train) {
+            double s1 = 0.0, s2 = 0.0;
+            for (int q = 0; q < size; ++q) {
+                const double count = static_cast<double>(counts[node * 64 + q]);
+                const double y = static_cast<double>(st[q]);
+                s1 += count * y;
+                s2 += count * y * y;
+            }
+            const float reciprocal = 1.0f / static_cast<float>(prm.frames);
+            m = static_cast<float>(s1) * reciprocal;
+            const float var = fmaxf(static_cast<float>(s2) * reciprocal - m * m, 1.0e-5f);
+            r = 1.0f / sqrtf(var);
+            mean[node] = m;
+            rstd[node] = r;
+            running_mean[node] = running_mean[node] * prm.momentum + m * (1.0f - prm.momentum);
+            running_var[node] = running_var[node] * prm.momentum + var * (1.0f - prm.momentum);
+        } else {
+            m = running_mean[node];
+            r = 1.0f / sqrtf(running_var[node]);
+        }
+        s_mean = m;
+        s_rstd = r;
+    }
+    __syncthreads();
+    if (p < 64) {
+        float bit = 0.0f;
+        uint8_t keep = 1;
+        if (p < size) {
+            if (prm.batch_norm) {
+                float y = (st[p] - s_mean) * s_rstd;
+                y = y * prm.gamma + prm.beta;
+                bit = y > 0.5f ? 1.0f : 0.0f;
+                // Hard-tanh mask with the batch statistics (backward).
+                const float t = (st[p] - s_mean) * s_rstd * prm.gamma + prm.beta;
+                keep = (t > 0.0f && t < 1.0f) ? 1 : 0;
+            } else {
+                bit = st[p] > 0.5f ? 1.0f : 0.0f;
+            }
+        }
+        bits[node * 64 + p] = bit;
+        mask[node * 64 + p] = keep;
+    }
+}
+
+__global__ void lut_node_backward_kernel(
+    const float* w, const float* table, const float* mean, const float* rstd,
+    const unsigned int* counts, const float* sums, float* dw, float* scale, float* offset,
+    float* coefficients, LutNodeParams prm)
+{
+    __shared__ double g[64];
+    __shared__ float work[64];
+    __shared__ float s_dmean, s_dvar, s_scale;
+    const u64 node = blockIdx.x;
+    const int p = threadIdx.x;
+    const int n = prm.n;
+    const int size = 1 << n;
+    const float reciprocal = 1.0f / static_cast<float>(prm.frames);
+    if (p == 0) {
+        if (prm.batch_norm) {
+            const float m = mean[node], r = rstd[node];
+            double dstd = 0.0, dmeanx = 0.0;
+            for (int q = 0; q < size; ++q) {
+                const double s = static_cast<double>(sums[node * 64 + q]);
+                const double xc = static_cast<double>(table[node * 64 + q] - m);
+                dstd -= static_cast<double>(prm.gamma) * s * xc * static_cast<double>(r * r);
+                dmeanx -= static_cast<double>(prm.gamma) * s * static_cast<double>(r);
+            }
+            const float dvar = static_cast<float>(dstd * static_cast<double>(r));
+            s_dvar = dvar;
+            s_dmean = (static_cast<float>(dmeanx) - m * dvar) * reciprocal;
+            s_scale = prm.gamma * r;
+        } else {
+            s_dvar = 0.0f;
+            s_dmean = 0.0f;
+            s_scale = 1.0f;
+        }
+        scale[node] = s_scale;
+    }
+    __syncthreads();
+    if (p < size) {
+        const u64 index = node * 64 + p;
+        const float off = prm.batch_norm
+            ? s_dmean + table[index] * s_dvar * reciprocal
+            : 0.0f;
+        offset[index] = off;
+        g[p] = static_cast<double>(s_scale) * static_cast<double>(sums[index])
+             + static_cast<double>(counts[index]) * static_cast<double>(off);
+    } else if (p < 64) {
+        offset[node * 64 + p] = 0.0f;
+    }
+    __syncthreads();
+    // dW: transposed multilinear transform (same pair updates as the host).
+    const double lo = prm.lo, hi = prm.hi;
+    for (int j = 0; j < n; ++j) {
+        const int half = 1 << j;
+        double a = 0.0, b = 0.0;
+        int t = -1;
+        if (p < size / 2) {
+            t = (p / half) * 2 * half + (p % half);
+            a = g[t];
+            b = g[t + half];
+        }
+        __syncthreads();
+        if (t >= 0) {
+            g[t] = (1.0 - lo) * a + (1.0 - hi) * b;
+            g[t + half] = lo * a + hi * b;
+        }
+        __syncthreads();
+    }
+    if (p < size) dw[node * size + p] += static_cast<float>(g[p]);
+    // dLUT/dx_i at every pattern: derivative transform of W.
+    const float flo = prm.lo, fhi = prm.hi;
+    for (int i = 0; i < n; ++i) {
+        if (p < size) work[p] = w[node * size + p];
+        __syncthreads();
+        for (int j = 0; j < n; ++j) {
+            const int half = 1 << j;
+            float a = 0.0f, b = 0.0f;
+            int t = -1;
+            if (p < size / 2) {
+                t = (p / half) * 2 * half + (p % half);
+                a = work[t];
+                b = work[t + half];
+            }
+            __syncthreads();
+            if (t >= 0) {
+                if (j == i) {
+                    const float d = b - a;
+                    work[t] = d;
+                    work[t + half] = d;
+                } else {
+                    work[t] = (1.0f - flo) * a + flo * b;
+                    work[t + half] = (1.0f - fhi) * a + fhi * b;
+                }
+            }
+            __syncthreads();
+        }
+        if (p < size) coefficients[(node * 64 + p) * n + i] = work[p];
+        __syncthreads();
+    }
+}
+
+// ---------------------------------------------------------------------------
 // AverageLut
 // ---------------------------------------------------------------------------
 
@@ -547,6 +750,30 @@ int bb5_lut_binary_to_real_backward(const float* dy, u64 dy_stride, float* dx, u
     if (nodes == 0 || frames == 0) return 0;
     binary_to_real_backward_kernel<<<grid_2d(frames, nodes), kThreads, 0, bb5_cuda_stream()>>>(
         dy, dy_stride, dx, dx_stride, frames, m);
+    return launch_status();
+}
+
+int bb5_lut_node_forward(float* w, const unsigned int* counts, float* table, float* mean,
+                         float* rstd, float* running_mean, float* running_var, float* bits,
+                         uint8_t* mask, u64 nodes, int n, int batch_norm, int train, int clamp,
+                         float lo, float hi, float momentum, float gamma, float beta, u64 frames)
+{
+    if (nodes == 0) return 0;
+    const LutNodeParams prm{n, batch_norm, train, clamp, lo, hi, momentum, gamma, beta, frames};
+    lut_node_forward_kernel<<<static_cast<unsigned>(nodes), 64, 0, bb5_cuda_stream()>>>(
+        w, counts, table, mean, rstd, running_mean, running_var, bits, mask, prm);
+    return launch_status();
+}
+
+int bb5_lut_node_backward(const float* w, const float* table, const float* mean,
+                          const float* rstd, const unsigned int* counts, const float* sums,
+                          float* dw, float* scale, float* offset, float* coefficients, u64 nodes,
+                          int n, int batch_norm, float lo, float hi, float gamma, u64 frames)
+{
+    if (nodes == 0) return 0;
+    const LutNodeParams prm{n, batch_norm, 1, 0, lo, hi, 0.0f, gamma, 0.0f, frames};
+    lut_node_backward_kernel<<<static_cast<unsigned>(nodes), 64, 0, bb5_cuda_stream()>>>(
+        w, table, mean, rstd, counts, sums, dw, scale, offset, coefficients, prm);
     return launch_status();
 }
 

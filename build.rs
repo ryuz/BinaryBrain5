@@ -7,6 +7,8 @@ fn main() {
         ] {
             if path.is_dir() {
                 println!("cargo:rustc-link-search=native={}", path.display());
+                // cuBLAS of the build toolkit may not be on the loader path.
+                println!("cargo:rustc-link-arg=-Wl,-rpath,{}", path.display());
             }
         }
 
@@ -55,8 +57,14 @@ fn compile_cuda_kernels(cuda_root: &std::path::Path) {
         let object = std::path::Path::new(&out_dir)
             .join(stem)
             .with_extension("o");
-        let status = std::process::Command::new(&nvcc)
-            .args(["-c", "-Xcompiler", "-fPIC"])
+        let mut command = std::process::Command::new(&nvcc);
+        command.args(["-c", "-Xcompiler", "-fPIC"]);
+        if stem == "lut" {
+            // The per node LUT kernels reproduce the host (and BinaryBrain4)
+            // float operation order bit for bit: no fused multiply-add.
+            command.arg("--fmad=false");
+        }
+        let status = command
             .arg(source)
             .arg("-o")
             .arg(&object)
@@ -84,5 +92,6 @@ fn compile_cuda_kernels(cuda_root: &std::path::Path) {
         std::path::Path::new(&out_dir).display()
     );
     println!("cargo:rustc-link-lib=static=bb5_cuda_kernels");
+    println!("cargo:rustc-link-lib=dylib=cublas");
     println!("cargo:rustc-link-lib=dylib=stdc++");
 }

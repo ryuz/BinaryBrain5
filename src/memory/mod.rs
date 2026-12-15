@@ -50,6 +50,10 @@ struct AlignedBytes {
     /// Start of the underlying allocation (`len + ALIGNMENT` bytes, 16-byte
     /// aligned), which `ptr` points into.
     base: NonNull<u8>,
+    /// False until the first host access: device-only buffers never touch
+    /// host memory (allocating and zeroing tens of MB per GPU layer call
+    /// dominated the FP32 CNN step time).
+    allocated: bool,
 }
 
 // The allocation is owned exclusively by MemoryState and is protected by its
@@ -57,13 +61,31 @@ struct AlignedBytes {
 unsafe impl Send for AlignedBytes {}
 
 impl AlignedBytes {
+    /// Zero bytes of `len`, allocated on the first [`Self::ensure`].
+    fn lazy(len: usize) -> Self {
+        Self {
+            ptr: NonNull::dangling(),
+            len,
+            base: NonNull::dangling(),
+            allocated: false,
+        }
+    }
+
+    fn is_allocated(&self) -> bool {
+        self.allocated || self.len == 0
+    }
+
+    /// Allocates the (zeroed) bytes if they are not allocated yet.
+    fn ensure(&mut self) -> Result<(), MemoryError> {
+        if !self.is_allocated() {
+            *self = Self::new_zeroed(self.len)?;
+        }
+        Ok(())
+    }
+
     fn new_zeroed(len: usize) -> Result<Self, MemoryError> {
         if len == 0 {
-            return Ok(Self {
-                ptr: NonNull::dangling(),
-                len,
-                base: NonNull::dangling(),
-            });
+            return Ok(Self::lazy(0));
         }
 
         // A zeroed allocation makes a newly-created Memory safe to inspect
@@ -82,7 +104,12 @@ impl AlignedBytes {
         let offset = base.as_ptr().align_offset(ALIGNMENT);
         // SAFETY: offset < ALIGNMENT and the allocation has len + ALIGNMENT bytes.
         let ptr = unsafe { NonNull::new_unchecked(base.as_ptr().add(offset)) };
-        Ok(Self { ptr, len, base })
+        Ok(Self {
+            ptr,
+            len,
+            base,
+            allocated: true,
+        })
     }
 
     fn layout(len: usize) -> Result<Layout, MemoryError> {
@@ -109,7 +136,7 @@ impl AlignedBytes {
 
 impl Drop for AlignedBytes {
     fn drop(&mut self) {
-        if self.len == 0 {
+        if !self.allocated {
             return;
         }
         let layout =
@@ -233,6 +260,7 @@ impl MemoryState {
                     operation: "cudaStreamSynchronize",
                 });
             }
+            self.host.ensure()?;
             let device = self
                 .device
                 .as_ref()
@@ -281,12 +309,17 @@ impl MemoryState {
             .device
             .as_ref()
             .ok_or(MemoryError::InvalidDevicePointer)?;
-        let code = unsafe {
-            cuda::bb5_cuda_memcpy_h2d(
-                device.as_raw().cast(),
-                self.host.ptr.as_ptr().cast(),
-                self.size as u64,
-            )
+        let code = if self.host.is_allocated() {
+            unsafe {
+                cuda::bb5_cuda_memcpy_h2d(
+                    device.as_raw().cast(),
+                    self.host.ptr.as_ptr().cast(),
+                    self.size as u64,
+                )
+            }
+        } else {
+            // Never written on the host: the content is all zero.
+            unsafe { cuda::bb5_cuda_memset(device.as_raw().cast(), 0, self.size as u64) }
         };
         if code != cuda::SUCCESS {
             return Err(MemoryError::Cuda {
@@ -314,7 +347,7 @@ impl Memory {
         let state = MemoryState {
             size,
             host_only,
-            host: AlignedBytes::new_zeroed(size)?,
+            host: AlignedBytes::lazy(size),
             freshness: if size == 0 {
                 Freshness::None
             } else {
@@ -346,6 +379,7 @@ impl Memory {
 
     pub fn lock(&self, new_buffer: bool) -> Result<HostGuard<'_>, MemoryError> {
         let mut state = self.lock_state()?;
+        state.host.ensure()?;
         if new_buffer {
             state.freshness = Freshness::None;
         } else {
@@ -359,6 +393,7 @@ impl Memory {
 
     pub fn lock_const(&self) -> Result<HostConstGuard<'_>, MemoryError> {
         let mut state = self.lock_state()?;
+        state.host.ensure()?;
         state.sync_device_to_host()?;
         Ok(HostConstGuard { state })
     }
@@ -435,7 +470,9 @@ impl Memory {
 
     pub fn fill_zero(&self) -> Result<(), MemoryError> {
         let mut state = self.lock_state()?;
-        state.host.as_mut_slice().fill(0);
+        if state.host.is_allocated() {
+            state.host.as_mut_slice().fill(0);
+        }
         #[cfg(feature = "cuda")]
         if self.device_available {
             if state.device.is_none() {
@@ -473,7 +510,9 @@ impl Memory {
             if state.device.is_none() {
                 state.device = Some(DeviceAllocation::new(state.size)?);
             }
-            if state.freshness.host_is_newer() {
+            if state.freshness.host_is_newer() && !state.host.is_allocated() {
+                state.sync_host_to_device()?;
+            } else if state.freshness.host_is_newer() {
                 let device = state
                     .device
                     .as_ref()
@@ -509,7 +548,7 @@ impl Memory {
 
     pub fn resize(&self, size: usize) -> Result<(), MemoryError> {
         let mut state = self.lock_state()?;
-        state.host = AlignedBytes::new_zeroed(size)?;
+        state.host = AlignedBytes::lazy(size);
         state.size = size;
         state.freshness = if size == 0 {
             Freshness::None

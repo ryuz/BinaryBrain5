@@ -42,19 +42,32 @@ BinaryBrain4（4.3.2、GPU）の値は同じネットワーク・同じデータ
 
 | サンプル | エポック | BinaryBrain5 テスト精度（各エポック） | BinaryBrain4 テスト精度 | 1 エポックの学習時間 B5 / B4 |
 |---|---|---|---|---|
-| `mnist_lut_cnn.py` | 8 | 0.947, 0.920, 0.953, 0.960, 0.969, 0.967, 0.964, 0.965 | 0.948, 0.966, 0.965, 0.971, 0.969, 0.964, 0.970, 0.969（記録） | 150〜164 s / 約 219 s |
-| `mnist_differentiable_lut_simple.py` | 4 | 0.874, 0.859, 0.885, 0.904 | 0.895, 0.858, 0.890, 0.890 | 41〜43 s / 5.3 s |
-| `mnist_dense.py` | 4 | 0.972, 0.973, 0.975, 0.977 | 0.972, 0.974, 0.976, 0.976 | 2.9 s / 5.2 s |
-| `mnist_dense_cnn.py` | 4 | 0.988, 0.987, 0.990, 0.990 | （速度のみ測定） | 約 205 s / 約 6 s（158 it/s） |
+| `mnist_lut_cnn.py` | 2 | 0.938, 0.941 | 0.948, 0.966, 0.965, 0.971, 0.969, 0.964, 0.970, 0.969（記録） | 101〜105 s / 約 219 s |
+| `mnist_differentiable_lut_simple.py` | 4 | 0.902, 0.858, 0.878, 0.901 | 0.895, 0.858, 0.890, 0.890 | 1.9〜3.2 s / 5.3 s |
+| `mnist_dense.py` | 4 | 0.972, 0.971, 0.976, 0.976 | 0.972, 0.974, 0.976, 0.976 | 0.5〜0.9 s / 5.2 s |
+| `mnist_dense_cnn.py` | 4 | 0.989, 0.988, 0.990, 0.991 | （速度のみ測定） | 3.3〜4.2 s / 約 6 s |
 
 精度はどのサンプルも BinaryBrain4 と同水準。LUT ネットワークのエポックごとの
 ばらつきは、Python 既定の `momentum=0.0` で推論用 BN 統計が最後のミニバッチ
 だけで決まるためで、BinaryBrain4 でも同じように揺れる。
 
-速度は、フレーム数が多い LUT-CNN と FP32 MLP では BinaryBrain4 より速いが、
-次の 2 つは大きく遅い（[known-issues.md](known-issues.md)）。
+速度はすべてのサンプルで BinaryBrain4 を上回る。ウォームアップ 5 ステップを
+除いた定常速度（ミニバッチ 64、Python から実行）は次の通り。BinaryBrain4 は
+同じネットワークを同じ方法で測定した値。
 
-- `mnist_differentiable_lut_simple.py`（1 ステップのフレーム数が 960 と少ない）:
-  約 8 倍遅い。原因は層ごとの固定オーバーヘッド（host 側の表計算、転送、同期）と推定（未計測）。
-- `mnist_dense_cnn.py`: 約 35 倍遅い。原因は `DenseAffine` の CUDA カーネルが素朴な実装であることと推定（未計測）
-  （GEMM の最適化なし）。im2col 後の行列積が大きい。
+| サンプル | BinaryBrain5 | BinaryBrain4 |
+|---|---|---|
+| `mnist_dense_cnn.py` | 332 it/s | 175 it/s |
+| `mnist_differentiable_lut_simple.py` | 558 it/s | 328 it/s |
+| `mnist_dense.py` | 2088 it/s | 177 it/s |
+| `mnist_lut_cnn.py` | 9.5 it/s | 4.27 it/s |
+
+以前は FP32 CNN が約 35 倍、LUT-MLP が約 8 倍遅かった。計測（nsys と層別
+タイマー）で判明した原因と対策は次の通り（詳細は [cuda.md](cuda.md)）。
+
+- FP32 CNN: デバイス上の FrameBuffer も host メモリをゼロクリアして確保して
+  いた（im2col バッファは数十 MB）。host 側を遅延確保に変更。あわせて
+  `DenseAffine` の素朴な CUDA カーネルを cuBLAS SGEMM に置換。
+- LUT-MLP: DifferentiableLut がステップごとに host でパターン表・BN 統計・
+  backward 係数を計算し転送していた。これらをノード単位の CUDA カーネルに移し、
+  W・dW・BN 統計をデバイスに常駐させた。

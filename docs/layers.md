@@ -205,6 +205,6 @@ train loss 1.5585 → 1.5039、1 エポックの学習時間 159〜173 s
 | 実装 | 学習速度 |
 |---|---|
 | BinaryBrain4 GPU（BIT 型） | 4.27 it/s |
-| BinaryBrain5 GPU | 約 5.1 it/s |
+| BinaryBrain5 GPU | 約 9.5 it/s（1 エポック 101〜105 s） |
 | BinaryBrain4 CPU（host_only） | 16 枚のミニバッチで forward 15.7 s / backward 302 s |
 | BinaryBrain5 CPU（6 コア） | 16 枚のミニバッチで forward 約 1 s / backward 約 1.6 s |

@@ -10,9 +10,5 @@
 - 実 CUDA デバイスでの全演算の数値一致試験は未完了。
 - Python API はクラス名と主な引数を BinaryBrain4 に合わせているが、完全互換ではない（[compatibility.md](compatibility.md)）。
 - `examples/framebuffer.ipynb` は既存の未追跡ファイルであり、構成変更では編集しない。
-- 速度が BinaryBrain4 を下回るケースがある（[samples.md](samples.md)）。
-  - FP32 CNN（`Convolution2d(DenseAffine)`）: `DenseAffine` の CUDA カーネルが
-    最適化されていないためと推定され、BinaryBrain4 より約 35 倍遅い。
-  - フレーム数の少ない LUT ネットワーク（LUT-MLP、960 フレーム/ステップ）:
-    約 8 倍遅い（層ごとの固定オーバーヘッドと推定）。フレーム数の多い LUT-CNN では
-    BinaryBrain4 より速い。
+- cuBLAS（CUDA 12.8 では `libcublas.so.12`）が実行時に必要。ビルド時の CUDA の
+  `lib64` を rpath に入れているため、別の環境に持ち出すと読み込めない場合がある。
