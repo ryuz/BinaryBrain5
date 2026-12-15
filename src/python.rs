@@ -14,6 +14,8 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyAny;
 
+mod lut;
+
 fn convert_error(error: impl std::fmt::Display) -> PyErr {
     PyValueError::new_err(error.to_string())
 }
@@ -376,6 +378,28 @@ impl PyFrameBuffer {
     fn to_numpy<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let mut shape = vec![self.inner.frame_size()];
         shape.extend_from_slice(self.inner.node_shape());
+        if self.inner.dtype() == DType::F32 {
+            // Fast path: transpose the node-major storage to frame-major bytes.
+            let frames = self.inner.frame_size();
+            let nodes = self.inner.node_size();
+            let bytes = self
+                .inner
+                .with_f32_host(|values, stride| {
+                    let mut bytes = Vec::with_capacity(frames * nodes * 4);
+                    for frame in 0..frames {
+                        for node in 0..nodes {
+                            bytes.extend_from_slice(&values[node * stride + frame].to_ne_bytes());
+                        }
+                    }
+                    bytes
+                })
+                .map_err(convert_error)?;
+            let numpy = PyModule::import(py, "numpy")?;
+            let array = numpy
+                .getattr("frombuffer")?
+                .call1((pyo3::types::PyBytes::new(py, &bytes), "float32"))?;
+            return array.call_method1("reshape", (shape,));
+        }
         values_to_numpy(
             py,
             self.inner.to_vec().map_err(convert_error)?,
@@ -1307,5 +1331,6 @@ fn binarybrain5(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyUpSampling>()?;
     m.add_class::<PyConvolution2d>()?;
     m.add_class::<PySequential>()?;
+    lut::register(m)?;
     Ok(())
 }

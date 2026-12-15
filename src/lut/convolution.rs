@@ -1,0 +1,293 @@
+//! BinaryBrain4 compatible `Convolution2d` container.
+//!
+//! The input node shape is `[channels, height, width]`. Each output pixel of
+//! each input frame becomes one frame of the sub network (im2col): frame
+//! `f * (oh * ow) + oy * ow + ox` with node shape `[channels, fh, fw]`
+//! (node `(c * fh + fy) * fw + fx`). The sub network output nodes become the
+//! output channels (col2im): output node shape `[out_channels, oh, ow]`.
+//! Only `"valid"` padding is supported, like BinaryBrain4's default.
+
+use super::differentiable_lut::zeroed;
+use super::parallel::{SharedMut, for_frame_ranges, map_ranges};
+use super::{Layer, LutError, node_size, require_f32};
+use crate::tensor::{DType, FrameBuffer};
+
+pub struct Convolution2d {
+    layer: Box<dyn Layer>,
+    filter_h: usize,
+    filter_w: usize,
+    stride_y: usize,
+    stride_x: usize,
+    input_shape: Vec<usize>,
+    output_channels: usize,
+    output_h: usize,
+    output_w: usize,
+    saved_frames: Option<usize>,
+}
+
+impl Convolution2d {
+    pub fn new(layer: Box<dyn Layer>, filter_h: usize, filter_w: usize) -> Result<Self, LutError> {
+        Self::with_stride(layer, filter_h, filter_w, 1, 1)
+    }
+
+    pub fn with_stride(
+        layer: Box<dyn Layer>,
+        filter_h: usize,
+        filter_w: usize,
+        stride_y: usize,
+        stride_x: usize,
+    ) -> Result<Self, LutError> {
+        if filter_h == 0 || filter_w == 0 || stride_y == 0 || stride_x == 0 {
+            return Err(LutError::InvalidParameter(
+                "filter size and stride must be nonzero".into(),
+            ));
+        }
+        Ok(Self {
+            layer,
+            filter_h,
+            filter_w,
+            stride_y,
+            stride_x,
+            input_shape: Vec::new(),
+            output_channels: 0,
+            output_h: 0,
+            output_w: 0,
+            saved_frames: None,
+        })
+    }
+
+    pub fn layer(&self) -> &dyn Layer {
+        self.layer.as_ref()
+    }
+
+    pub fn layer_mut(&mut self) -> &mut dyn Layer {
+        self.layer.as_mut()
+    }
+
+    fn col_shape(&self) -> Vec<usize> {
+        vec![self.input_shape[0], self.filter_h, self.filter_w]
+    }
+
+    fn im2col(&self, input: &FrameBuffer) -> Result<FrameBuffer, LutError> {
+        let (c_size, h, w) = (
+            self.input_shape[0],
+            self.input_shape[1],
+            self.input_shape[2],
+        );
+        let (fh, fw) = (self.filter_h, self.filter_w);
+        let (oh, ow) = (self.output_h, self.output_w);
+        let (sy, sx) = (self.stride_y, self.stride_x);
+        let pixels = oh * ow;
+        let frames = input.frame_size() * pixels;
+        let col = FrameBuffer::new(frames, self.col_shape(), DType::F32, true)?;
+        input.with_f32_host(|x, x_stride| {
+            col.with_f32_host_mut(true, |y, y_stride| {
+                let y = SharedMut(y.as_mut_ptr());
+                for_frame_ranges(frames, |range| {
+                    for c in 0..c_size {
+                        for fy in 0..fh {
+                            for fx in 0..fw {
+                                let col_node = (c * fh + fy) * fw + fx;
+                                for frame in range.clone() {
+                                    let (input_frame, pixel) = (frame / pixels, frame % pixels);
+                                    let iy = (pixel / ow) * sy + fy;
+                                    let ix = (pixel % ow) * sx + fx;
+                                    let node = (c * h + iy) * w + ix;
+                                    // SAFETY: each worker writes its own frame range.
+                                    unsafe {
+                                        y.write(
+                                            col_node * y_stride + frame,
+                                            x[node * x_stride + input_frame],
+                                        )
+                                    };
+                                }
+                            }
+                        }
+                    }
+                });
+            })
+        })??;
+        Ok(col)
+    }
+
+    fn im2col_backward(
+        &self,
+        grad_col: &FrameBuffer,
+        frames: usize,
+    ) -> Result<FrameBuffer, LutError> {
+        let (c_size, h, w) = (
+            self.input_shape[0],
+            self.input_shape[1],
+            self.input_shape[2],
+        );
+        let (fh, fw) = (self.filter_h, self.filter_w);
+        let (oh, ow) = (self.output_h, self.output_w);
+        let (sy, sx) = (self.stride_y, self.stride_x);
+        let pixels = oh * ow;
+        let grad_input = zeroed(frames, &self.input_shape)?;
+        grad_col.with_f32_host(|dy, dy_stride| {
+            grad_input.with_f32_host_mut(true, |dx, dx_stride| {
+                let dx = SharedMut(dx.as_mut_ptr());
+                // Each worker owns a range of input frames.
+                map_ranges(frames, 8, 1, |range| {
+                    for c in 0..c_size {
+                        for fy in 0..fh {
+                            for fx in 0..fw {
+                                let col_node = (c * fh + fy) * fw + fx;
+                                for input_frame in range.clone() {
+                                    for pixel in 0..pixels {
+                                        let iy = (pixel / ow) * sy + fy;
+                                        let ix = (pixel % ow) * sx + fx;
+                                        let node = (c * h + iy) * w + ix;
+                                        let g =
+                                            dy[col_node * dy_stride + input_frame * pixels + pixel];
+                                        // SAFETY: each worker writes its own input frames.
+                                        unsafe { dx.add(node * dx_stride + input_frame, g) };
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+            })
+        })??;
+        Ok(grad_input)
+    }
+}
+
+/// `[out_channels][f * pixels + p]` <-> `[out_channels * pixels + p][f]`.
+fn col2im(
+    input: &FrameBuffer,
+    frames: usize,
+    channels: usize,
+    pixels: usize,
+    output_shape: Vec<usize>,
+) -> Result<FrameBuffer, LutError> {
+    let output = FrameBuffer::new(frames, output_shape, DType::F32, true)?;
+    input.with_f32_host(|x, x_stride| {
+        output.with_f32_host_mut(true, |y, y_stride| {
+            let y = SharedMut(y.as_mut_ptr());
+            map_ranges(frames, 8, 1, |range| {
+                for c in 0..channels {
+                    for frame in range.clone() {
+                        for pixel in 0..pixels {
+                            let value = x[c * x_stride + frame * pixels + pixel];
+                            // SAFETY: each worker writes its own frames.
+                            unsafe { y.write((c * pixels + pixel) * y_stride + frame, value) };
+                        }
+                    }
+                }
+            });
+        })
+    })??;
+    Ok(output)
+}
+
+fn col2im_backward(
+    grad_output: &FrameBuffer,
+    frames: usize,
+    channels: usize,
+    pixels: usize,
+) -> Result<FrameBuffer, LutError> {
+    let grad_col = FrameBuffer::new(frames * pixels, vec![channels], DType::F32, true)?;
+    grad_output.with_f32_host(|dy, dy_stride| {
+        grad_col.with_f32_host_mut(true, |dx, dx_stride| {
+            let dx = SharedMut(dx.as_mut_ptr());
+            map_ranges(frames, 8, 1, |range| {
+                for c in 0..channels {
+                    for frame in range.clone() {
+                        for pixel in 0..pixels {
+                            let value = dy[(c * pixels + pixel) * dy_stride + frame];
+                            // SAFETY: each worker writes its own frames.
+                            unsafe { dx.write(c * dx_stride + frame * pixels + pixel, value) };
+                        }
+                    }
+                }
+            });
+        })
+    })??;
+    Ok(grad_col)
+}
+
+impl Layer for Convolution2d {
+    fn name(&self) -> &'static str {
+        "Convolution2d"
+    }
+
+    fn set_input_shape(&mut self, input_shape: &[usize]) -> Result<Vec<usize>, LutError> {
+        if input_shape.len() != 3 {
+            return Err(LutError::InvalidParameter(
+                "Convolution2d input shape must be [channels, height, width]".into(),
+            ));
+        }
+        let (h, w) = (input_shape[1], input_shape[2]);
+        if h < self.filter_h || w < self.filter_w {
+            return Err(LutError::InvalidParameter(format!(
+                "input {h}x{w} is smaller than filter {}x{}",
+                self.filter_h, self.filter_w
+            )));
+        }
+        self.input_shape = input_shape.to_vec();
+        self.output_h = (h - self.filter_h + 1).div_ceil(self.stride_y);
+        self.output_w = (w - self.filter_w + 1).div_ceil(self.stride_x);
+        let sub_output = self.layer.set_input_shape(&self.col_shape())?;
+        self.output_channels = node_size(&sub_output);
+        Ok(vec![self.output_channels, self.output_h, self.output_w])
+    }
+
+    fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LutError> {
+        require_f32(input)?;
+        if self.input_shape.as_slice() != input.node_shape() {
+            self.set_input_shape(input.node_shape())?;
+        }
+        let frames = input.frame_size();
+        let col = self.im2col(input)?;
+        let sub_output = self.layer.forward(&col, train)?;
+        if sub_output.node_size() != self.output_channels {
+            return Err(LutError::ShapeMismatch {
+                expected: vec![self.output_channels],
+                actual: vec![sub_output.node_size()],
+            });
+        }
+        let pixels = self.output_h * self.output_w;
+        let output = col2im(
+            &sub_output,
+            frames,
+            self.output_channels,
+            pixels,
+            vec![self.output_channels, self.output_h, self.output_w],
+        )?;
+        if train {
+            self.saved_frames = Some(frames);
+        }
+        Ok(output)
+    }
+
+    fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LutError> {
+        let frames = self
+            .saved_frames
+            .take()
+            .ok_or(LutError::NoForwardState("Convolution2d"))?;
+        require_f32(grad_output)?;
+        let pixels = self.output_h * self.output_w;
+        if grad_output.frame_size() != frames
+            || grad_output.node_size() != self.output_channels * pixels
+        {
+            return Err(LutError::ShapeMismatch {
+                expected: vec![frames, self.output_channels * pixels],
+                actual: vec![grad_output.frame_size(), grad_output.node_size()],
+            });
+        }
+        let grad_sub = col2im_backward(grad_output, frames, self.output_channels, pixels)?;
+        let grad_col = self.layer.backward(&grad_sub)?;
+        self.im2col_backward(&grad_col, frames)
+    }
+
+    fn visit_parameters(&mut self, visitor: &mut dyn FnMut(&mut [f32], &mut [f32])) {
+        self.layer.visit_parameters(visitor);
+    }
+
+    fn after_update(&mut self) {
+        self.layer.after_update();
+    }
+}

@@ -422,6 +422,9 @@ impl Tensor {
     }
 }
 
+/// Cloning a `FrameBuffer` is shallow: the clone shares the same storage.
+/// Use [`FrameBuffer::deep_clone`] for an independent copy.
+#[derive(Clone)]
 pub struct FrameBuffer {
     storage: Tensor,
     data_type: DType,
@@ -601,6 +604,49 @@ impl FrameBuffer {
 
     pub fn is_device_available(&self) -> bool {
         self.storage.is_device_available()
+    }
+
+    /// Runs `f` with the host copy of an F32 frame buffer.
+    ///
+    /// The slice uses the native layout `values[node * stride + frame]`, where
+    /// `stride` (in elements) is the aligned frame stride. Values for
+    /// `frame >= frame_size` are padding.
+    pub fn with_f32_host<R>(&self, f: impl FnOnce(&[f32], usize) -> R) -> Result<R, TensorError> {
+        self.require_f32()?;
+        let guard = self.storage.memory.lock_const()?;
+        let bytes: &[u8] = &guard;
+        // SAFETY: host memory is 32-byte aligned and holds whole f32 values.
+        let values =
+            unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast::<f32>(), bytes.len() / 4) };
+        Ok(f(values, self.frame_stride / std::mem::size_of::<f32>()))
+    }
+
+    /// Mutable counterpart of [`FrameBuffer::with_f32_host`]. With
+    /// `overwrite = true` the current contents are not synchronized from the
+    /// device first, so `f` must write every value it later reads.
+    pub fn with_f32_host_mut<R>(
+        &self,
+        overwrite: bool,
+        f: impl FnOnce(&mut [f32], usize) -> R,
+    ) -> Result<R, TensorError> {
+        self.require_f32()?;
+        let mut guard = self.storage.memory.lock(overwrite)?;
+        let bytes: &mut [u8] = &mut guard;
+        // SAFETY: host memory is 32-byte aligned and holds whole f32 values.
+        let values = unsafe {
+            std::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<f32>(), bytes.len() / 4)
+        };
+        Ok(f(values, self.frame_stride / std::mem::size_of::<f32>()))
+    }
+
+    fn require_f32(&self) -> Result<(), TensorError> {
+        if self.data_type == DType::F32 {
+            Ok(())
+        } else {
+            Err(TensorError::UnsupportedDType(
+                self.data_type.name().to_owned(),
+            ))
+        }
     }
 
     pub fn fill(&self, value: f64) -> Result<(), TensorError> {

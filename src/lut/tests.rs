@@ -1,0 +1,412 @@
+//! Tests of the BinaryBrain4 compatible LUT layers.
+
+use super::*;
+use crate::tensor::{DType, FrameBuffer};
+
+/// Frame-major `[frame][node]` values -> host F32 frame buffer.
+fn buffer(frames: usize, shape: &[usize], values: &[f32]) -> FrameBuffer {
+    FrameBuffer::from_values(
+        frames,
+        shape.to_vec(),
+        DType::F32,
+        values.iter().map(|&v| v as f64).collect(),
+        true,
+    )
+    .unwrap()
+}
+
+/// Frame buffer -> frame-major `[frame][node]` values.
+fn values(buffer: &FrameBuffer) -> Vec<f32> {
+    buffer
+        .to_vec()
+        .unwrap()
+        .into_iter()
+        .map(|v| v as f32)
+        .collect()
+}
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> f32 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((self.0 >> 40) as f32) / (1u64 << 24) as f32
+    }
+}
+
+#[test]
+fn real_to_binary_uses_binarybrain4_thresholds() {
+    // Modulated frame f is 1 when (x - f/7) * 7 > 0.5, i.e. x > (f + 0.5) / 7.
+    let mut layer = RealToBinary::new(7).unwrap();
+    let x = buffer(2, &[1], &[0.637, 0.5]);
+    let y = values(&layer.forward(&x, true).unwrap());
+    assert_eq!(&y[..7], &[1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0]);
+    assert_eq!(&y[7..], &[1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+
+    let dy: Vec<f32> = (0..14).map(|i| i as f32).collect();
+    let dx = values(&layer.backward(&buffer(14, &[1], &dy)).unwrap());
+    assert_eq!(dx, vec![21.0, 70.0]);
+}
+
+#[test]
+fn binary_to_real_averages_frames_and_spreads_gradients() {
+    let mut layer = BinaryToReal::new(4).unwrap();
+    let x = buffer(4, &[2], &[1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0]);
+    assert_eq!(values(&layer.forward(&x, true).unwrap()), vec![0.75, 0.25]);
+    let dx = values(&layer.backward(&buffer(1, &[2], &[4.0, -8.0])).unwrap());
+    assert_eq!(dx, vec![1.0, -2.0, 1.0, -2.0, 1.0, -2.0, 1.0, -2.0]);
+    // Shape errors are reported instead of panicking.
+    layer.forward(&x, true).unwrap();
+    assert!(layer.backward(&buffer(1, &[3], &[0.0; 3])).is_err());
+}
+
+#[test]
+fn average_lut_is_a_strict_majority_vote() {
+    let mut layer = AverageLut::new(vec![2]).unwrap();
+    // 12 inputs, serial connection: node 0 <- inputs 0..6, node 1 <- 6..12.
+    let mut x = vec![0.0f32; 12];
+    x[..3].fill(1.0); // 3 of 6 -> tie -> 0
+    x[6..10].fill(1.0); // 4 of 6 -> 1
+    let y = values(&layer.forward(&buffer(1, &[12], &x), true).unwrap());
+    assert_eq!(y, vec![0.0, 1.0]);
+    let dx = values(&layer.backward(&buffer(1, &[2], &[6.0, 12.0])).unwrap());
+    assert_eq!(&dx[..6], &[1.0; 6]);
+    assert_eq!(&dx[6..], &[2.0; 6]);
+}
+
+#[test]
+fn max_pooling_follows_binarybrain4_bit_semantics() {
+    let mut layer = MaxPooling::new(2, 2).unwrap();
+    // 1 channel, 3x3 -> ceil -> 2x2 output.
+    #[rustfmt::skip]
+    let x = [
+        0.0, 1.0, 0.0,
+        1.0, 1.0, 0.0,
+        0.0, 0.0, 0.0,
+    ];
+    let y = values(&layer.forward(&buffer(1, &[1, 3, 3], &x), true).unwrap());
+    assert_eq!(y, vec![1.0, 0.0, 0.0, 0.0]);
+    let dx = values(
+        &layer
+            .backward(&buffer(1, &[1, 2, 2], &[1.0, 2.0, 3.0, 4.0]))
+            .unwrap(),
+    );
+    // Gradient to the first 1 of the window; all-zero windows drop it.
+    #[rustfmt::skip]
+    let expected = [
+        0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0,
+    ];
+    assert_eq!(dx, expected.to_vec());
+}
+
+#[test]
+fn convolution_im2col_and_col2im_match_binarybrain4_layout() {
+    // Identity sub layer: AverageLut with N = 1 and serial connection copies
+    // every im2col node to an output channel.
+    let identity = AverageLut::new(vec![2 * 2 * 2])
+        .unwrap()
+        .with_n(1)
+        .unwrap()
+        .with_binarize(false);
+    let mut conv = Convolution2d::new(Box::new(identity), 2, 2).unwrap();
+    assert_eq!(conv.set_input_shape(&[2, 3, 4]).unwrap(), vec![8, 2, 3]);
+    let frames = 2;
+    let x: Vec<f32> = (0..frames * 24).map(|i| i as f32).collect();
+    let y = values(&conv.forward(&buffer(frames, &[2, 3, 4], &x), true).unwrap());
+    for f in 0..frames {
+        for c in 0..2 {
+            for fy in 0..2 {
+                for fx in 0..2 {
+                    for oy in 0..2 {
+                        for ox in 0..3 {
+                            let out_c = (c * 2 + fy) * 2 + fx;
+                            let out = y[f * 48 + (out_c * 2 + oy) * 3 + ox];
+                            let input = x[f * 24 + (c * 3 + oy + fy) * 4 + ox + fx];
+                            assert_eq!(out, input);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Backward of the identity sums the gradient of every window position.
+    let dx = values(
+        &conv
+            .backward(&buffer(frames, &[8, 2, 3], &[1.0; 96]))
+            .unwrap(),
+    );
+    #[rustfmt::skip]
+    let counts = [
+        1.0, 2.0, 2.0, 1.0,
+        2.0, 4.0, 4.0, 2.0,
+        1.0, 2.0, 2.0, 1.0,
+    ];
+    for f in 0..frames {
+        for c in 0..2 {
+            assert_eq!(&dx[f * 24 + c * 12..f * 24 + c * 12 + 12], &counts);
+        }
+    }
+}
+
+/// Straightforward per-frame implementation of BinaryBrain4's
+/// `DifferentiableLutN` (binary mode, generic CPU code path).
+struct Reference {
+    y: Vec<f32>,
+    dx: Vec<f32>,
+    dw: Vec<f32>,
+}
+
+fn reference_lut(
+    layer: &DifferentiableLut,
+    batch_norm: bool,
+    x: &[f32],
+    dy: &[f32],
+    frames: usize,
+    inputs: usize,
+) -> Reference {
+    let n = layer.n();
+    let size = 1 << n;
+    let nodes = layer.output_node_size();
+    let (gamma, beta) = (0.3f32, 0.5f32);
+    let mut y = vec![0.0f32; frames * nodes];
+    let mut dx = vec![0.0f32; frames * inputs];
+    let mut dw = vec![0.0f32; nodes * size];
+    for node in 0..nodes {
+        let w = &layer.w()[node * size..(node + 1) * size];
+        let xs: Vec<Vec<f32>> = (0..frames)
+            .map(|f| {
+                (0..n)
+                    .map(|i| {
+                        let v = x[f * inputs + layer.connection_index(node, i)];
+                        if v > 0.5 { 0.75 } else { 0.25 }
+                    })
+                    .collect()
+            })
+            .collect();
+        let lut: Vec<f32> = xs.iter().map(|xv| super_stochastic(xv, w)).collect();
+        let (mut mean, mut rstd) = (0.0f32, 1.0f32);
+        if batch_norm {
+            let s1: f64 = lut.iter().map(|&v| v as f64).sum();
+            let s2: f64 = lut.iter().map(|&v| (v as f64) * (v as f64)).sum();
+            let reciprocal = 1.0 / frames as f32;
+            mean = s1 as f32 * reciprocal;
+            let var = (s2 as f32 * reciprocal - mean * mean).max(1.0e-5);
+            rstd = 1.0 / var.sqrt();
+        }
+        let mut dyl = vec![0.0f32; frames];
+        let (mut dstd, mut dmeanx) = (0.0f64, 0.0f64);
+        for f in 0..frames {
+            let v = if batch_norm {
+                (lut[f] - mean) * rstd * gamma + beta
+            } else {
+                lut[f]
+            };
+            y[f * nodes + node] = if v > 0.5 { 1.0 } else { 0.0 };
+            let g = dy[f * nodes + node];
+            if batch_norm {
+                let g = if v <= 0.0 || v >= 1.0 { 0.0 } else { g };
+                dyl[f] = g;
+                dstd -= (gamma * g * (lut[f] - mean) * rstd * rstd) as f64;
+                dmeanx -= (gamma * g * rstd) as f64;
+            } else {
+                dyl[f] = g;
+            }
+        }
+        if batch_norm {
+            let reciprocal = 1.0 / frames as f32;
+            let dvar = dstd as f32 * rstd;
+            let dmean = (dmeanx as f32 - mean * dvar) * reciprocal;
+            for f in 0..frames {
+                dyl[f] = dyl[f] * gamma * rstd + dmean + lut[f] * dvar * reciprocal;
+            }
+        }
+        for f in 0..frames {
+            for k in 0..size {
+                let mut p = dyl[f];
+                for j in 0..n {
+                    p *= if (k >> j) & 1 == 1 {
+                        xs[f][j]
+                    } else {
+                        1.0 - xs[f][j]
+                    };
+                }
+                dw[node * size + k] += p;
+            }
+            for i in 0..n {
+                let mut d = 0.0f32;
+                for k in 0..size {
+                    let mut v = if (k >> i) & 1 == 1 { w[k] } else { -w[k] };
+                    for j in 0..n {
+                        if j != i {
+                            v *= if (k >> j) & 1 == 1 {
+                                xs[f][j]
+                            } else {
+                                1.0 - xs[f][j]
+                            };
+                        }
+                    }
+                    d += v;
+                }
+                dx[f * inputs + layer.connection_index(node, i)] += d * dyl[f];
+            }
+        }
+    }
+    Reference { y, dx, dw }
+}
+
+fn super_stochastic(x: &[f32], w: &[f32]) -> f32 {
+    let mut acc = 0.0f32;
+    for (k, &weight) in w.iter().enumerate() {
+        let mut v = weight;
+        for (j, &xj) in x.iter().enumerate() {
+            v *= if (k >> j) & 1 == 1 { xj } else { 1.0 - xj };
+        }
+        acc += v;
+    }
+    acc
+}
+
+fn assert_close(name: &str, actual: &[f32], expected: &[f32], tolerance: f32) {
+    assert_eq!(actual.len(), expected.len(), "{name} length");
+    let scale = expected.iter().fold(1.0e-6f32, |m, v| m.max(v.abs()));
+    for (i, (a, e)) in actual.iter().zip(expected).enumerate() {
+        assert!(
+            (a - e).abs() <= tolerance * scale,
+            "{name}[{i}]: {a} vs {e} (scale {scale})"
+        );
+    }
+}
+
+#[test]
+fn differentiable_lut_binary_path_matches_per_frame_reference() {
+    for batch_norm in [true, false] {
+        let (frames, inputs, nodes) = (2500, 40, 12);
+        let mut layer = DifferentiableLut::new(vec![nodes])
+            .unwrap()
+            .with_batch_norm(batch_norm);
+        layer.set_input_shape(&[inputs]).unwrap();
+        let mut rng = Lcg(5);
+        // Spread the tables so that the BN output crosses the thresholds.
+        let w: Vec<f32> = (0..nodes * 64).map(|_| rng.next()).collect();
+        layer.set_w(&w).unwrap();
+        let x: Vec<f32> = (0..frames * inputs)
+            .map(|_| if rng.next() > 0.5 { 1.0 } else { 0.0 })
+            .collect();
+        let dy: Vec<f32> = (0..frames * nodes).map(|_| rng.next() - 0.5).collect();
+        let expected = reference_lut(&layer, batch_norm, &x, &dy, frames, inputs);
+
+        let y = layer.forward(&buffer(frames, &[inputs], &x), true).unwrap();
+        assert_eq!(values(&y), expected.y, "forward (batch_norm={batch_norm})");
+        let dx = layer.backward(&buffer(frames, &[nodes], &dy)).unwrap();
+        assert_close("dx", &values(&dx), &expected.dx, 1.0e-4);
+        assert_close("dW", layer.dw(), &expected.dw, 1.0e-4);
+    }
+}
+
+#[test]
+fn differentiable_lut_inference_uses_running_statistics() {
+    let mut layer = DifferentiableLut::new(vec![1])
+        .unwrap()
+        .with_n(2)
+        .unwrap()
+        .with_connection(Connection::Serial)
+        .with_momentum(0.5);
+    layer.set_input_shape(&[2]).unwrap();
+    layer.set_w(&[0.0, 0.2, 0.6, 1.0]).unwrap();
+    let x = buffer(4, &[2], &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+    layer.forward(&x, true).unwrap();
+    let (mean, var) = (layer.running_mean()[0], layer.running_var()[0]);
+    // running = 0.5 * initial + 0.5 * batch statistic (initial mean 0, var 1).
+    let lut = |x0: f32, x1: f32| {
+        let w = [0.0, 0.2, 0.6, 1.0];
+        w[0] * (1.0 - x0) * (1.0 - x1)
+            + w[1] * x0 * (1.0 - x1)
+            + w[2] * (1.0 - x0) * x1
+            + w[3] * x0 * x1
+    };
+    let outputs = [
+        lut(0.25, 0.25),
+        lut(0.75, 0.25),
+        lut(0.25, 0.75),
+        lut(0.75, 0.75),
+    ];
+    let batch_mean = outputs.iter().sum::<f32>() / 4.0;
+    let batch_var = outputs.iter().map(|v| v * v).sum::<f32>() / 4.0 - batch_mean * batch_mean;
+    assert!((mean - 0.5 * batch_mean).abs() < 1.0e-6);
+    assert!((var - (0.5 + 0.5 * batch_var)).abs() < 1.0e-6);
+    let y = values(&layer.forward(&x, false).unwrap());
+    let expected: Vec<f32> = outputs
+        .iter()
+        .map(|v| {
+            let t = (v - mean) / var.sqrt() * 0.3 + 0.5;
+            if t > 0.5 { 1.0 } else { 0.0 }
+        })
+        .collect();
+    assert_eq!(y, expected);
+}
+
+#[test]
+fn differentiable_lut_real_mode_gradient_matches_finite_difference() {
+    let (frames, inputs, nodes) = (3, 6, 2);
+    let mut layer = DifferentiableLut::new(vec![nodes])
+        .unwrap()
+        .with_batch_norm(false)
+        .with_binarize(false);
+    layer.set_input_shape(&[inputs]).unwrap();
+    let x: Vec<f32> = (0..frames * inputs)
+        .map(|i| 0.1 + 0.04 * i as f32)
+        .collect();
+    let dy = vec![1.0f32; frames * nodes];
+    layer.forward(&buffer(frames, &[inputs], &x), true).unwrap();
+    let dx = values(&layer.backward(&buffer(frames, &[nodes], &dy)).unwrap());
+    let sum = |layer: &mut DifferentiableLut, x: &[f32]| -> f64 {
+        values(&layer.forward(&buffer(frames, &[inputs], x), false).unwrap())
+            .iter()
+            .map(|&v| v as f64)
+            .sum()
+    };
+    for i in 0..x.len() {
+        let mut plus = x.clone();
+        let mut minus = x.clone();
+        plus[i] += 1.0e-2;
+        minus[i] -= 1.0e-2;
+        let numeric = (sum(&mut layer, &plus) - sum(&mut layer, &minus)) / 2.0e-2;
+        assert!(
+            (numeric - dx[i] as f64).abs() < 1.0e-3,
+            "dx[{i}] {} vs {numeric}",
+            dx[i]
+        );
+    }
+}
+
+#[test]
+fn adam_matches_binarybrain4_update_and_clears_gradients() {
+    let mut layer = DifferentiableLut::new(vec![1])
+        .unwrap()
+        .with_n(2)
+        .unwrap()
+        .with_batch_norm(false)
+        .with_binarize(false);
+    layer.set_input_shape(&[2]).unwrap();
+    layer.set_w(&[0.5; 4]).unwrap();
+    let x = buffer(1, &[2], &[1.0, 0.0]);
+    layer.forward(&x, true).unwrap();
+    layer.backward(&buffer(1, &[1], &[1.0])).unwrap();
+    let grads = layer.dw().to_vec();
+    let mut adam = OptimizerAdam::default();
+    adam.update(&mut layer);
+    // First step: lr_t = lr * sqrt(1 - b2) / (1 - b1), m = 0.1 g, v = 0.001 g^2.
+    let lr_t = 0.001f32 * (1.0f32 - 0.999).sqrt() / (1.0 - 0.9);
+    for (w, g) in layer.w().iter().zip(&grads) {
+        let m = 0.1 * g;
+        let v = 0.001 * g * g;
+        let expected = 0.5 - lr_t * m / (v.sqrt() + 1.0e-7);
+        assert!((w - expected).abs() < 1.0e-7);
+    }
+    assert!(layer.dw().iter().all(|&g| g == 0.0));
+}

@@ -6,6 +6,7 @@ pub mod data;
 pub mod dtype;
 #[path = "losses/mod.rs"]
 pub mod loss;
+pub mod lut;
 pub mod memory;
 pub mod metrics;
 pub mod models;
