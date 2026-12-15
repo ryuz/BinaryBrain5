@@ -66,6 +66,17 @@ unsafe extern "C" {
         nodes: u64,
         frames: u64,
     ) -> i32;
+    pub(crate) fn bb5_binary_lut_forward(
+        x: *const f32,
+        x_stride: u64,
+        table: *const i32,
+        n: i32,
+        lut: *const u64,
+        y: *mut f32,
+        y_stride: u64,
+        nodes: u64,
+        frames: u64,
+    ) -> i32;
     pub(crate) fn bb5_average_lut_backward(
         dy: *const f32,
         dy_stride: u64,

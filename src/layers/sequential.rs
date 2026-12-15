@@ -1,6 +1,7 @@
 //! Layer containers.
 
-use super::{Layer, LayerError};
+use super::object::{ObjectReader, ObjectWriter};
+use super::{Filter2dInfo, Layer, LayerError, LutTable};
 use crate::tensor::FrameBuffer;
 use std::sync::{Arc, Mutex};
 
@@ -72,6 +73,43 @@ impl Layer for Sequential {
             layer.after_update();
         }
     }
+
+    fn visit_layers(&self, visitor: &mut dyn FnMut(&dyn Layer)) {
+        for layer in &self.layers {
+            visitor(layer.as_ref());
+        }
+    }
+
+    /// BinaryBrain4's Python `Sequential` format (version 2: name, layer
+    /// count, layers).
+    fn dump_object(&self, w: &mut ObjectWriter) -> Result<(), LayerError> {
+        w.header("Sequential");
+        w.i64(2);
+        w.string("");
+        w.index(self.layers.len());
+        for layer in &self.layers {
+            layer.dump_object(w)?;
+        }
+        Ok(())
+    }
+
+    fn load_object(&mut self, r: &mut ObjectReader<'_>) -> Result<(), LayerError> {
+        r.expect_header(&["Sequential"])?;
+        if r.version(&[1, 2])? == 2 {
+            r.string()?;
+        }
+        let count = r.index()?;
+        if count != self.layers.len() {
+            return Err(LayerError::InvalidParameter(format!(
+                "Sequential object has {count} layers, the network has {}",
+                self.layers.len()
+            )));
+        }
+        for layer in &mut self.layers {
+            layer.load_object(r)?;
+        }
+        Ok(())
+    }
 }
 
 /// A layer shared between several owners (used by the Python binding, where
@@ -119,5 +157,25 @@ impl<T: Layer> Layer for Shared<T> {
 
     fn after_update(&mut self) {
         self.lock().after_update();
+    }
+
+    fn dump_object(&self, w: &mut ObjectWriter) -> Result<(), LayerError> {
+        self.lock().dump_object(w)
+    }
+
+    fn load_object(&mut self, r: &mut ObjectReader<'_>) -> Result<(), LayerError> {
+        self.lock().load_object(r)
+    }
+
+    fn lut_table(&self) -> Result<Option<LutTable>, LayerError> {
+        self.lock().lut_table()
+    }
+
+    fn visit_layers(&self, visitor: &mut dyn FnMut(&dyn Layer)) {
+        self.lock().visit_layers(visitor);
+    }
+
+    fn filter2d(&self) -> Option<Filter2dInfo> {
+        self.lock().filter2d()
     }
 }

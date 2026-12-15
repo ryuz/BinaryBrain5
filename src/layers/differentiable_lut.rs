@@ -20,9 +20,10 @@
 //! on the pattern. They are computed once per node and pattern, which makes
 //! the per-frame work a table lookup.
 
+use super::object::{self, ObjectReader, ObjectWriter};
 use super::parallel::{SharedMut, for_frame_ranges, for_item_ranges, tiles};
 use super::random::Rng;
-use super::{Connection, Layer, LayerError, node_size, require_f32};
+use super::{Connection, Layer, LayerError, LutTable, node_size, require_f32};
 use crate::tensor::{DType, FrameBuffer};
 
 pub struct DifferentiableLut {
@@ -37,6 +38,7 @@ pub struct DifferentiableLut {
     beta: f32,
     unbinarize_bias: f32,
     seed: u64,
+    bit_dtype: bool,
     input_table: Vec<u32>,
     w: Vec<f32>,
     dw: Vec<f32>,
@@ -103,6 +105,7 @@ impl DifferentiableLut {
             beta: 0.5,
             unbinarize_bias: 0.25,
             seed: 1,
+            bit_dtype: false,
             input_table: Vec::new(),
             w: Vec::new(),
             dw: Vec::new(),
@@ -163,6 +166,14 @@ impl DifferentiableLut {
 
     pub fn with_seed(mut self, seed: u64) -> Self {
         self.seed = seed;
+        self
+    }
+
+    /// BinaryBrain4 data type of the binary signal (`BIT` when `true`,
+    /// `FP32` otherwise). It selects the object name used in
+    /// serialization (`DifferentiableLut6_bit_fp32` / `..._fp32_fp32`).
+    pub fn with_bit_dtype(mut self, bit: bool) -> Self {
+        self.bit_dtype = bit;
         self
     }
 
@@ -1156,6 +1167,176 @@ impl Layer for DifferentiableLut {
             value: &mut self.w,
             grad: &mut self.dw,
         });
+    }
+
+    /// BinaryBrain4 `SparseModel::GetLutTable`: every input pattern is passed
+    /// through `DifferentiableLutN::ForwardNode` (inference with the running
+    /// statistics, `rstd = 1 / sqrt(running_var)` without epsilon, products
+    /// in the order `W[i] * x0 * x1 * ...`) and the output is `>= 0.5`.
+    fn lut_table(&self) -> Result<Option<LutTable>, LayerError> {
+        if self.input_shape.is_empty() {
+            return Err(LayerError::InvalidParameter(
+                "DifferentiableLut: set the input shape before reading the LUT table".into(),
+            ));
+        }
+        let n = self.n;
+        let size = self.table_size();
+        let nodes = self.output_node_size();
+        let mut w = self.w()?;
+        if self.clamp_pending {
+            for value in &mut w {
+                *value = value.clamp(0.0, 1.0);
+            }
+        }
+        let mean = self.running_mean()?;
+        let var = self.running_var()?;
+        let mut table = Vec::with_capacity(nodes * size);
+        for node in 0..nodes {
+            let weights = &w[node * size..(node + 1) * size];
+            let rstd = 1.0 / var[node].sqrt();
+            for pattern in 0..size {
+                let mut x = [0.0f32; 6];
+                for (j, value) in x.iter_mut().enumerate().take(n) {
+                    let bit = ((pattern >> j) & 1) as f32;
+                    *value = if self.binary_mode {
+                        0.5 + if bit > 0.5 {
+                            self.unbinarize_bias
+                        } else {
+                            -self.unbinarize_bias
+                        }
+                    } else {
+                        bit.clamp(0.0, 1.0)
+                    };
+                }
+                let mut y = 0.0f32;
+                for (i, &weight) in weights.iter().enumerate() {
+                    let mut term = weight;
+                    for (j, &xj) in x.iter().enumerate().take(n) {
+                        term *= if (i >> j) & 1 == 1 { xj } else { 1.0 - xj };
+                    }
+                    y += term;
+                }
+                if self.batch_norm {
+                    y = (y - mean[node]) * rstd;
+                    y = y * self.gamma + self.beta;
+                }
+                y = if self.binary_mode {
+                    if y > 0.5 { 1.0 } else { 0.0 }
+                } else {
+                    y.clamp(0.0, 1.0)
+                };
+                table.push(y >= 0.5);
+            }
+        }
+        Ok(Some(LutTable {
+            input_shape: self.input_shape.clone(),
+            output_shape: self.output_shape.clone(),
+            n,
+            connections: self.input_table.iter().map(|&c| c as usize).collect(),
+            table,
+        }))
+    }
+
+    fn dump_object(&self, w: &mut ObjectWriter) -> Result<(), LayerError> {
+        let n = self.n;
+        w.header(&format!(
+            "DifferentiableLut{n}_{}_fp32",
+            object::binary_type_name(self.bit_dtype)
+        ));
+        w.i64(1);
+        w.model_base("");
+        w.bool(false); // host_only
+        w.bool(false); // lut_binarize
+        w.bool(self.binary_mode);
+        w.bool(self.batch_norm);
+        w.bool(self.clamp_pending);
+        w.indices(&self.input_shape);
+        w.indices(&self.output_shape);
+        // FixedSizeConnectionTable
+        let nodes = self.output_node_size();
+        w.header(&format!("FixedSizeConnectionTable{n}_int32"));
+        w.i64(1);
+        w.i64(1);
+        w.i64(0);
+        w.indices(&self.input_shape);
+        w.indices(&self.output_shape);
+        let table: Vec<i32> = self.input_table.iter().map(|&c| c as i32).collect();
+        w.tensor_i32(&[nodes, n], &table);
+        w.tensor_any_f32(&[nodes, self.table_size()], &self.w()?);
+        w.f32(self.unbinarize_bias);
+        w.f32(self.momentum);
+        w.f32(self.gamma);
+        w.f32(self.beta);
+        w.tensor_f32(&self.output_shape, &self.running_mean()?);
+        w.tensor_f32(&self.output_shape, &self.running_var()?);
+        Ok(())
+    }
+
+    fn load_object(&mut self, r: &mut ObjectReader<'_>) -> Result<(), LayerError> {
+        let name = r.header()?;
+        let bit = object::parse_binary_name(&name, &format!("DifferentiableLut{}_", self.n))?;
+        r.version(&[1])?;
+        r.model_base()?;
+        r.bool()?; // host_only
+        if r.bool()? {
+            return Err(LayerError::InvalidParameter(
+                "DifferentiableLut object: lut_binarize is not supported".into(),
+            ));
+        }
+        let binary_mode = r.bool()?;
+        let batch_norm = r.bool()?;
+        let clamp_pending = r.bool()?;
+        let input_shape = r.indices()?;
+        let output_shape = r.indices()?;
+        object::check_shape(
+            "DifferentiableLut output",
+            &self.output_shape,
+            &output_shape,
+        )?;
+        r.expect_header(&[&format!("FixedSizeConnectionTable{}_int32", self.n)])?;
+        r.version(&[1])?;
+        r.version(&[1])?;
+        r.version(&[0])?;
+        r.indices()?;
+        r.indices()?;
+        let (_, table) = r.tensor_i32()?;
+        let (_, w) = r.tensor_any_f32()?;
+        let unbinarize_bias = r.f32()?;
+        let momentum = r.f32()?;
+        let gamma = r.f32()?;
+        let beta = r.f32()?;
+        let (_, running_mean) = r.tensor_f32()?;
+        let (_, running_var) = r.tensor_f32()?;
+        let nodes = node_size(&output_shape);
+        if table.len() != nodes * self.n
+            || w.len() != nodes * self.table_size()
+            || running_mean.len() != nodes
+            || running_var.len() != nodes
+        {
+            return Err(LayerError::InvalidParameter(
+                "DifferentiableLut object: parameter size mismatch".into(),
+            ));
+        }
+        // Allocate the state for the input shape, then overwrite it.
+        self.output_shape = output_shape;
+        self.input_shape.clear();
+        self.set_input_shape(&input_shape)?;
+        self.bit_dtype = bit;
+        self.binary_mode = binary_mode;
+        self.batch_norm = batch_norm;
+        self.clamp_pending = clamp_pending;
+        self.unbinarize_bias = unbinarize_bias;
+        self.momentum = momentum;
+        self.gamma = gamma;
+        self.beta = beta;
+        self.input_table = table.iter().map(|&c| c as u32).collect();
+        self.w = w;
+        self.running_mean = running_mean;
+        self.running_var = running_var;
+        self.saved_input = None;
+        self.saved_patterns = None;
+        self.saved_table = None;
+        Ok(())
     }
 }
 

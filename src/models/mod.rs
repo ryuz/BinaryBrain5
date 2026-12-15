@@ -552,6 +552,8 @@ impl DenseAffine {
 #[derive(Default)]
 pub struct ReLU {
     cached_input: Option<FrameBuffer>,
+    /// Node shape of the last input (saved by serialization).
+    shape: Vec<usize>,
 }
 
 impl ReLU {
@@ -671,6 +673,8 @@ impl ReLU {
 #[derive(Default)]
 pub struct Sigmoid {
     cached_output: Option<FrameBuffer>,
+    /// Node shape of the last input (saved by serialization).
+    shape: Vec<usize>,
 }
 
 impl Sigmoid {
@@ -725,6 +729,8 @@ impl Sigmoid {
 #[derive(Default)]
 pub struct Softmax {
     cached_output: Option<FrameBuffer>,
+    /// Node shape of the last input (saved by serialization).
+    shape: Vec<usize>,
 }
 
 impl Softmax {
@@ -1120,7 +1126,7 @@ impl UpSampling2d {
 // Layer implementations (BinaryBrain4 compatible model interface)
 // ---------------------------------------------------------------------------
 
-use crate::layers::{Layer, LayerError, Parameter};
+use crate::layers::{Layer, LayerError, ObjectReader, ObjectWriter, Parameter};
 
 fn pooled_shape(
     name: &'static str,
@@ -1194,16 +1200,75 @@ impl Layer for DenseAffine {
             grad: &mut self.grad_bias,
         });
     }
+
+    fn dump_object(&self, w: &mut ObjectWriter) -> Result<(), LayerError> {
+        let (kind, std) = self
+            .initializer
+            .split_once(':')
+            .map(|(kind, std)| (kind.to_string(), std.parse::<f32>().unwrap_or(0.01)))
+            .unwrap_or((String::new(), 0.01));
+        w.header("DenseAffine_fp32");
+        w.i64(1);
+        w.model_base("");
+        w.bool(false); // host_only
+        w.bool(false); // binary_mode
+        w.f32(std);
+        w.string(&kind);
+        w.indices(&self.input_shape);
+        w.indices(&self.output_shape);
+        w.bool(cfg!(feature = "cuda")); // cublasEnable
+        w.tensor_any_f32(&[self.output_size, self.input_size], &self.weights()?);
+        w.tensor_any_f32(&[self.output_size], &self.bias()?);
+        Ok(())
+    }
+
+    fn load_object(&mut self, r: &mut ObjectReader<'_>) -> Result<(), LayerError> {
+        r.expect_header(&["DenseAffine_fp32"])?;
+        r.version(&[1])?;
+        r.model_base()?;
+        r.bool()?; // host_only
+        r.bool()?; // binary_mode
+        let std = r.f32()?;
+        let kind = r.string()?;
+        let input_shape = r.indices()?;
+        let output_shape = r.indices()?;
+        r.bool()?; // cublasEnable
+        let (_, weights) = r.tensor_any_f32()?;
+        let (_, bias) = r.tensor_any_f32()?;
+        let input_size = crate::layers::node_size(&input_shape);
+        let output_size = crate::layers::node_size(&output_shape);
+        crate::layers::object::check_shape(
+            "DenseAffine output",
+            &self.output_shape,
+            &output_shape,
+        )?;
+        if weights.len() != input_size * output_size || bias.len() != output_size {
+            return Err(LayerError::InvalidParameter(
+                "DenseAffine object: parameter size mismatch".into(),
+            ));
+        }
+        self.initializer = format!("{kind}:{std}");
+        self.output_size = output_size;
+        self.output_shape = output_shape;
+        self.initialize(input_size)?;
+        self.input_shape = input_shape;
+        self.set_parameters(weights, bias)?;
+        Ok(())
+    }
 }
 
+/// Activations: BinaryBrain4 serializes ReLU and Sigmoid as `Binarize`
+/// subclasses (`binary_th = 0`, hard-tanh range `[-1, 1]`, `binary_mode`)
+/// and Softmax as an `Activation`.
 macro_rules! shape_preserving_layer {
-    ($ty:ident, $name:literal) => {
+    ($ty:ident, $name:literal, $object:literal, $binarize_base:literal) => {
         impl Layer for $ty {
             fn name(&self) -> &'static str {
                 $name
             }
 
             fn set_input_shape(&mut self, input_shape: &[usize]) -> Result<Vec<usize>, LayerError> {
+                self.shape = input_shape.to_vec();
                 Ok(input_shape.to_vec())
             }
 
@@ -1212,19 +1277,51 @@ macro_rules! shape_preserving_layer {
                 input: &FrameBuffer,
                 _train: bool,
             ) -> Result<FrameBuffer, LayerError> {
+                if self.shape.as_slice() != input.node_shape() {
+                    self.shape = input.node_shape().to_vec();
+                }
                 Ok($ty::forward_impl(self, input)?)
             }
 
             fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
                 Ok($ty::backward_impl(self, grad_output)?)
             }
+
+            fn dump_object(&self, w: &mut ObjectWriter) -> Result<(), LayerError> {
+                w.header($object);
+                w.i64(1);
+                if $binarize_base {
+                    w.binarize_base(&self.shape, 0.0, -1.0, 1.0);
+                    w.bool(false); // binary_mode
+                } else {
+                    w.activation_base(&self.shape);
+                }
+                Ok(())
+            }
+
+            fn load_object(&mut self, r: &mut ObjectReader<'_>) -> Result<(), LayerError> {
+                r.expect_header(&[$object])?;
+                r.version(&[1])?;
+                self.shape = if $binarize_base {
+                    let (shape, ..) = r.binarize_base()?;
+                    if r.bool()? {
+                        return Err(LayerError::InvalidParameter(
+                            concat!($name, " object: binary_mode is not supported").into(),
+                        ));
+                    }
+                    shape
+                } else {
+                    r.activation_base()?
+                };
+                Ok(())
+            }
         }
     };
 }
 
-shape_preserving_layer!(ReLU, "ReLU");
-shape_preserving_layer!(Sigmoid, "Sigmoid");
-shape_preserving_layer!(Softmax, "Softmax");
+shape_preserving_layer!(ReLU, "ReLU", "ReLU_fp32_fp32", true);
+shape_preserving_layer!(Sigmoid, "Sigmoid", "Sigmoid_fp32_fp32", true);
+shape_preserving_layer!(Softmax, "Softmax", "Softmax_fp32", false);
 
 impl Layer for AveragePooling2d {
     fn name(&self) -> &'static str {
@@ -1245,6 +1342,19 @@ impl Layer for AveragePooling2d {
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
         Ok(AveragePooling2d::backward_impl(self, grad_output)?)
     }
+
+    /// BinaryBrain4's `AveragePooling` saves only the model base.
+    fn dump_object(&self, w: &mut ObjectWriter) -> Result<(), LayerError> {
+        w.header("AveragePooling");
+        w.model_base("");
+        Ok(())
+    }
+
+    fn load_object(&mut self, r: &mut ObjectReader<'_>) -> Result<(), LayerError> {
+        r.expect_header(&["AveragePooling"])?;
+        r.model_base()?;
+        Ok(())
+    }
 }
 
 impl Layer for UpSampling2d {
@@ -1263,6 +1373,36 @@ impl Layer for UpSampling2d {
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
         Ok(UpSampling2d::backward_impl(self, grad_output)?)
+    }
+
+    fn dump_object(&self, w: &mut ObjectWriter) -> Result<(), LayerError> {
+        w.header("UpSampling_fp32_fp32");
+        w.i64(1);
+        w.model_base("");
+        w.bool(false); // host_only
+        w.indices(&self.input_shape.map(|s| s.to_vec()).unwrap_or_default());
+        w.index(self.scale_height);
+        w.index(self.scale_width);
+        w.bool(true); // fill
+        Ok(())
+    }
+
+    fn load_object(&mut self, r: &mut ObjectReader<'_>) -> Result<(), LayerError> {
+        r.expect_header(&["UpSampling_fp32_fp32"])?;
+        r.version(&[1])?;
+        r.model_base()?;
+        r.bool()?; // host_only
+        let input_shape = r.indices()?;
+        let (h, w) = (r.index()?, r.index()?);
+        if !r.bool()? || h == 0 || w == 0 {
+            return Err(LayerError::InvalidParameter(
+                "UpSampling object: only fill=True with nonzero sizes is supported".into(),
+            ));
+        }
+        self.scale_height = h;
+        self.scale_width = w;
+        self.input_shape = <[usize; 3]>::try_from(input_shape.as_slice()).ok();
+        Ok(())
     }
 }
 
@@ -1287,6 +1427,19 @@ impl Layer for Reshape {
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
         Ok(Reshape::backward_impl(self, grad_output)?)
+    }
+
+    /// BinaryBrain4's `Reshape` saves only the model base.
+    fn dump_object(&self, w: &mut ObjectWriter) -> Result<(), LayerError> {
+        w.header("Reshape");
+        w.model_base("");
+        Ok(())
+    }
+
+    fn load_object(&mut self, r: &mut ObjectReader<'_>) -> Result<(), LayerError> {
+        r.expect_header(&["Reshape"])?;
+        r.model_base()?;
+        Ok(())
     }
 }
 

@@ -8,8 +8,9 @@
 //! Only `"valid"` padding is supported, like BinaryBrain4's default.
 
 use super::differentiable_lut::zeroed;
+use super::object::{self, ObjectReader, ObjectWriter};
 use super::parallel::{SharedMut, for_frame_ranges, map_ranges};
-use super::{Layer, LayerError, node_size, require_f32};
+use super::{Filter2dInfo, Filter2dKind, Layer, LayerError, node_size, require_f32};
 use crate::tensor::{DType, FrameBuffer};
 
 pub struct Convolution2d {
@@ -18,6 +19,7 @@ pub struct Convolution2d {
     filter_w: usize,
     stride_y: usize,
     stride_x: usize,
+    bit_dtype: bool,
     input_shape: Vec<usize>,
     output_channels: usize,
     output_h: usize,
@@ -52,12 +54,20 @@ impl Convolution2d {
             filter_w,
             stride_y,
             stride_x,
+            bit_dtype: false,
             input_shape: Vec::new(),
             output_channels: 0,
             output_h: 0,
             output_w: 0,
             saved_frames: None,
         })
+    }
+
+    /// BinaryBrain4 data type of the signal (`BIT` when `true`), used for
+    /// the object name in serialization.
+    pub fn with_bit_dtype(mut self, bit: bool) -> Self {
+        self.bit_dtype = bit;
+        self
     }
 
     pub fn layer(&self) -> &dyn Layer {
@@ -379,5 +389,118 @@ impl Layer for Convolution2d {
 
     fn after_update(&mut self) {
         self.layer.after_update();
+    }
+
+    fn visit_layers(&self, visitor: &mut dyn FnMut(&dyn Layer)) {
+        visitor(self.layer.as_ref());
+    }
+
+    fn filter2d(&self) -> Option<Filter2dInfo> {
+        if self.input_shape.len() != 3 {
+            return None;
+        }
+        Some(Filter2dInfo {
+            kind: Filter2dKind::Convolution,
+            input_shape: self.input_shape.clone(),
+            output_shape: vec![self.output_channels, self.output_h, self.output_w],
+            filter_h: self.filter_h,
+            filter_w: self.filter_w,
+        })
+    }
+
+    /// BinaryBrain4's Python `Convolution2d` format: im2col, col2im and the
+    /// sub network.
+    fn dump_object(&self, w: &mut ObjectWriter) -> Result<(), LayerError> {
+        let ty = object::binary_type_name(self.bit_dtype);
+        w.header(&format!("Convolution2d_{ty}_fp32"));
+        w.i64(1);
+        let (c, h, wd) = match self.input_shape.as_slice() {
+            [c, h, w] => (*c, *h, *w),
+            _ => (1, 1, 1),
+        };
+        // ConvolutionIm2Col
+        w.header(&format!("ConvolutionIm2Col_{ty}_fp32"));
+        w.i64(1);
+        w.model_base("");
+        w.bool(false); // host_only
+        w.index(1); // input_frame_size
+        w.index(1); // output_frame_size
+        for value in [
+            c,
+            h,
+            wd,
+            self.filter_h,
+            self.filter_w,
+            self.stride_y,
+            self.stride_x,
+        ] {
+            w.index(value);
+        }
+        w.string("valid");
+        w.i32(2); // BB_BORDER_REFLECT_101
+        if self.bit_dtype {
+            w.bool(false);
+        } else {
+            w.f32(0.0);
+        }
+        // ConvolutionCol2Im
+        w.header(&format!("ConvolutionCol2Im_{ty}_fp32"));
+        w.i64(1);
+        w.model_base("");
+        w.index(self.output_h);
+        w.index(self.output_w);
+        w.indices(&[self.output_channels]);
+        w.bool(true);
+        self.layer.dump_object(w)
+    }
+
+    fn load_object(&mut self, r: &mut ObjectReader<'_>) -> Result<(), LayerError> {
+        let name = r.header()?;
+        let bit = object::parse_binary_name(&name, "Convolution2d_")?;
+        let ty = object::binary_type_name(bit);
+        r.version(&[1])?;
+        r.expect_header(&[&format!("ConvolutionIm2Col_{ty}_fp32")])?;
+        r.version(&[1])?;
+        r.model_base()?;
+        r.bool()?; // host_only
+        r.index()?;
+        r.index()?;
+        let (c, h, w) = (r.index()?, r.index()?, r.index()?);
+        let (fh, fw) = (r.index()?, r.index()?);
+        let (sy, sx) = (r.index()?, r.index()?);
+        let padding = r.string()?;
+        r.i32()?; // border_mode
+        if bit {
+            r.bool()?;
+        } else {
+            r.f32()?;
+        }
+        if padding != "valid" || fh == 0 || fw == 0 || sy == 0 || sx == 0 {
+            return Err(LayerError::InvalidParameter(format!(
+                "Convolution2d object: unsupported geometry (padding {padding:?})"
+            )));
+        }
+        r.expect_header(&[&format!("ConvolutionCol2Im_{ty}_fp32")])?;
+        r.version(&[1])?;
+        r.model_base()?;
+        r.index()?;
+        r.index()?;
+        r.indices()?;
+        if !r.bool()? {
+            return Err(LayerError::InvalidParameter(
+                "Convolution2d object has no sub layer".into(),
+            ));
+        }
+        self.layer.load_object(r)?;
+        self.bit_dtype = bit;
+        self.filter_h = fh;
+        self.filter_w = fw;
+        self.stride_y = sy;
+        self.stride_x = sx;
+        self.input_shape.clear();
+        if h >= fh && w >= fw {
+            self.set_input_shape(&[c, h, w])?;
+        }
+        Ok(())
     }
 }

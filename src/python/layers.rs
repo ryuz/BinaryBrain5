@@ -9,14 +9,14 @@
 use super::{PyFrameBuffer, convert_error};
 use crate::FrameBuffer;
 use crate::layers::{
-    AverageLut, BatchNormalization, Binarize, BinaryToReal, Connection, Convolution2d,
+    AverageLut, BatchNormalization, Binarize, BinaryLut, BinaryToReal, Connection, Convolution2d,
     DifferentiableLut, HardTanh, Layer, MaxPooling, OptimizerAdam, RealToBinary, Sequential,
-    Shared,
+    Shared, dump_layer, load_layer,
 };
 use crate::models::{AveragePooling2d, DenseAffine, ReLU, Reshape, Sigmoid, Softmax, UpSampling2d};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyAny, PyList};
+use pyo3::types::{PyAny, PyBytes, PyList};
 
 /// A layer handle that can be put into containers while staying usable.
 trait LayerHandle {
@@ -48,7 +48,8 @@ fn extract_layer(object: &Bound<'_, PyAny>) -> PyResult<Box<dyn Layer>> {
         PyReshape,
         PyBatchNormalization,
         PyBinarize,
-        PyHardTanh
+        PyHardTanh,
+        PyBinaryLut
     );
     Err(PyValueError::new_err(format!(
         "not a binarybrain5 layer: {}",
@@ -152,6 +153,20 @@ macro_rules! layer_methods {
                 self.forward(py, x, train)
             }
 
+            /// Serializes the layer in BinaryBrain4's object format.
+            fn dumps<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+                let data = dump_layer(self.boxed().as_ref()).map_err(convert_error)?;
+                Ok(PyBytes::new(py, &data))
+            }
+
+            /// Loads data written by `dumps` (or by BinaryBrain4) and returns
+            /// the bytes that follow the object.
+            fn loads<'py>(&self, py: Python<'py>, data: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+                let mut layer = self.boxed();
+                let used = load_layer(layer.as_mut(), data).map_err(convert_error)?;
+                Ok(PyBytes::new(py, &data[used..]))
+            }
+
             $($extra)*
         }
     };
@@ -192,7 +207,7 @@ layer_methods!(PyDifferentiableLut {
         input_shape: Option<Vec<usize>>,
         bin_dtype: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
-        binary_dtype_arg(bin_dtype)?;
+        let bit = binary_dtype_arg(bin_dtype)?.unwrap_or(false);
         let mut layer = DifferentiableLut::new(shape_arg(output_shape)?)
             .and_then(|layer| layer.with_n(N))
             .map_err(convert_error)?
@@ -202,7 +217,8 @@ layer_methods!(PyDifferentiableLut {
             .with_momentum(momentum)
             .with_gamma(gamma)
             .with_beta(beta)
-            .with_seed(seed);
+            .with_seed(seed)
+            .with_bit_dtype(bit);
         if let Some(shape) = input_shape {
             layer.set_input_shape(&shape).map_err(convert_error)?;
         }
@@ -307,13 +323,14 @@ layer_methods!(PyAverageLut {
         seed: u64,
         bin_dtype: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
-        binary_dtype_arg(bin_dtype)?;
+        let bit = binary_dtype_arg(bin_dtype)?.unwrap_or(false);
         let layer = AverageLut::new(shape_arg(output_shape)?)
             .and_then(|layer| layer.with_n(N))
             .map_err(convert_error)?
             .with_connection(Connection::parse(connection).map_err(convert_error)?)
             .with_binarize(binarize)
-            .with_seed(seed);
+            .with_seed(seed)
+            .with_bit_dtype(bit);
         Ok(Self {
             inner: Shared::new(layer),
         })
@@ -371,10 +388,11 @@ layer_methods!(PyRealToBinary {
         input_range_hi: f32,
         bin_dtype: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
-        binary_dtype_arg(bin_dtype)?;
+        let bit = binary_dtype_arg(bin_dtype)?.unwrap_or(false);
         let layer = RealToBinary::new(frame_modulation_size)
             .and_then(|layer| layer.with_input_range(input_range_lo, input_range_hi))
-            .map_err(convert_error)?;
+            .map_err(convert_error)?
+            .with_bit_dtype(bit);
         Ok(Self {
             inner: Shared::new(layer),
         })
@@ -390,9 +408,12 @@ layer_methods!(PyBinaryToReal {
     #[new]
     #[pyo3(signature = (frame_integration_size=1, *, bin_dtype=None))]
     fn new(frame_integration_size: usize, bin_dtype: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
-        binary_dtype_arg(bin_dtype)?;
+        let bit = binary_dtype_arg(bin_dtype)?.unwrap_or(false);
+        let layer = BinaryToReal::new(frame_integration_size)
+            .map_err(convert_error)?
+            .with_bit_dtype(bit);
         Ok(Self {
-            inner: Shared::new(BinaryToReal::new(frame_integration_size).map_err(convert_error)?),
+            inner: Shared::new(layer),
         })
     }
 });
@@ -421,7 +442,7 @@ layer_methods!(PyConvolution2d {
         padding: &str,
         fw_dtype: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
-        binary_dtype_arg(fw_dtype)?;
+        let bit = binary_dtype_arg(fw_dtype)?.unwrap_or(false);
         if padding != "valid" {
             return Err(PyValueError::new_err("only padding=\"valid\" is supported"));
         }
@@ -435,7 +456,8 @@ layer_methods!(PyConvolution2d {
             extract_layer(layer)?
         };
         let conv = Convolution2d::with_stride(sub, filter_size.0, filter_size.1, stride.0, stride.1)
-            .map_err(convert_error)?;
+            .map_err(convert_error)?
+            .with_bit_dtype(bit);
         Ok(Self {
             inner: Shared::new(conv),
         })
@@ -445,6 +467,8 @@ layer_methods!(PyConvolution2d {
 #[pyclass(name = "Sequential")]
 pub struct PySequential {
     inner: Shared<Sequential>,
+    /// The Python layer objects, for indexing (`net[1]`).
+    children: std::sync::Mutex<Vec<Py<PyAny>>>,
 }
 
 layer_methods!(PySequential {
@@ -452,24 +476,160 @@ layer_methods!(PySequential {
     #[pyo3(signature = (layers=None))]
     fn new(layers: Option<&Bound<'_, PyList>>) -> PyResult<Self> {
         let mut sequential = Sequential::new();
+        let mut children = Vec::new();
         if let Some(layers) = layers {
             for item in layers.iter() {
                 sequential.push(extract_layer(&item)?);
+                children.push(item.unbind());
             }
         }
         Ok(Self {
             inner: Shared::new(sequential),
+            children: std::sync::Mutex::new(children),
         })
     }
 
     fn append(&self, layer: &Bound<'_, PyAny>) -> PyResult<()> {
-        let layer = extract_layer(layer)?;
-        self.inner.lock().push(layer);
+        let boxed = extract_layer(layer)?;
+        self.inner.lock().push(boxed);
+        self.children
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(layer.clone().unbind());
         Ok(())
     }
 
     fn __len__(&self) -> usize {
         self.inner.lock().len()
+    }
+
+    fn __getitem__(&self, py: Python<'_>, index: isize) -> PyResult<Py<PyAny>> {
+        let children = self.children.lock().unwrap_or_else(|e| e.into_inner());
+        let len = children.len() as isize;
+        let i = if index < 0 { index + len } else { index };
+        if !(0..len).contains(&i) {
+            return Err(pyo3::exceptions::PyIndexError::new_err("index out of range"));
+        }
+        Ok(children[i as usize].clone_ref(py))
+    }
+
+    /// The layers (BinaryBrain4 `get_model_list`).
+    fn get_model_list(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
+        let children = self.children.lock().unwrap_or_else(|e| e.into_inner());
+        children.iter().map(|c| c.clone_ref(py)).collect()
+    }
+
+    fn __iter__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let list = PyList::new(py, self.get_model_list(py))?;
+        Ok(list.call_method0("__iter__")?.unbind())
+    }
+});
+
+#[pyclass(name = "BinaryLut")]
+pub struct PyBinaryLut {
+    inner: Shared<BinaryLut>,
+}
+
+layer_methods!(PyBinaryLut {
+    /// Inference LUT layer (BinaryBrain4 `BinaryLut`): `N`-input binary
+    /// tables, imported from a trained `DifferentiableLut` / `AverageLut`.
+    #[new]
+    #[pyo3(signature = (
+        output_shape,
+        *,
+        input_shape=None,
+        connection="random",
+        seed=1,
+        N=6,
+        fw_dtype=None,
+        bw_dtype=None,
+    ))]
+    #[allow(non_snake_case, clippy::too_many_arguments)]
+    fn new(
+        output_shape: &Bound<'_, PyAny>,
+        input_shape: Option<Vec<usize>>,
+        connection: &str,
+        seed: u64,
+        N: usize,
+        fw_dtype: Option<&Bound<'_, PyAny>>,
+        bw_dtype: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let bit = binary_dtype_arg(fw_dtype)?.unwrap_or(false);
+        real_dtype_arg(bw_dtype)?;
+        let mut layer = BinaryLut::new(shape_arg(output_shape)?)
+            .and_then(|layer| layer.with_n(N))
+            .map_err(convert_error)?
+            .with_connection(Connection::parse(connection).map_err(convert_error)?)
+            .with_seed(seed)
+            .with_bit_dtype(bit);
+        if let Some(shape) = input_shape {
+            layer.set_input_shape(&shape).map_err(convert_error)?;
+        }
+        Ok(Self {
+            inner: Shared::new(layer),
+        })
+    }
+
+    /// Copies the connections and binary tables of a LUT layer with the
+    /// same shapes (BinaryBrain4 `import_layer`).
+    fn import_layer(&self, layer: &Bound<'_, PyAny>) -> PyResult<()> {
+        let source = extract_layer(layer)?;
+        self.inner
+            .lock()
+            .import_layer(source.as_ref())
+            .map_err(convert_error)
+    }
+
+    /// New `BinaryLut` with the shapes, connections and tables of a LUT
+    /// layer (BinaryBrain4 `BinaryLut.from_sparse_model`).
+    #[staticmethod]
+    #[pyo3(signature = (layer, *, fw_dtype=None))]
+    fn from_sparse_model(
+        layer: &Bound<'_, PyAny>,
+        fw_dtype: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let bit = binary_dtype_arg(fw_dtype)?.unwrap_or(false);
+        let source = extract_layer(layer)?;
+        let lut = BinaryLut::from_layer(source.as_ref())
+            .map_err(convert_error)?
+            .with_bit_dtype(bit);
+        Ok(Self {
+            inner: Shared::new(lut),
+        })
+    }
+
+    fn get_node_connection_index(&self, output_node: usize, input_index: usize) -> usize {
+        self.inner.lock().connection_index(output_node, input_index)
+    }
+
+    fn set_node_connection_index(
+        &self,
+        output_node: usize,
+        input_index: usize,
+        input_node: usize,
+    ) -> PyResult<()> {
+        self.inner
+            .lock()
+            .set_connection_index(output_node, input_index, input_node)
+            .map_err(convert_error)
+    }
+
+    fn get_lut_table(&self, node: usize, bitpos: usize) -> bool {
+        self.inner.lock().lut_value(node, bitpos)
+    }
+
+    fn set_lut_table(&self, node: usize, bitpos: usize, value: bool) {
+        self.inner.lock().set_lut_value(node, bitpos, value);
+    }
+
+    #[getter]
+    fn output_shape(&self) -> Vec<usize> {
+        self.inner.lock().output_shape().to_vec()
+    }
+
+    #[getter]
+    fn input_shape(&self) -> Vec<usize> {
+        self.inner.lock().input_shape().to_vec()
     }
 });
 
@@ -932,6 +1092,269 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyBatchNormalization>()?;
     module.add_class::<PyBinarize>()?;
     module.add_class::<PyHardTanh>()?;
+    module.add_class::<PyBinaryLut>()?;
     module.add_class::<PyOptimizerAdam>()?;
+    module.add_function(wrap_pyfunction!(save_networks, module)?)?;
+    module.add_function(wrap_pyfunction!(load_networks, module)?)?;
+    module.add_function(wrap_pyfunction!(save_models, module)?)?;
+    module.add_function(wrap_pyfunction!(load_models, module)?)?;
+    module.add_function(wrap_pyfunction!(get_date_string, module)?)?;
+    module.add_function(wrap_pyfunction!(get_latest_path, module)?)?;
+    module.add_function(wrap_pyfunction!(make_verilog_lut_layers, module)?)?;
+    module.add_function(wrap_pyfunction!(dump_verilog_lut_layers, module)?)?;
+    module.add_function(wrap_pyfunction!(export_verilog_lut_layers, module)?)?;
+    module.add_function(wrap_pyfunction!(make_verilog_lut_cnv_layers, module)?)?;
+    module.add_function(wrap_pyfunction!(dump_verilog_lut_cnv_layers, module)?)?;
+    module.add_function(wrap_pyfunction!(export_verilog_lut_cnv_layers, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        dump_verilog_readmemb_image_classification,
+        module
+    )?)?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Storage and Verilog export (BinaryBrain4 `binarybrain.storage` /
+// `binarybrain.verilog`)
+// ---------------------------------------------------------------------------
+
+/// A layer, or a list of layers as a `Sequential` (BinaryBrain4 functions
+/// accept both).
+fn extract_net(net: &Bound<'_, PyAny>) -> PyResult<Box<dyn Layer>> {
+    if let Ok(list) = net.cast::<PyList>() {
+        let mut sequential = Sequential::new();
+        for item in list.iter() {
+            sequential.push(extract_layer(&item)?);
+        }
+        return Ok(Box::new(sequential));
+    }
+    extract_layer(net)
+}
+
+fn unsupported_option(name: &str) -> PyErr {
+    PyValueError::new_err(format!("{name} is not supported by binarybrain5"))
+}
+
+fn check_file_format(file_format: Option<&str>) -> PyResult<()> {
+    match file_format {
+        None | Some("bb_net") => Ok(()),
+        Some(other) => Err(unsupported_option(&format!("file_format={other:?}"))),
+    }
+}
+
+/// Saves `net` to `<path>/<name>/<net name>.bb_net` (`name` defaults to the
+/// date) and keeps `backups` dated directories. Returns the name.
+#[pyfunction]
+#[pyo3(signature = (path, net, name=None, *, backups=10, write_layers=false, file_format=None))]
+fn save_networks(
+    py: Python<'_>,
+    path: std::path::PathBuf,
+    net: &Bound<'_, PyAny>,
+    name: Option<&str>,
+    backups: i64,
+    write_layers: bool,
+    file_format: Option<&str>,
+) -> PyResult<String> {
+    if write_layers {
+        return Err(unsupported_option("write_layers=True"));
+    }
+    check_file_format(file_format)?;
+    let mut net = extract_net(net)?;
+    py.detach(move || crate::layers::save_networks(&path, net.as_mut(), name, backups))
+        .map_err(convert_error)
+}
+
+/// Loads `net` from `<path>/<name>`, or the newest dated directory.
+#[pyfunction]
+#[pyo3(signature = (path, net, name=None, *, read_layers=false, file_format=None, verbose=true))]
+fn load_networks(
+    py: Python<'_>,
+    path: std::path::PathBuf,
+    net: &Bound<'_, PyAny>,
+    name: Option<&str>,
+    read_layers: bool,
+    file_format: Option<&str>,
+    verbose: bool,
+) -> PyResult<bool> {
+    if read_layers {
+        return Err(unsupported_option("read_layers=True"));
+    }
+    check_file_format(file_format)?;
+    let mut net = extract_net(net)?;
+    let loaded = py
+        .detach(|| crate::layers::load_networks(&path, net.as_mut(), name))
+        .map_err(convert_error)?;
+    if !loaded && verbose {
+        println!("not loaded : file not found");
+    }
+    Ok(loaded)
+}
+
+#[pyfunction]
+#[pyo3(signature = (path, net, *, write_layers=false, file_format=None))]
+fn save_models(
+    py: Python<'_>,
+    path: std::path::PathBuf,
+    net: &Bound<'_, PyAny>,
+    write_layers: bool,
+    file_format: Option<&str>,
+) -> PyResult<()> {
+    if write_layers {
+        return Err(unsupported_option("write_layers=True"));
+    }
+    check_file_format(file_format)?;
+    let mut net = extract_net(net)?;
+    py.detach(move || crate::layers::save_models(&path, net.as_mut(), None))
+        .map_err(convert_error)
+}
+
+#[pyfunction]
+#[pyo3(signature = (path, net, *, read_layers=false, file_format=None, verbose=true))]
+fn load_models(
+    py: Python<'_>,
+    path: std::path::PathBuf,
+    net: &Bound<'_, PyAny>,
+    read_layers: bool,
+    file_format: Option<&str>,
+    verbose: bool,
+) -> PyResult<bool> {
+    if read_layers {
+        return Err(unsupported_option("read_layers=True"));
+    }
+    check_file_format(file_format)?;
+    let mut net = extract_net(net)?;
+    let loaded = py
+        .detach(|| crate::layers::load_models(&path, net.as_mut(), None))
+        .map_err(convert_error)?;
+    if !loaded && verbose {
+        println!("file not found : {}", path.join(net.name()).display());
+    }
+    Ok(loaded)
+}
+
+#[pyfunction]
+fn get_date_string() -> String {
+    crate::layers::get_date_string()
+}
+
+#[pyfunction]
+fn get_latest_path(path: std::path::PathBuf) -> Option<String> {
+    crate::layers::get_latest_path(&path).map(|p| p.to_string_lossy().into_owned())
+}
+
+#[pyfunction]
+#[pyo3(signature = (module_name, net, device=""))]
+fn make_verilog_lut_layers(
+    module_name: &str,
+    net: &Bound<'_, PyAny>,
+    device: &str,
+) -> PyResult<String> {
+    let net = extract_net(net)?;
+    crate::layers::verilog::make_verilog_lut_layers(module_name, net.as_ref(), device)
+        .map_err(convert_error)
+}
+
+#[pyfunction]
+#[pyo3(signature = (f, module_name, net, device=""))]
+fn dump_verilog_lut_layers(
+    f: &Bound<'_, PyAny>,
+    module_name: &str,
+    net: &Bound<'_, PyAny>,
+    device: &str,
+) -> PyResult<()> {
+    f.call_method1(
+        "write",
+        (make_verilog_lut_layers(module_name, net, device)?,),
+    )?;
+    Ok(())
+}
+
+#[pyfunction]
+#[pyo3(signature = (file_name, module_name, net, device=""))]
+fn export_verilog_lut_layers(
+    file_name: std::path::PathBuf,
+    module_name: &str,
+    net: &Bound<'_, PyAny>,
+    device: &str,
+) -> PyResult<()> {
+    let text = make_verilog_lut_layers(module_name, net, device)?;
+    std::fs::write(&file_name, text)
+        .map_err(|e| PyValueError::new_err(format!("{}: {e}", file_name.display())))
+}
+
+#[pyfunction]
+#[pyo3(signature = (module_name, net, device=""))]
+fn make_verilog_lut_cnv_layers(
+    module_name: &str,
+    net: &Bound<'_, PyAny>,
+    device: &str,
+) -> PyResult<String> {
+    let net = extract_net(net)?;
+    crate::layers::verilog::make_verilog_lut_cnv_layers(module_name, net.as_ref(), device)
+        .map_err(convert_error)
+}
+
+#[pyfunction]
+#[pyo3(signature = (f, module_name, net, device=""))]
+fn dump_verilog_lut_cnv_layers(
+    f: &Bound<'_, PyAny>,
+    module_name: &str,
+    net: &Bound<'_, PyAny>,
+    device: &str,
+) -> PyResult<()> {
+    f.call_method1(
+        "write",
+        (make_verilog_lut_cnv_layers(module_name, net, device)?,),
+    )?;
+    Ok(())
+}
+
+#[pyfunction]
+#[pyo3(signature = (file_name, module_name, net, device=""))]
+fn export_verilog_lut_cnv_layers(
+    file_name: std::path::PathBuf,
+    module_name: &str,
+    net: &Bound<'_, PyAny>,
+    device: &str,
+) -> PyResult<()> {
+    let text = make_verilog_lut_cnv_layers(module_name, net, device)?;
+    std::fs::write(&file_name, text)
+        .map_err(|e| PyValueError::new_err(format!("{}: {e}", file_name.display())))
+}
+
+/// `$readmemb` data for RTL simulation: for every sample of `loader`
+/// (an iterable of `(images, labels)` mini-batches) the label as
+/// `class_digits` binary digits, `_` and the image bits in reverse order.
+#[pyfunction]
+#[pyo3(signature = (f, loader, *, class_digits=8))]
+fn dump_verilog_readmemb_image_classification(
+    f: &Bound<'_, PyAny>,
+    loader: &Bound<'_, PyAny>,
+    class_digits: usize,
+) -> PyResult<()> {
+    let numpy = PyModule::import(f.py(), "numpy")?;
+    for batch in loader.try_iter()? {
+        let batch = batch?;
+        let images = batch.get_item(0)?;
+        let labels = batch.get_item(1)?;
+        let images = numpy.getattr("asarray")?.call1((images, "float32"))?;
+        let count = images.len()?;
+        let images: Vec<Vec<f32>> = images
+            .call_method1("reshape", (count, -1))?
+            .call_method0("tolist")?
+            .extract()?;
+        let labels: Vec<usize> = numpy
+            .getattr("asarray")?
+            .call1((labels,))?
+            .call_method1("astype", ("int64",))?
+            .call_method0("tolist")?
+            .extract()?;
+        let text = crate::layers::verilog::make_verilog_readmemb_image_classification(
+            &images,
+            &labels,
+            class_digits,
+        );
+        f.call_method1("write", (text,))?;
+    }
     Ok(())
 }

@@ -34,6 +34,18 @@ optimizer.update(&mut net)?; // 勾配は更新後にクリアされる
 デバイス側のパラメータが正となる。`weights()`・`bias()`・`gradients()` は
 デバイスから読み戻した値を返す。
 
+保存・読み込みと Verilog 出力（[fpga.md](fpga.md)）:
+
+```rust
+use binarybrain5::{BinaryLut, load_networks, save_networks, verilog};
+use std::path::Path;
+
+save_networks(Path::new("runs/lut"), &net, None, 10)?; // runs/lut/<日時>/Sequential.bb_net
+load_networks(Path::new("runs/lut"), &mut net, None)?; // 最新を読む
+let text = verilog::make_verilog_lut_layers("MnistLutSimple", &net, "")?;
+let lut = BinaryLut::from_layer(&trained_lut_layer)?; // 推論用 LUT に変換
+```
+
 MNIST の IDX ファイルは `MnistDataset::from_idx`、gzip 圧縮版は
 `MnistDataset::from_gzip_idx` で読み込める。
 画像は `f32` の `[0, 1]` に正規化され、`batch` は FrameBuffer とラベルを返す。

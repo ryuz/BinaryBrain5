@@ -24,6 +24,8 @@ Python サンプルは共通のオプションを持つ。
 | `--epochs`、`--batch-size`、`--learning-rate` | 学習設定。既定値は対応する BinaryBrain4 サンプルと同じ |
 | `--smoke`、`--smoke-samples` | 少数データでの動作確認 |
 | `--progress N` | N ステップごとに途中経過を表示 |
+| `--save-path DIR`、`--load` | 各エポックの終わりに `DIR/<日時>/` へ保存（BinaryBrain4 の `save_networks` 形式）。`--load` は学習前に最新を読む |
+| `--verilog FILE`（LUT 層のサンプル） | 学習後に Verilog を出力。`mnist_differentiable_lut_simple.py` は `--readmemb FILE` で RTL シミュレーション用データも出力（[fpga.md](fpga.md)） |
 
 ネットワークの書き方は BinaryBrain4 と同じで、`import binarybrain as bb` を
 `import binarybrain5 as bb` に置き換えたコードになっている（層の仕様は

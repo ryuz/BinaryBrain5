@@ -28,6 +28,7 @@
 
 mod activation;
 mod average_lut;
+mod binary_lut;
 mod connection;
 mod convolution;
 #[cfg(feature = "cuda")]
@@ -35,22 +36,31 @@ mod device;
 mod differentiable_lut;
 mod modulation;
 mod normalization;
+pub mod object;
 mod optimizer;
 mod parallel;
 mod pooling;
 mod random;
 mod sequential;
+mod storage;
+pub mod verilog;
 
 pub use activation::{Binarize, HardTanh};
 pub use average_lut::AverageLut;
+pub use binary_lut::{BinaryLut, LutTable};
 pub use connection::Connection;
 pub use convolution::Convolution2d;
 pub use differentiable_lut::DifferentiableLut;
 pub use modulation::{BinaryToReal, RealToBinary};
 pub use normalization::BatchNormalization;
+pub use object::{ObjectReader, ObjectWriter};
 pub use optimizer::OptimizerAdam;
 pub use pooling::MaxPooling;
 pub use sequential::{Sequential, Shared};
+pub use storage::{
+    dump_layer, get_date_string, get_latest_path, load_layer, load_models, load_networks,
+    save_models, save_networks,
+};
 
 pub(crate) use random::Rng;
 
@@ -176,6 +186,50 @@ pub trait Layer: Send {
 
     /// Called by the optimizer after each update (e.g. to clamp parameters).
     fn after_update(&mut self) {}
+
+    /// Writes the layer as a BinaryBrain4 object (`DumpObject`, the
+    /// `.bb_net` format), header included.
+    fn dump_object(&self, _writer: &mut ObjectWriter) -> Result<(), LayerError> {
+        Err(object::unsupported(self.name()))
+    }
+
+    /// Loads an object written by [`Self::dump_object`] or by BinaryBrain4
+    /// into this layer (`LoadObject`).
+    fn load_object(&mut self, _reader: &mut ObjectReader<'_>) -> Result<(), LayerError> {
+        Err(object::unsupported(self.name()))
+    }
+
+    /// The layer as binary LUTs (BinaryBrain4 `SparseModel::GetLutTable`),
+    /// for [`BinaryLut::import_layer`] and the Verilog export. `None` for
+    /// layers that are not LUT layers.
+    fn lut_table(&self) -> Result<Option<LutTable>, LayerError> {
+        Ok(None)
+    }
+
+    /// Visits the direct sub layers of a container.
+    fn visit_layers(&self, _visitor: &mut dyn FnMut(&dyn Layer)) {}
+
+    /// Geometry of a 2D filter layer (`Filter2d` in BinaryBrain4).
+    fn filter2d(&self) -> Option<Filter2dInfo> {
+        None
+    }
+}
+
+/// Kind of a [`Filter2dInfo`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Filter2dKind {
+    Convolution,
+    MaxPooling,
+}
+
+/// Geometry of a 2D filter layer (`[channels, height, width]` shapes).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Filter2dInfo {
+    pub kind: Filter2dKind,
+    pub input_shape: Vec<usize>,
+    pub output_shape: Vec<usize>,
+    pub filter_h: usize,
+    pub filter_w: usize,
 }
 
 pub(crate) fn node_size(shape: &[usize]) -> usize {
@@ -193,6 +247,8 @@ pub(crate) fn require_f32(input: &crate::FrameBuffer) -> Result<(), LayerError> 
     }
 }
 
+#[cfg(test)]
+mod serialization_tests;
 #[cfg(test)]
 mod tests;
 

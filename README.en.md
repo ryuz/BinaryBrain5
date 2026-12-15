@@ -10,6 +10,8 @@ BinaryBrain5 rebuilds selected BinaryBrain4 concepts in Rust and exposes them to
 - BIT, BINARY, FP16/32/64, and signed/unsigned integer dtypes
 - Python bindings and NumPy conversion
 - BinaryBrain4 compatible layer API (see `docs/layers.md`)
+- BinaryBrain4 compatible save/load (`.bb_net`), `BinaryLut` and Verilog export
+  (see `docs/fpga.md`; the output is identical to BinaryBrain4's)
   - LUT network: `DifferentiableLut` (BN + binarize), `AverageLut`,
     `RealToBinary`, `BinaryToReal` with BinaryBrain4's numerical semantics
   - Generic: `Sequential`, `Convolution2d` (container taking any sub
