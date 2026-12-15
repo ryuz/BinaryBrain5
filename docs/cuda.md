@@ -18,10 +18,21 @@ CUDA の呼出しは `src/cuda/` に集約し、他のモジュールは `extern
 | `src/cuda/kernels/metrics.rs` | `cuda/metrics.cu` | Categorical Accuracy |
 | — | `cuda/common.cuh` | ストリーム宣言、共有の静的カーネル |
 
-`build.rs` は `cuda/*.cu` をファイルごとに nvcc でコンパイルし、
-`libbb5_cuda_kernels.a` にまとめてリンクする。cuBLAS（`libcublas`）は動的に
-リンクし、ビルドに使った CUDA の `lib64` を rpath に入れる（CUDA 12.8 の
-`libcublas.so.12` が既定のローダーパスにない環境があるため）。
+`build.rs` は `cuda/*.cu` をファイルごとに nvcc で並列にコンパイルし、
+`libbb5_cuda_kernels.a` にまとめてリンクする。
+
+- CUDA の探索順: `CUDA_PATH` / `CUDA_HOME`、`/usr/local/cuda`（既定の CUDA 13）、
+  `/usr/local/cuda-13`、`/usr/local/cuda-12`、`/usr/local/cuda-12.8`。
+  BinaryBrain4 と同じく CUDA 13 でビルドするのが標準。
+- GPU アーキテクチャ: 既定は `-arch=all`（BinaryBrain4 の setup.py と同じ）。
+  対応する全アーキテクチャの機械語と最新の PTX を埋め込み、実行時の PTX JIT を
+  不要にする。手元の GPU 専用の速いビルドは `BB5_CUDA_ARCH=native`。
+- CUDA Runtime は静的リンク（`cudart_static`、nvcc と BinaryBrain4 の既定）。
+  共有版 `libcudart.so.13` は起動時に PTX を JIT コンパイルするため、
+  ドライバと版の合わない `libnvidia-ptxjitcompiler` があると異常終了する
+  （WSL2 で確認。[known-issues.md](known-issues.md)）。
+- cuBLAS（`libcublas.so.13`）は動的にリンクし、ビルドに使った CUDA の `lib64` を
+  rpath に入れる。
 
 `cuda/lut.cu` は `--fmad=false` でコンパイルする。DifferentiableLut の
 ノード単位カーネル（パターン表、BN 統計、出力ビット、backward の係数）を

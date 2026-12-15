@@ -8,7 +8,7 @@ use std::ffi::c_void;
 pub const SUCCESS: i32 = 0;
 pub const DEVICE_TO_HOST: i32 = 2;
 
-#[link(name = "cudart")]
+// The CUDA runtime (cudart_static) is linked by build.rs.
 unsafe extern "C" {
     pub fn cudaGetDeviceCount(count: *mut i32) -> i32;
     pub fn cudaMalloc(pointer: *mut *mut c_void, size: usize) -> i32;
