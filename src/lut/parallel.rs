@@ -62,25 +62,49 @@ pub(crate) fn for_frame_ranges(frame_size: usize, f: impl Fn(Range<usize>) + Syn
 ///
 /// Workers must only touch frames inside their own range, which makes the
 /// accesses disjoint.
-#[derive(Clone, Copy)]
-pub(crate) struct SharedMut(pub *mut f32);
+pub(crate) struct SharedMut<T = f32>(pub *mut T);
 
-// SAFETY: see the type documentation; every worker writes a disjoint frame range.
-unsafe impl Send for SharedMut {}
-unsafe impl Sync for SharedMut {}
+impl<T> Clone for SharedMut<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
 
-impl SharedMut {
+impl<T> Copy for SharedMut<T> {}
+
+// SAFETY: see the type documentation; every worker writes disjoint elements.
+unsafe impl<T: Send> Send for SharedMut<T> {}
+unsafe impl<T: Send> Sync for SharedMut<T> {}
+
+impl<T: Copy + std::ops::AddAssign> SharedMut<T> {
     /// # Safety
     /// `index` must be in bounds and only accessed by one worker.
     #[inline]
-    pub(crate) unsafe fn write(self, index: usize, value: f32) {
+    pub(crate) unsafe fn write(self, index: usize, value: T) {
         unsafe { *self.0.add(index) = value };
     }
 
     /// # Safety
     /// `index` must be in bounds and only accessed by one worker.
     #[inline]
-    pub(crate) unsafe fn add(self, index: usize, value: f32) {
+    pub(crate) unsafe fn add(self, index: usize, value: T) {
         unsafe { *self.0.add(index) += value };
     }
+}
+
+/// Frames per cache tile: loops over nodes run inside a tile so that the
+/// input rows of the tile stay in the CPU cache.
+pub(crate) const FRAME_TILE: usize = 256;
+
+/// Splits `range` into consecutive tiles of at most [`FRAME_TILE`] frames.
+pub(crate) fn tiles(range: Range<usize>) -> impl Iterator<Item = Range<usize>> {
+    let end = range.end;
+    range
+        .step_by(FRAME_TILE)
+        .map(move |start| start..(start + FRAME_TILE).min(end))
+}
+
+/// Runs `f` on ranges of `0..len` items (e.g. nodes) in parallel.
+pub(crate) fn for_item_ranges(len: usize, f: impl Fn(Range<usize>) + Sync) {
+    map_ranges(len, 1, 1, f);
 }

@@ -7,7 +7,7 @@
 //! Backward passes `dy / n` to every input.
 
 use super::differentiable_lut::zeroed;
-use super::parallel::{SharedMut, for_frame_ranges};
+use super::parallel::{SharedMut, for_frame_ranges, tiles};
 use super::random::Rng;
 use super::{Connection, Layer, LutError, node_size, require_f32};
 use crate::tensor::{DType, FrameBuffer};
@@ -111,24 +111,26 @@ impl Layer for AverageLut {
             output.with_f32_host_mut(true, |y, y_stride| {
                 let y = SharedMut(y.as_mut_ptr());
                 for_frame_ranges(frames, |range| {
-                    for node in 0..nodes {
-                        let inputs = &self.input_table[node * n..(node + 1) * n];
-                        for frame in range.clone() {
-                            let value = if self.binarize {
-                                let ones = inputs
-                                    .iter()
-                                    .filter(|&&i| x[i as usize * x_stride + frame] > 0.5)
-                                    .count();
-                                if 2 * ones > n { 1.0 } else { 0.0 }
-                            } else {
-                                inputs
-                                    .iter()
-                                    .map(|&i| x[i as usize * x_stride + frame])
-                                    .sum::<f32>()
-                                    / n as f32
-                            };
-                            // SAFETY: each worker writes its own frame range.
-                            unsafe { y.write(node * y_stride + frame, value) };
+                    for tile in tiles(range) {
+                        for node in 0..nodes {
+                            let inputs = &self.input_table[node * n..(node + 1) * n];
+                            for frame in tile.clone() {
+                                let value = if self.binarize {
+                                    let ones = inputs
+                                        .iter()
+                                        .filter(|&&i| x[i as usize * x_stride + frame] > 0.5)
+                                        .count();
+                                    if 2 * ones > n { 1.0 } else { 0.0 }
+                                } else {
+                                    inputs
+                                        .iter()
+                                        .map(|&i| x[i as usize * x_stride + frame])
+                                        .sum::<f32>()
+                                        / n as f32
+                                };
+                                // SAFETY: each worker writes its own frame range.
+                                unsafe { y.write(node * y_stride + frame, value) };
+                            }
                         }
                     }
                 });
@@ -161,13 +163,15 @@ impl Layer for AverageLut {
             grad_input.with_f32_host_mut(true, |dx, dx_stride| {
                 let dx = SharedMut(dx.as_mut_ptr());
                 for_frame_ranges(frames, |range| {
-                    for node in 0..nodes {
-                        let inputs = &self.input_table[node * n..(node + 1) * n];
-                        for frame in range.clone() {
-                            let g = dy[node * dy_stride + frame] * scale;
-                            for &input in inputs {
-                                // SAFETY: each worker writes its own frame range.
-                                unsafe { dx.add(input as usize * dx_stride + frame, g) };
+                    for tile in tiles(range) {
+                        for node in 0..nodes {
+                            let inputs = &self.input_table[node * n..(node + 1) * n];
+                            for frame in tile.clone() {
+                                let g = dy[node * dy_stride + frame] * scale;
+                                for &input in inputs {
+                                    // SAFETY: each worker writes its own frame range.
+                                    unsafe { dx.add(input as usize * dx_stride + frame, g) };
+                                }
                             }
                         }
                     }
