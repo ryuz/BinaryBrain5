@@ -2,3 +2,5 @@
 /wheels/
 /wheels-cuda/
 __pycache__/
+/examples/data/
+/data/

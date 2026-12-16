@@ -30,10 +30,12 @@ OUTPUT = "THIRD_PARTY_LICENSES.md"
 CUDA_NOTE = """\
 ## NVIDIA CUDA
 
-The CUDA build statically links the CUDA Runtime (`cudart_static`) and loads
-cuBLAS (`libcublas`) at run time. They are NVIDIA software distributed under
-the NVIDIA CUDA Toolkit End User License Agreement
+The CUDA build statically links the CUDA Runtime (`libcudart_static.a`) and
+uses cuBLAS (`libcublas.so`) at run time. They are NVIDIA software under the
+NVIDIA CUDA Toolkit End User License Agreement
 (<https://docs.nvidia.com/cuda/eula/>), not under the terms of BinaryBrain5.
+Both are listed in Attachment A of that agreement as files that may be
+distributed with applications, subject to its distribution requirements.
 """
 
 
