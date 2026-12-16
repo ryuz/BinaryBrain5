@@ -84,6 +84,10 @@ impl MaxPooling {
 }
 
 impl Layer for MaxPooling {
+    fn clear(&mut self) {
+        self.saved_input = None;
+    }
+
     fn name(&self) -> &'static str {
         "MaxPooling"
     }

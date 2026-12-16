@@ -344,3 +344,35 @@ BinaryBrain5 は量子化した値を新しいバッファに書く。
 
 BinaryBrain5 は `depth_integration_size > 1` ならそれに従い、そうでなければ
 `output_shape` に従う。
+
+### 37. Python の `Tensor` の統計メソッドがすべて例外になる（確認済み）
+
+`tensor.py` の `sum`・`mean`・`var`・`std`・`min`・`max`・`isnan` は、core が返す
+`float`（`isnan` は `bool`）を `Tensor(core_tensor=...)` で包む。そのため
+`AttributeError: 'float' object has no attribute 'get_type'` で必ず失敗する。
+
+BinaryBrain5 は `float`（`isnan` は `bool`）を返す。
+
+### 38. `Tensor::Var` が分散ではなく二乗平均を返す（確認済み）
+
+`Var()` は `(*this * *this).Mean()` で、平均を引いていない。`[1, 2, 3]` の
+`var()` は `0.667` ではなく `4.667` になる（`Std()` も同じ値の平方根）。
+
+BinaryBrain5 の `Tensor.var()` / `std()` は母分散（`numpy.var` と同じ）とその平方根を返す。
+
+### 39. `Tensor` の UINT 型の NumPy 変換が符号付きになる（確認済み）
+
+core の `numpy_uint8`〜`numpy_uint64` と `set_numpy_uint8` が `std::int8_t` など
+符号付きの型で登録されている（`Tensor::Numpy<std::int8_t>`）。
+`Tensor.from_numpy(np.array([200], np.uint8)).numpy()` は `int8` の `[-56]` になる。
+BIT 型の `FrameBuffer.numpy()` も同じ理由で `int8` になる。
+
+BinaryBrain5 は元の型（BIT の詰めたデータは `uint8`）で返す。
+
+### 40. host_only の FP32 `Tensor` の `quantize` が停止する（確認済み）
+
+`Quantize(Tensor_<float>)` は出力テンソル側の `IsDeviceAvailable()` で CUDA 版を
+選ぶ。出力は host_only でないので、入力が host_only でも CUDA 版に進み、
+`LockDeviceMemoryConst` が `BB_ASSERT(0)`（`Memory.h` 660 行）で止まる。
+
+BinaryBrain5 の `quantize` は入力の置き場所によらず同じ計算（host 版の式）をする。

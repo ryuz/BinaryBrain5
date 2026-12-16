@@ -74,6 +74,10 @@ impl StochasticMaxPooling {
 }
 
 impl Layer for StochasticMaxPooling {
+    fn clear(&mut self) {
+        self.saved_input = None;
+    }
+
     fn name(&self) -> &'static str {
         "StochasticMaxPooling"
     }

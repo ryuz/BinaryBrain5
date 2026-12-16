@@ -206,6 +206,16 @@ impl DifferentiableLut {
         self
     }
 
+    /// The batch normalization scale (BinaryBrain4 `get_gamma`).
+    pub fn gamma(&self) -> f32 {
+        self.gamma
+    }
+
+    /// The batch normalization shift (BinaryBrain4 `get_beta`).
+    pub fn beta(&self) -> f32 {
+        self.beta
+    }
+
     pub fn with_gamma(mut self, gamma: f32) -> Self {
         self.gamma = gamma;
         self
@@ -1317,6 +1327,16 @@ impl DifferentiableLut {
 }
 
 impl Layer for DifferentiableLut {
+    fn clear(&mut self) {
+        self.saved_input = None;
+        self.saved_patterns = None;
+        self.saved_table = None;
+        #[cfg(feature = "cuda")]
+        {
+            self.saved_raw = None;
+        }
+    }
+
     fn input_shape(&self) -> Vec<usize> {
         DifferentiableLut::input_shape(self).to_vec()
     }

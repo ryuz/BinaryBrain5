@@ -22,7 +22,7 @@
 //! is `step` followed by `zero_grad`. Host parameters are updated on the CPU
 //! and device parameters (see [`Parameter::Device`]) with CUDA kernels.
 
-use super::{Layer, LayerError, Parameter};
+use super::{Layer, LayerError, ObjectReader, ObjectWriter, Parameter};
 
 /// Per-parameter state arrays (AdaGrad `h`, Adam `m` / `v`), kept where the
 /// parameter lives.
@@ -238,6 +238,22 @@ impl OptimizerSgd {
         }
     }
 
+    /// BinaryBrain4 `OptimizerSgd_fp32` object (the learning rate).
+    pub fn dump_object(&self, writer: &mut ObjectWriter) {
+        writer.header("OptimizerSgd_fp32");
+        writer.i64(1);
+        writer.i64(0);
+        writer.f32(self.learning_rate);
+    }
+
+    pub fn load_object(&mut self, reader: &mut ObjectReader<'_>) -> Result<(), LayerError> {
+        reader.expect_header(&["OptimizerSgd_fp32"])?;
+        reader.version(&[1])?;
+        reader.version(&[0])?;
+        self.learning_rate = reader.f32()?;
+        Ok(())
+    }
+
     pub fn learning_rate(&self) -> f32 {
         self.learning_rate
     }
@@ -281,6 +297,22 @@ impl OptimizerAdaGrad {
             learning_rate,
             slots: Vec::new(),
         }
+    }
+
+    /// BinaryBrain4 `OptimizerAdaGrad_fp32` object (the learning rate).
+    pub fn dump_object(&self, writer: &mut ObjectWriter) {
+        writer.header("OptimizerAdaGrad_fp32");
+        writer.i64(1);
+        writer.i64(0);
+        writer.f32(self.learning_rate);
+    }
+
+    pub fn load_object(&mut self, reader: &mut ObjectReader<'_>) -> Result<(), LayerError> {
+        reader.expect_header(&["OptimizerAdaGrad_fp32"])?;
+        reader.version(&[1])?;
+        reader.version(&[0])?;
+        self.learning_rate = reader.f32()?;
+        Ok(())
     }
 
     pub fn learning_rate(&self) -> f32 {
@@ -334,6 +366,33 @@ impl OptimizerAdam {
             b2: beta2,
             slots: Vec::new(),
         }
+    }
+
+    /// BinaryBrain4 `OptimizerAdam_fp32` object: the hyperparameters and the
+    /// bias correction state (`beta^t`), not the moment estimates.
+    pub fn dump_object(&self, writer: &mut ObjectWriter) {
+        writer.header("OptimizerAdam_fp32");
+        writer.i64(1);
+        writer.i64(0);
+        writer.f32(self.learning_rate);
+        writer.f32(self.beta1);
+        writer.f32(self.beta2);
+        writer.i32(0); // BinaryBrain4 m_iter (never counted)
+        writer.f32(self.b1);
+        writer.f32(self.b2);
+    }
+
+    pub fn load_object(&mut self, reader: &mut ObjectReader<'_>) -> Result<(), LayerError> {
+        reader.expect_header(&["OptimizerAdam_fp32"])?;
+        reader.version(&[1])?;
+        reader.version(&[0])?;
+        self.learning_rate = reader.f32()?;
+        self.beta1 = reader.f32()?;
+        self.beta2 = reader.f32()?;
+        reader.i32()?;
+        self.b1 = reader.f32()?;
+        self.b2 = reader.f32()?;
+        Ok(())
     }
 
     pub fn learning_rate(&self) -> f32 {

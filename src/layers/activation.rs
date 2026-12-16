@@ -176,6 +176,10 @@ impl Binarize {
 }
 
 impl Layer for Binarize {
+    fn clear(&mut self) {
+        self.saved_input = None;
+    }
+
     fn name(&self) -> &'static str {
         "Binarize"
     }
@@ -313,6 +317,10 @@ impl HardTanh {
 }
 
 impl Layer for HardTanh {
+    fn clear(&mut self) {
+        self.saved_input = None;
+    }
+
     fn name(&self) -> &'static str {
         "HardTanh"
     }

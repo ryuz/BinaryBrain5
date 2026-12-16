@@ -42,7 +42,7 @@ mod connection;
 mod convolution;
 pub(crate) mod depthwise_dense;
 #[cfg(feature = "cuda")]
-mod device;
+pub(crate) mod device;
 mod differentiable_lut;
 pub mod hls;
 mod modulation;
@@ -261,6 +261,12 @@ pub trait Layer: Send {
     /// The sub layers [`send_command`] passes commands on to (a `Switcher`
     /// passes them to its current model only).
     fn visit_layers_mut(&mut self, _visitor: &mut dyn FnMut(&mut dyn Layer)) {}
+
+    /// Drops the data kept from `forward` for `backward` (BinaryBrain4
+    /// `clear`); containers clear their layers.
+    fn clear(&mut self) {
+        self.visit_layers_mut(&mut |layer| layer.clear());
+    }
 
     /// Instance name (BinaryBrain4 `GetName`); `None` when not named.
     fn instance_name(&self) -> Option<String> {
