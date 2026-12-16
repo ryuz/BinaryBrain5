@@ -764,3 +764,64 @@ def test_dense_affine_quantize_and_binary_dense_affine():
         data = fresh.dumps()
         fresh.loads(data)
         assert fresh.dumps() == data
+
+
+def test_binarybrain4_helper_functions(tmp_path):
+    import io
+    assert bb.int_from_bytes(bb.int_to_bytes(7) + b'r') == (b'r', 7)
+    assert bb.bool_from_bytes(bb.bool_to_bytes(True)) == (b'', True)
+    assert bb.string_from_bytes(bb.string_to_bytes('abc')) == (b'', 'abc')
+    data = bb.DenseAffine([3]).dumps()
+    rest, name = bb.load_object_header(data)
+    assert name == 'DenseAffine_fp32' and data.endswith(rest)
+    assert data.startswith(bb.dump_object_header('DenseAffine_fp32'))
+    assert bb.dtype_to_name(bb.DType.BIT) == 'bit' and bb.dtype_from_name('fp32') == int(bb.DType.FP32)
+    assert bb.dtype_bb_to_numpy(bb.dtype_numpy_to_bb(np.int16)) == np.int16
+    assert int(bb.Border.WRAP) == 4
+
+    lut = bb.AverageLut([2], input_shape=[12])
+    assert isinstance(lut, bb.SparseModel) and isinstance(lut, bb.Model) and isinstance(lut, bb.Object)
+    assert not isinstance(bb.ReLU(), bb.SparseModel)
+    assert isinstance(bb.OptimizerSgd(), bb.Object)
+    f = io.StringIO()
+    bb.dump_hls_lut_node(f, 'net', lut, 0)
+    assert 'inline ap_uint<1> net_lut_0(' in f.getvalue()
+
+    net = bb.Sequential([bb.DenseAffine([4]), bb.Sequential([bb.ReLU(), lut])])
+    assert [type(m).__name__ for m in bb.get_model_list(net, flatten=True)] == \
+        ['DenseAffine', 'ReLU', 'AverageLut']
+    assert bb.get_model_list(net) == [net]
+
+    for d in ['20260101_000000', '20260102_000000', '20260103_000000', 'keep']:
+        (tmp_path / d).mkdir()
+    (tmp_path / '20260103_000000' / 'a.bb_net').write_bytes(b'1')
+    assert bb.get_load_networks_path(str(tmp_path)).endswith('20260103_000000')
+    bb.remove_backups(str(tmp_path), keeps=2)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ['20260102_000000', '20260103_000000', 'keep']
+    assert bb.copy_network_files(str(tmp_path), 'copy', '20260103_000000', verbose=0)
+    assert (tmp_path / 'copy' / 'a.bb_net').read_bytes() == b'1'
+    assert bb.get_device_allocated_memory_size() >= 0
+    bb.garbage_collect_device_memory()
+
+
+def test_binarybrain4_constructor_arguments():
+    x = (np.random.default_rng(7).random((8, 12)) > 0.5).astype(np.float32)
+    b2r = bb.BinaryToReal(frame_integration_size=2, depth_integration_size=3, input_shape=[12])
+    assert b2r.get_output_shape() == [4]
+    y = b2r.forward(bb.FrameBuffer.from_numpy(x)).to_numpy()
+    expected = x.reshape(4, 2, 3, 4).mean(axis=(1, 2))
+    np.testing.assert_allclose(y, expected, atol=1e-6)
+    assert bb.BinaryToReal(output_shape=[4]).set_input_shape([12]) == [4]
+
+    lut = bb.AverageLut([2], binarize=False, binarize_input=True, input_shape=[12])
+    conn = np.array(lut.get_connection_list())
+    np.testing.assert_allclose(lut.forward(bb.FrameBuffer.from_numpy(x * 0.8)).to_numpy(),
+                               (x[:, conn] * 0.8 > 0.5).mean(axis=2), atol=1e-6)
+    for layer in [bb.Binarize(input_shape=[3]), bb.HardTanh(input_shape=[3]),
+                  bb.Sigmoid(input_shape=[3]), bb.Softmax(input_shape=[3]),
+                  bb.MaxPooling(input_shape=[1, 4, 4]), bb.RealToBinary(input_shape=[3])]:
+        assert layer.get_input_shape() in ([3], [1, 4, 4])
+    conv = bb.Convolution2d(sub_layer=bb.DenseAffine([2]), filter_size=(3, 3))
+    assert conv.set_input_shape([1, 5, 5]) == [2, 3, 3]
+    fb = bb.FrameBuffer(4, [3], bb.DType.BIT)
+    assert fb.node_shape == [3]

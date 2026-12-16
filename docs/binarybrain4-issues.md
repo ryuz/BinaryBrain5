@@ -290,13 +290,14 @@ BinaryBrain5 は host では memcpy、device では CUDA でコピーする。
 
 BinaryBrain5 の `Concatenate.forward` は `train` を渡す。
 
-### 31. `MaxLut` の `binarize` / `binarize_input` が効かない
+### 31. `MaxLut` / `AverageLut` の `binarize` / `binarize_input` が効かない（確認済み）
 
-`MaxLut(create_t)` のコンストラクタは `create.binarize_input` と
-`create.binarize_output` をメンバに写さない。そのため Python の
-`MaxLut(..., binarize=..., binarize_input=...)` は指定しても既定値
-（`binarize_input=false`、`binarize_output=true`）のままになる。コマンド
-`binarize_input` / `binarize_output` で切り替えたときだけ効く。
+`MaxLut(create_t)` と `AverageLut(create_t)` のコンストラクタは
+`create.binarize_input` と `create.binarize_output` をメンバに写さない。そのため
+Python の `MaxLut(..., binarize=..., binarize_input=...)`・`AverageLut(...)` は
+指定しても既定値（`binarize_input=false`、`binarize_output=true`）のままになる。
+コマンド `binarize_input` / `binarize_output` で切り替えたときだけ効く。
+確認結果: `AverageLut(binarize=False)` の出力は `±1` だった。
 
 BinaryBrain5 はコンストラクタの引数をそのまま使う。
 
@@ -332,3 +333,14 @@ BinaryBrain5 はコピーに対して計算する。
 出力や、ユーザーが渡したデータ）が量子化された値に書き換わる。
 
 BinaryBrain5 は量子化した値を新しいバッファに書く。
+
+### 36. `BinaryToReal` の `output_shape` が Python の既定値では無視される（確認済み）
+
+`SetInputShape` は `depth_integration_size > 0` のとき、出力ノード数が
+`入力ノード数 × depth_integration_size` と等しくなければ出力形状を入力形状から
+作り直す（`×` は `÷` の誤りと思われる）。Python の既定は
+`depth_integration_size=1` なので、`BinaryToReal(output_shape=[4])` に 12 ノードを
+入れると出力は `[12]` になる（指定が効くのは `depth_integration_size=0` のときだけ）。
+
+BinaryBrain5 は `depth_integration_size > 1` ならそれに従い、そうでなければ
+`output_shape` に従う。

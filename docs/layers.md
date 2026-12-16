@@ -19,9 +19,9 @@ BinaryBrain5 の層は、BinaryBrain4 と同じモデルインターフェース
 | 層 | BinaryBrain4 での対応 | 仕様 |
 |---|---|---|
 | `DifferentiableLut` | `DifferentiableLutN<6>` | 確率的 LUT + BatchNorm + 2 値化。`connection` は `random`（既定）・`serial`・`depthwise`（`[C, H, W]` の同じチャネル内からランダム）・`pointwise`（同じ画素位置のチャネルからランダム）。`binarize=False`（または `send_command("binary false")`）の非 2 値モードは、入力を `[0, 1]` に切り詰めた確率として計算する確率的 LUT（CPU/CUDA）。`send_command("lut_binarize true")` で LUT テーブルを `W > 0.5` の 0/1 として使う（両モード）。既定値は Python 版と同じ（`connection='random'`, `batch_norm=True`, `momentum=0.0`, `gamma=0.3`, `beta=0.5`, `seed=1`, `N=6`） |
-| `AverageLut` | `AverageLut` | 2 値化時は厳密な多数決（同数は 0。BIT 型と同じ）。backward は `dy/N` |
+| `AverageLut` | `AverageLut` | 2 値化時は厳密な多数決（同数は 0。BIT 型と同じ）。`binarize=False` では平均（`binarize_input=True` なら入力を `> 0.5` で 2 値化してから平均）。backward は `dy/N` |
 | `RealToBinary` | `RealToBinary` | 変調フレーム `f` は `(x - f/M)*M > 0.5`（= `x > (f+0.5)/M`）。`input_range_lo/hi` 対応。`depth_modulation_size=D` では入力チャネル `c` を `c*D+d` の `D` チャネルに広げ、先に `(x - d/D)*D` で変調する（BinaryBrain4 と同じ演算順）。backward は変調した全フレーム・チャネルの勾配の和 |
-| `BinaryToReal` | `BinaryToReal` | `M` フレームの平均。backward は `dy/M` |
+| `BinaryToReal` | `BinaryToReal` | `M` フレームの平均。`depth_integration_size=D`（出力形状は入力の `shape[0] / D`）または `output_shape` を指定すると、出力ノード `o` は入力ノード `o + k·出力ノード数` もまとめて平均する（BinaryBrain4 と同じ）。backward は平均した数で割った `dy` を各入力に返す |
 | `StochasticMaxPooling` | `StochasticMaxPooling2x2` / `StochasticMaxPooling` | 確率の OR（`y = 1 - Π(1 - x)`）。重なりなし窓、出力サイズは切り上げ。backward は `dy * Π_{j≠i}(1 - x_j)`。積の順序と精度は BinaryBrain4 の CUDA 版と同じ（2x2 は完全一致）。2x2 以外の窓、奇数サイズの端も正しく計算する（BinaryBrain4 の不具合 17・18） |
 | `Reduce` | `Reduce` | 多重化された出力を平均で折り返す（`y[o] = Σ_i x[o + i·出力数] / 倍率`）。`integration_size` 指定にも対応 |
 | `MaxLut` | `MaxLut` | `N` 入力の最大値（2 値入力では OR）。`binarize=True` で出力を `> 0.5` で 2 値化、`binarize_input=True` で入力を先に 2 値化。backward は最大値を持つ最初の入力に `dy` を返す。LUT テーブルは OR。コマンド `binary`、`binarize_input`、`binarize_output` |

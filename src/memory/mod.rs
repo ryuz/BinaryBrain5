@@ -263,9 +263,41 @@ impl DevicePool {
     }
 }
 
+/// Device bytes held by live buffers (not the cache).
+#[cfg(feature = "cuda")]
+static DEVICE_IN_USE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Device bytes held by live buffers, without the cache of freed
+/// allocations (BinaryBrain4 `get_device_allocated_memory_size`).
+pub fn device_allocated_size() -> usize {
+    #[cfg(feature = "cuda")]
+    {
+        DEVICE_IN_USE.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(not(feature = "cuda"))]
+    {
+        0
+    }
+}
+
+/// Returns the cached (freed) device allocations to CUDA (BinaryBrain4
+/// `garbage_collect_device_memory`).
+pub fn garbage_collect_device_memory() {
+    #[cfg(feature = "cuda")]
+    if let Ok(mut pool) = device_pool().lock() {
+        pool.trim(0);
+    }
+}
+
 #[cfg(feature = "cuda")]
 impl DeviceAllocation {
     fn new(len: usize) -> Result<Self, MemoryError> {
+        let allocation = Self::allocate(len)?;
+        DEVICE_IN_USE.fetch_add(allocation.len, std::sync::atomic::Ordering::Relaxed);
+        Ok(allocation)
+    }
+
+    fn allocate(len: usize) -> Result<Self, MemoryError> {
         if len == 0 {
             return Ok(Self {
                 ptr: NonNull::dangling(),
@@ -337,6 +369,9 @@ impl Drop for DeviceAllocation {
         if self.len == 0 {
             return;
         }
+        // Every allocation that reaches `drop` with its memory came from
+        // `new` (cached entries are released or handed out by `new`).
+        DEVICE_IN_USE.fetch_sub(self.len, std::sync::atomic::Ordering::Relaxed);
         let limit = device_pool_limit();
         if self.len <= limit {
             if let Ok(mut pool) = device_pool().lock() {
