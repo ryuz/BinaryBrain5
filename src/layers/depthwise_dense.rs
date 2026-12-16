@@ -42,7 +42,7 @@ pub fn quantize_signed(value: f32, bits: u32, scale: f32) -> f32 {
 }
 
 /// BinaryBrain4's default step of `bits` bits: `1 / 2^(bits - 1)`.
-fn default_scale(bits: i32, scale: f32) -> f32 {
+pub(crate) fn default_scale(bits: i32, scale: f32) -> f32 {
     if bits > 0 && scale <= 0.0 {
         1.0 / (1i64 << (bits - 1)) as f32
     } else {
@@ -357,49 +357,11 @@ impl DepthwiseDenseAffineQuantize {
 
     /// The input as F32 with the input quantization applied.
     fn quantized_input(&self, input: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
-        let input = f32_input(input)?;
-        let bits = self.input_bits();
-        if bits == 0 {
-            return Ok(input);
-        }
-        let scale = self.config.input_scale;
-        #[cfg(feature = "cuda")]
-        if super::device::use_device(&input) {
-            let output = super::device::device_buffer(input.frame_size(), input.node_shape())?;
-            let (x, x_stride) = input.f32_device_ptr()?;
-            let (y, y_stride) = output.f32_device_mut_ptr(true)?;
-            super::device::check(unsafe {
-                crate::cuda::kernels::layers::bb5_quantize_signed(
-                    x,
-                    x_stride as u64,
-                    y,
-                    y_stride as u64,
-                    input.node_size() as u64,
-                    input.frame_size() as u64,
-                    bits as i32,
-                    scale,
-                )
-            })?;
-            return Ok(output);
-        }
-        let output = FrameBuffer::new(
-            input.frame_size(),
-            input.node_shape().to_vec(),
-            DType::F32,
-            true,
-        )?;
-        let frames = input.frame_size();
-        input.with_f32_host(|x, x_stride| {
-            output.with_f32_host_mut(true, |y, y_stride| {
-                for node in 0..input.node_size() {
-                    for frame in 0..frames {
-                        y[node * y_stride + frame] =
-                            quantize_signed(x[node * x_stride + frame], bits, scale);
-                    }
-                }
-            })
-        })??;
-        Ok(output)
+        quantize_buffer(
+            &f32_input(input)?,
+            self.input_bits(),
+            self.config.input_scale,
+        )
     }
 
     fn forward_host(&self, x: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
@@ -786,4 +748,53 @@ fn param_shape(shape: &[usize]) -> Vec<usize> {
     } else {
         shape.to_vec()
     }
+}
+
+/// `input` (F32) quantized to `bits` signed bits with step `scale` into a
+/// new buffer (`input` itself when `bits == 0`).
+pub(crate) fn quantize_buffer(
+    input: &FrameBuffer,
+    bits: u32,
+    scale: f32,
+) -> Result<FrameBuffer, LayerError> {
+    if bits == 0 {
+        return Ok(input.clone());
+    }
+    #[cfg(feature = "cuda")]
+    if super::device::use_device(input) {
+        let output = super::device::device_buffer(input.frame_size(), input.node_shape())?;
+        let (x, x_stride) = input.f32_device_ptr()?;
+        let (y, y_stride) = output.f32_device_mut_ptr(true)?;
+        super::device::check(unsafe {
+            crate::cuda::kernels::layers::bb5_quantize_signed(
+                x,
+                x_stride as u64,
+                y,
+                y_stride as u64,
+                input.node_size() as u64,
+                input.frame_size() as u64,
+                bits as i32,
+                scale,
+            )
+        })?;
+        return Ok(output);
+    }
+    let output = FrameBuffer::new(
+        input.frame_size(),
+        input.node_shape().to_vec(),
+        DType::F32,
+        true,
+    )?;
+    let frames = input.frame_size();
+    input.with_f32_host(|x, x_stride| {
+        output.with_f32_host_mut(true, |y, y_stride| {
+            for node in 0..input.node_size() {
+                for frame in 0..frames {
+                    y[node * y_stride + frame] =
+                        quantize_signed(x[node * x_stride + frame], bits, scale);
+                }
+            }
+        })
+    })??;
+    Ok(output)
 }

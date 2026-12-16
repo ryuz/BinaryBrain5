@@ -188,10 +188,16 @@ impl ObjectWriter {
 
     /// `Tensor::DumpObject` of an FP32 tensor (the typed tensor without its
     /// own header follows the type code).
+    /// An empty tensor (a layer before `SetInputShape`) has no type and no
+    /// body, as BinaryBrain4 writes it.
     pub fn tensor_any_f32(&mut self, shape: &[usize], values: &[f32]) {
         self.header("Tensor");
         self.i64(1);
         self.i64(0);
+        if values.is_empty() {
+            self.i32(0);
+            return;
+        }
         self.i32(TYPE_FP32);
         let data: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
         self.tensor_body(shape, 4, &data);
@@ -406,6 +412,9 @@ impl<'a> ObjectReader<'a> {
         self.version(&[1])?;
         self.version(&[0])?;
         let dtype = self.i32()?;
+        if dtype == 0 {
+            return Ok((Vec::new(), Vec::new()));
+        }
         if dtype != TYPE_FP32 {
             return Err(format_error(format!(
                 "expected an FP32 tensor, found type {dtype:#x}"

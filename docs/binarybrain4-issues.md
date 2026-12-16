@@ -323,3 +323,12 @@ BinaryBrain5 は CPU・GPU とも float の最小値から始め、`binarize_inp
 リストが `6 ** depth` 倍に変わり、同じリストで 2 つ目のブロックを作ると形が変わる。
 
 BinaryBrain5 はコピーに対して計算する。
+
+### 35. 量子化付きの層が入力バッファを書き換える（確認済み）
+
+`DenseAffineQuantize` と `DepthwiseDenseAffineQuantize` の `Forward` は、
+`input_bits > 0` のとき `x_buf.Quantize_inplace(...)` で入力を量子化する。
+`FrameBuffer` はコピーしてもメモリを共有するため、呼び出し側のバッファ（前の層の
+出力や、ユーザーが渡したデータ）が量子化された値に書き換わる。
+
+BinaryBrain5 は量子化した値を新しいバッファに書く。

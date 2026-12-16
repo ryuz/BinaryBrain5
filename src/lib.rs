@@ -26,8 +26,8 @@ pub mod losses {
 
 pub use data::{DataError, MnistDataset};
 pub use layers::{
-    AverageLut, BatchNormalization, Binarize, BinaryLut, BinaryToReal, BitEncode, BorderMode,
-    Concatenate, Connection, Convolution2d, DepthwiseDenseAffineQuantize,
+    AverageLut, BatchNormalization, Binarize, BinaryDenseAffine, BinaryLut, BinaryToReal,
+    BitEncode, BorderMode, Concatenate, Connection, Convolution2d, DepthwiseDenseAffineQuantize,
     DepthwiseDenseAffineQuantizeConfig, DifferentiableLut, Dropout, Filter2dInfo, Filter2dKind,
     HardTanh, InsertBitError, Layer, LayerError, LutTable, MaxLut, MaxPooling, ObjectReader,
     ObjectWriter, OptimizerAdaGrad, OptimizerAdam, OptimizerSgd, Parameter, RealToBinary, Reduce,
@@ -43,7 +43,9 @@ pub use memory::{DeviceConstGuard, DeviceGuard, HostConstGuard, HostGuard, Memor
 pub use metrics::{
     MetricsBinaryCategoricalAccuracy, MetricsCategoricalAccuracy, MetricsMeanSquaredError,
 };
-pub use models::{AveragePooling2d, DenseAffine, ModelError, ReLU, Reshape, Sigmoid, Softmax};
+pub use models::{
+    AveragePooling2d, DenseAffine, DenseQuantize, ModelError, ReLU, Reshape, Sigmoid, Softmax,
+};
 pub use tensor::{DType, FrameBuffer, Tensor, TensorError};
 
 #[cfg(feature = "python")]

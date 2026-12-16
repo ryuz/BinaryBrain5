@@ -305,7 +305,11 @@ fn max_lut_takes_the_maximum_and_routes_the_gradient() {
             assert_eq!(y.is_bit(), bit && binarize);
             let y = values(&y);
             let dy: Vec<f32> = (0..frames * 4).map(|i| (i % 7) as f32 - 3.0).collect();
-            let dx = values(&layer.backward(&buffer(frames, &[4], &dy, host_only)).unwrap());
+            let dx = values(
+                &layer
+                    .backward(&buffer(frames, &[4], &dy, host_only))
+                    .unwrap(),
+            );
             let lut = layer.lut_table().unwrap().unwrap();
             let mut expected_dx = vec![0.0f32; frames * inputs];
             for f in 0..frames {
@@ -315,7 +319,11 @@ fn max_lut_takes_the_maximum_and_routes_the_gradient() {
                         .iter()
                         .map(|&c| {
                             let v = data[f * inputs + c];
-                            if binarize_input { (v > 0.5) as u8 as f32 } else { v }
+                            if binarize_input {
+                                (v > 0.5) as u8 as f32
+                            } else {
+                                v
+                            }
                         })
                         .collect();
                     let m = v.iter().copied().fold(f32::MIN, f32::max);
@@ -365,13 +373,17 @@ fn standalone_im2col_and_col2im_match_convolution2d() {
             .forward(&buffer(frames, &shape, &x, host_only), true)
             .unwrap();
         let mut col2im = ConvolutionCol2Im::new(oh, ow).unwrap();
-        let y = col2im.forward(&col.reshape(vec![12]).unwrap(), true).unwrap();
+        let y = col2im
+            .forward(&col.reshape(vec![12]).unwrap(), true)
+            .unwrap();
         assert_eq!(y.node_shape(), &[12, oh, ow]);
         assert_eq!(values(&y), values(&expected));
         let dy = pattern(frames, 12 * oh * ow);
         let dyb = buffer(frames, &[12, oh, ow], &dy, host_only);
         let dcol = col2im.backward(&dyb).unwrap();
-        let dx = im2col.backward(&dcol.reshape(vec![2, 3, 2]).unwrap()).unwrap();
+        let dx = im2col
+            .backward(&dcol.reshape(vec![2, 3, 2]).unwrap())
+            .unwrap();
         let expected_dx = conv.backward(&dyb).unwrap();
         assert_eq!(values(&dx), values(&expected_dx));
         roundtrip(&im2col, &mut ConvolutionIm2Col::new(1, 1, 1, 1).unwrap());
@@ -401,4 +413,119 @@ fn plain_depthwise_dense_affine_uses_its_own_format() {
     let mut other = DepthwiseDenseAffineQuantize::new(config).unwrap();
     load_layer(&mut other, &data).unwrap();
     assert!(other.is_plain());
+}
+
+#[test]
+fn dense_affine_quantize_matches_the_reference() {
+    use crate::models::{DenseAffine, DenseQuantize};
+    use depthwise_dense::quantize_signed;
+    let (frames, inputs, outputs) = (9usize, 20usize, 7usize);
+    let x: Vec<f32> = pattern(frames, inputs)
+        .iter()
+        .map(|v| v * 4.0 - 2.0)
+        .collect();
+    let dy = pattern(frames, outputs);
+    let config = DenseQuantize {
+        weight_bits: 3,
+        weight_scale: 0.0,
+        input_bits: 4,
+        input_scale: 0.25,
+        output_bits: 6,
+        output_scale: 0.05,
+        ..Default::default()
+    };
+    let make = || {
+        DenseAffine::with_output_shape(vec![outputs])
+            .unwrap()
+            .with_quantize(config.clone())
+            .unwrap()
+    };
+    let mut results = Vec::new();
+    for host_only in sides() {
+        let mut layer = make();
+        let input = buffer(frames, &[inputs], &x, host_only);
+        let y = values(&layer.forward(&input, true).unwrap());
+        assert_eq!(values(&input), x, "the input must stay unchanged");
+        let dx = values(
+            &layer
+                .backward(&buffer(frames, &[outputs], &dy, host_only))
+                .unwrap(),
+        );
+        let w = layer.weights().unwrap();
+        let b = layer.bias().unwrap();
+        let wq: Vec<f32> = w.iter().map(|&v| quantize_signed(v, 3, 0.25)).collect();
+        assert_eq!(layer.quantized_weights().unwrap(), wq);
+        let xq: Vec<f32> = x.iter().map(|&v| quantize_signed(v, 4, 0.25)).collect();
+        for f in 0..frames {
+            for o in 0..outputs {
+                let acc = quantize_signed(b[o], 3, 0.25)
+                    + (0..inputs)
+                        .map(|i| wq[o * inputs + i] * xq[f * inputs + i])
+                        .sum::<f32>();
+                let expected = quantize_signed(acc, 6, 0.05);
+                assert!((y[f * outputs + o] - expected).abs() < 1e-5);
+            }
+            for i in 0..inputs {
+                let expected: f32 = (0..outputs)
+                    .map(|o| wq[o * inputs + i] * dy[f * outputs + o])
+                    .sum();
+                assert!((dx[f * inputs + i] - expected).abs() < 1e-5);
+            }
+        }
+        let (dw, _) = layer.gradients().unwrap();
+        let expected: f32 = (0..frames).map(|f| dy[f * outputs] * xq[f * inputs]).sum();
+        assert!((dw[0] - expected).abs() < 1e-5);
+        assert_eq!(layer.name(), "DenseAffineQuantize");
+        let data = roundtrip(&layer, &mut make());
+        assert!(data.windows(24).any(|w| w == b"DenseAffineQuantize_fp32"));
+        results.push(y);
+    }
+    if results.len() == 2 {
+        assert_eq!(results[0], results[1], "GPU must match CPU");
+    }
+}
+
+#[test]
+fn binary_dense_affine_chains_affine_batch_norm_and_binarize() {
+    use crate::models::DenseAffine;
+    let (frames, inputs) = (16usize, 10usize);
+    let x: Vec<f32> = pattern(frames, inputs).iter().map(|v| v * 2.0 - 1.0).collect();
+    let make = |bn: bool| {
+        BinaryDenseAffine::new(
+            DenseAffine::with_output_shape(vec![5]).unwrap(),
+            BatchNormalization::new(),
+            Binarize::new(),
+            false,
+        )
+        .with_batch_norm(bn)
+    };
+    for host_only in sides() {
+        for bn in [true, false] {
+            let mut layer = make(bn);
+            let input = buffer(frames, &[inputs], &x, host_only);
+            let y = values(&layer.forward(&input, true).unwrap());
+            assert_eq!(layer.output_shape(), vec![5]);
+            // The same chain built by hand.
+            let mut affine = DenseAffine::with_output_shape(vec![5]).unwrap();
+            let mut norm = BatchNormalization::new();
+            let mut act = Binarize::new();
+            let mut h = affine.forward(&input, true).unwrap();
+            if bn {
+                h = norm.forward(&h, true).unwrap();
+            }
+            let expected = values(&act.forward(&h, true).unwrap());
+            assert_eq!(y, expected);
+            let dy = pattern(frames, 5);
+            let dx = values(&layer.backward(&buffer(frames, &[5], &dy, host_only)).unwrap());
+            let mut g = act.backward(&buffer(frames, &[5], &dy, host_only)).unwrap();
+            if bn {
+                g = norm.backward(&g).unwrap();
+            }
+            assert_eq!(dx, values(&affine.backward(&g).unwrap()));
+            let mut count = 0;
+            layer.visit_parameters(&mut |_| count += 1);
+            assert_eq!(count, 4, "affine and batch normalization parameters");
+            roundtrip(&layer, &mut make(true));
+        }
+    }
 }

@@ -199,6 +199,7 @@ fn apply_one(
 
 /// Clears every gradient of `model` (BinaryBrain4 `Optimizer::ZeroGrad`).
 pub fn zero_grad(model: &mut dyn Layer) -> Result<(), LayerError> {
+    #[cfg_attr(not(feature = "cuda"), allow(unused_mut))]
     let mut result = Ok(());
     model.visit_parameters(&mut |parameter| {
         if result.is_err() {
