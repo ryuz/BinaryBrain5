@@ -17,8 +17,10 @@
 //! - FP32 (default): the gradient goes to the first maximum of the window
 //!   (raster order).
 //! - binary (`fw_dtype = BIT` in BinaryBrain4, [`MaxPooling::with_binary`]):
-//!   the gradient goes to the first input that is `1`; when every input is
-//!   `0` the gradient is dropped.
+//!   the gradient goes to the first input that is `1`.
+//!
+//! In both, the gradient is dropped when every input of the window is `0`
+//! (the fixed BinaryBrain4; it gave the gradient to the first input in FP32).
 
 use super::differentiable_lut::zeroed;
 use super::object::{self, ObjectReader, ObjectWriter};
@@ -228,10 +230,14 @@ impl Layer for MaxPooling {
                                         let g = dy[out_node * dy_stride + frame];
                                         let mut arg = usize::MAX;
                                         let mut best = f32::MIN;
+                                        let mut all_zero = true;
                                         for iy in oy * fh..((oy + 1) * fh).min(h) {
                                             for ix in ox * fw..((ox + 1) * fw).min(w) {
                                                 let node = (c * h + iy) * w + ix;
                                                 let v = x[node * x_stride + frame];
+                                                if v != 0.0 {
+                                                    all_zero = false;
+                                                }
                                                 let take = if binary {
                                                     arg == usize::MAX && v > 0.5
                                                 } else {
@@ -243,7 +249,7 @@ impl Layer for MaxPooling {
                                                 }
                                             }
                                         }
-                                        if arg != usize::MAX {
+                                        if arg != usize::MAX && !all_zero {
                                             // SAFETY: each worker writes its own frames.
                                             unsafe { dx.write(arg * dx_stride + frame, g) };
                                         }

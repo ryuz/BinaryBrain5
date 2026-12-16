@@ -115,24 +115,24 @@ fn max_pooling_follows_binarybrain4_bit_semantics() {
 #[test]
 fn max_pooling_follows_binarybrain4_fp32_semantics() {
     let mut layer = MaxPooling::new(2, 2).unwrap();
-    // 1 channel, 2x4 -> 1x2 output.
+    // 1 channel, 2x6 -> 1x3 output.
     #[rustfmt::skip]
     let x = [
-        1.0, 2.0, 0.0, 0.0,
-        5.0, 6.0, 0.0, 0.0,
+        1.0, 2.0, 0.0, 0.0, -1.0,  0.0,
+        5.0, 6.0, 0.0, 0.0, -2.0, -3.0,
     ];
-    let y = values(&layer.forward(&buffer(1, &[1, 2, 4], &x), true).unwrap());
-    assert_eq!(y, vec![6.0, 0.0]);
+    let y = values(&layer.forward(&buffer(1, &[1, 2, 6], &x), true).unwrap());
+    assert_eq!(y, vec![6.0, 0.0, 0.0]);
     let dx = values(
         &layer
-            .backward(&buffer(1, &[1, 1, 2], &[10.0, 20.0]))
+            .backward(&buffer(1, &[1, 1, 3], &[10.0, 20.0, 30.0]))
             .unwrap(),
     );
-    // Gradient to the first maximum, also for an all-zero window.
+    // Gradient to the first maximum; an all-zero window drops it.
     #[rustfmt::skip]
     let expected = [
-        0.0, 0.0, 20.0, 0.0,
-        0.0, 10.0, 0.0, 0.0,
+        0.0,  0.0, 0.0, 0.0, 0.0, 30.0,
+        0.0, 10.0, 0.0, 0.0, 0.0,  0.0,
     ];
     assert_eq!(dx, expected.to_vec());
 }
