@@ -1,3 +1,11 @@
+// --------------------------------------------------------------------------
+//  Binary Brain  -- binary neural net framework
+//
+//                                Copyright (C) 2018-2026 by Ryuji Fuchikami
+//                                https://github.com/ryuz
+//                                ryuz@rtc-lab.com
+// --------------------------------------------------------------------------
+
 // Shared CUDA streams and host<->device copy helpers (used by src/cuda/runtime.rs).
 
 #include "common.cuh"

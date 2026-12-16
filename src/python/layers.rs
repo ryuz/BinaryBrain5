@@ -1,3 +1,11 @@
+// --------------------------------------------------------------------------
+//  Binary Brain  -- binary neural net framework
+//
+//                                Copyright (C) 2018-2026 by Ryuji Fuchikami
+//                                https://github.com/ryuz
+//                                ryuz@rtc-lab.com
+// --------------------------------------------------------------------------
+
 //! Python bindings of the layers (BinaryBrain4 compatible model classes).
 //!
 //! Constructors take the same arguments as BinaryBrain4's Python classes.

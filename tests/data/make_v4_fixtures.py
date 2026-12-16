@@ -1,3 +1,11 @@
+# --------------------------------------------------------------------------
+#  Binary Brain  -- binary neural net framework
+#
+#                                Copyright (C) 2018-2026 by Ryuji Fuchikami
+#                                https://github.com/ryuz
+#                                ryuz@rtc-lab.com
+# --------------------------------------------------------------------------
+
 # Generates BinaryBrain4 reference data for the BinaryBrain5 Rust tests.
 import binarybrain as bb4, numpy as np, os
 out = '/home/ryuji/git-work/BinaryBrainAi2/BinaryBrain5/tests/data'
