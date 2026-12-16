@@ -3,7 +3,7 @@
 #
 #                                Copyright (C) 2018-2026 by Ryuji Fuchikami
 #                                https://github.com/ryuz
-#                                ryuz@rtc-lab.com
+#                                ryufuchi@gmail.com
 # --------------------------------------------------------------------------
 
 """MNIST 4-input LUT-Network MLP (BinaryBrain4 MnistDifferentiableLut4Simple compatible).

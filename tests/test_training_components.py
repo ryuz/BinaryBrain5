@@ -3,7 +3,7 @@
 #
 #                                Copyright (C) 2018-2026 by Ryuji Fuchikami
 #                                https://github.com/ryuz
-#                                ryuz@rtc-lab.com
+#                                ryufuchi@gmail.com
 # --------------------------------------------------------------------------
 
 """Python API tests (BinaryBrain4 compatible layers)."""
