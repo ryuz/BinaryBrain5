@@ -6,8 +6,10 @@ BinaryBrain5 への移植中に見つけた BinaryBrain4（4.3.2）の不具合�
 「確認済み」は、BinaryBrain4 を実行して現象を再現したもの。
 
 BinaryBrain4 リポジトリのブランチ `fix/b5-found-issues` で、1・3・4・8・10・12・13・
-15・16・17・19・20・21 を修正した（1 件 1 コミット）。修正後の BinaryBrain4 で
-各現象が解消することを確認済み。20・21 の修正後は、`MnistStochasticLutCnn` を
+15・16・17・19・20・21・22・23・24・25・26・28・29・30・31・32・33・34・35・36・37・38・
+39・40 を修正した（1 件 1 コミット）。修正後の BinaryBrain4 で各現象が解消することを確認済み。
+2・27 は保存形式が変わるため、5・6・7・9・11・14・18 は設計の判断や大きな変更が
+必要なため修正していない。20・21 の修正後は、`MnistStochasticLutCnn` を
 同じ初期値から学習すると BinaryBrain4（GPU）と BinaryBrain5 の経過が一致する。
 
 ## 不具合
@@ -360,10 +362,11 @@ BinaryBrain5 は `float`（`isnan` は `bool`）を返す。
 
 BinaryBrain5 の `Tensor.var()` / `std()` は母分散（`numpy.var` と同じ）とその平方根を返す。
 
-### 39. `Tensor` の UINT 型の NumPy 変換が符号付きになる（確認済み）
+### 39. UINT8 の NumPy 変換が符号付きになる（確認済み）
 
-core の `numpy_uint8`〜`numpy_uint64` と `set_numpy_uint8` が `std::int8_t` など
-符号付きの型で登録されている（`Tensor::Numpy<std::int8_t>`）。
+core の `Tensor` の `numpy_uint8`・`set_numpy_uint8` と `FrameBuffer` の
+`numpy_uint8` が `std::int8_t` で登録されている（`Tensor::Numpy<std::int8_t>`。
+16〜64 ビットは正しい）。
 `Tensor.from_numpy(np.array([200], np.uint8)).numpy()` は `int8` の `[-56]` になる。
 BIT 型の `FrameBuffer.numpy()` も同じ理由で `int8` になる。
 
