@@ -188,7 +188,12 @@ net = bb.Sequential([
 （層構成と形状の文字列。書式は BinaryBrain4 の `GetInfoString` と同じだが、
 Convolution2d の内部の Im2Col / Col2Im は表示しない）を持つ。モジュール関数は
 `get_version_string()`、`get_device_count()`、`get_device_name(device)`、
-`set_device(device)`（GPU 処理の前に呼ぶ）、`make_image_tile(rows, cols, gen)`、
+`set_device(device)`（GPU 処理の前に呼ぶ）、`get_device_properties_string(device)`
+（BinaryBrain4 と同じ書式）、`get_device_properties(device)`（dict）、
+`get_cuda_driver_version()` / `get_cuda_driver_version_string()`、
+`is_device_available()`、`set_host_only(flag)`（以後に作るバッファ・層を CPU に
+置く。作成済みのものはそのまま）、`omp_set_num_threads(n)`（CPU 処理のスレッド数。
+0 で全 CPU）、`make_image_tile(rows, cols, gen)`、
 `write_ppm(fname, img)` と、計時用の `device_synchronize()`（BinaryBrain5 の
 拡張）。
 

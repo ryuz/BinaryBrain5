@@ -441,6 +441,23 @@ impl MemoryState {
     }
 }
 
+static HOST_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// BinaryBrain4 `set_host_only`: while true, new memory is host only (the
+/// device is not used). Memory created before keeps its placement.
+pub fn set_host_only(host_only: bool) {
+    HOST_ONLY.store(host_only, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// BinaryBrain4 `is_device_available`: CUDA is built in, a device exists and
+/// [`set_host_only`] is off.
+pub fn is_device_available() -> bool {
+    #[cfg(feature = "cuda")]
+    return !HOST_ONLY.load(std::sync::atomic::Ordering::Relaxed) && cuda::available();
+    #[cfg(not(feature = "cuda"))]
+    false
+}
+
 pub struct Memory {
     state: Mutex<MemoryState>,
     device_available: bool,
@@ -449,7 +466,7 @@ pub struct Memory {
 impl Memory {
     pub fn new(size: usize, host_only: bool) -> Result<Self, MemoryError> {
         #[cfg(feature = "cuda")]
-        let device_available = !host_only && cuda::available();
+        let device_available = !host_only && is_device_available();
         #[cfg(not(feature = "cuda"))]
         let device_available = false;
 

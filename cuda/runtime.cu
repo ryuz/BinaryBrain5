@@ -2,6 +2,8 @@
 
 #include "common.cuh"
 
+#include <cstdio>
+
 cudaStream_t bb5_cuda_stream()
 {
     static cudaStream_t stream = [] {
@@ -109,4 +111,56 @@ extern "C" int bb5_cuda_device_name(int device, char* name, int size)
 extern "C" int bb5_cuda_set_device(int device)
 {
     return static_cast<int>(cudaSetDevice(device));
+}
+
+// BinaryBrain4 `get_device_properties_string` (OutputDeviceProperties format).
+extern "C" int bb5_cuda_device_properties(int device, char* text, int size)
+{
+    if (size <= 0) return static_cast<int>(cudaErrorInvalidValue);
+    cudaDeviceProp p;
+    cudaError_t error = cudaGetDeviceProperties(&p, device);
+    if (error != cudaSuccess) return static_cast<int>(error);
+    auto attribute = [device](cudaDeviceAttr attr) {
+        int value = 0;
+        cudaDeviceGetAttribute(&value, attr, device);
+        return value;
+    };
+    snprintf(text, size,
+        "name                     : %s\n"
+        "totalGlobalMem           : %zu\n"
+        "sharedMemPerBlock        : %zu\n"
+        "regsPerBlock             : %d\n"
+        "warpSize                 : %d\n"
+        "memPitch                 : %zu\n"
+        "maxThreadsPerBlock       : %d\n"
+        "maxThreadsDim[0]         : %d\n"
+        "maxThreadsDim[1]         : %d\n"
+        "maxThreadsDim[2]         : %d\n"
+        "maxGridSize[0]           : %d\n"
+        "maxGridSize[1]           : %d\n"
+        "maxGridSize[2]           : %d\n"
+        "clockRate                : %d\n"
+        "totalConstMem            : %zu\n"
+        "major                    : %d\n"
+        "minor                    : %d\n"
+        "textureAlignment         : %zu\n"
+        "deviceOverlap            : %d\n"
+        "multiProcessorCount      : %d\n"
+        "kernelExecTimeoutEnabled : %d\n"
+        "integrated               : %d\n"
+        "canMapHostMemory         : %d\n"
+        "computeMode              : %d\n",
+        p.name, p.totalGlobalMem, p.sharedMemPerBlock, p.regsPerBlock, p.warpSize,
+        p.memPitch, p.maxThreadsPerBlock, p.maxThreadsDim[0], p.maxThreadsDim[1],
+        p.maxThreadsDim[2], p.maxGridSize[0], p.maxGridSize[1], p.maxGridSize[2],
+        attribute(cudaDevAttrClockRate), p.totalConstMem, p.major, p.minor,
+        p.textureAlignment, attribute(cudaDevAttrGpuOverlap), p.multiProcessorCount,
+        attribute(cudaDevAttrKernelExecTimeout), p.integrated, p.canMapHostMemory,
+        attribute(cudaDevAttrComputeMode));
+    return 0;
+}
+
+extern "C" int bb5_cuda_driver_version(int* version)
+{
+    return static_cast<int>(cudaDriverGetVersion(version));
 }

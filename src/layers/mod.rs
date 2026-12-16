@@ -451,6 +451,44 @@ pub fn set_device(device: usize) -> Result<(), LayerError> {
     Ok(())
 }
 
+pub use crate::memory::{is_device_available, set_host_only};
+pub use parallel::set_num_threads;
+
+/// BinaryBrain4 `get_device_properties_string(device)`: the CUDA device
+/// properties, one `name : value` per line (`None` without that device).
+pub fn get_device_properties_string(device: usize) -> Option<String> {
+    #[cfg(feature = "cuda")]
+    if device < get_device_count() {
+        let mut text = vec![0u8; 4096];
+        let code = unsafe {
+            crate::cuda::runtime::bb5_cuda_device_properties(
+                device as i32,
+                text.as_mut_ptr(),
+                text.len() as i32,
+            )
+        };
+        if code == 0 {
+            let end = text.iter().position(|&c| c == 0).unwrap_or(text.len());
+            return Some(String::from_utf8_lossy(&text[..end]).into_owned());
+        }
+    }
+    let _ = device;
+    None
+}
+
+/// The CUDA driver version (BinaryBrain4 `get_cuda_driver_version`, e.g.
+/// 13000), 0 without CUDA.
+pub fn get_cuda_driver_version() -> i32 {
+    #[cfg(feature = "cuda")]
+    {
+        let mut version = 0;
+        if unsafe { crate::cuda::runtime::bb5_cuda_driver_version(&mut version) } == 0 {
+            return version;
+        }
+    }
+    0
+}
+
 /// Waits until all queued GPU work has finished (no-op without CUDA).
 /// Useful for timing measurements.
 pub fn device_synchronize() -> Result<(), LayerError> {

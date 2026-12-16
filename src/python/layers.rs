@@ -1864,6 +1864,13 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(get_device_count, module)?)?;
     module.add_function(wrap_pyfunction!(get_device_name, module)?)?;
     module.add_function(wrap_pyfunction!(set_device, module)?)?;
+    module.add_function(wrap_pyfunction!(get_device_properties_string, module)?)?;
+    module.add_function(wrap_pyfunction!(get_device_properties, module)?)?;
+    module.add_function(wrap_pyfunction!(get_cuda_driver_version, module)?)?;
+    module.add_function(wrap_pyfunction!(get_cuda_driver_version_string, module)?)?;
+    module.add_function(wrap_pyfunction!(is_device_available, module)?)?;
+    module.add_function(wrap_pyfunction!(set_host_only, module)?)?;
+    module.add_function(wrap_pyfunction!(omp_set_num_threads, module)?)?;
     let helpers = PyModule::from_code(
         module.py(),
         &std::ffi::CString::new(include_str!("helpers.py")).expect("no NUL in helpers.py"),
@@ -2035,6 +2042,71 @@ fn get_device_name(device: usize) -> String {
 #[pyo3(signature = (device=0))]
 fn set_device(device: usize) -> PyResult<()> {
     crate::layers::set_device(device).map_err(convert_error)
+}
+
+/// BinaryBrain4 `get_device_properties_string(device)`; `"no CUDA\n"`
+/// without that device.
+#[pyfunction]
+#[pyo3(signature = (device=0))]
+fn get_device_properties_string(device: usize) -> String {
+    crate::layers::get_device_properties_string(device).unwrap_or_else(|| "no CUDA\n".into())
+}
+
+/// The device properties as a dict (`name : value` of
+/// `get_device_properties_string`, numbers as int).
+#[pyfunction]
+#[pyo3(signature = (device=0))]
+fn get_device_properties(
+    py: Python<'_>,
+    device: usize,
+) -> PyResult<Bound<'_, pyo3::types::PyDict>> {
+    let dict = pyo3::types::PyDict::new(py);
+    for line in crate::layers::get_device_properties_string(device)
+        .unwrap_or_default()
+        .lines()
+    {
+        if let Some((key, value)) = line.split_once(" : ") {
+            let (key, value) = (key.trim(), value.trim());
+            match value.parse::<i64>() {
+                Ok(number) => dict.set_item(key, number)?,
+                Err(_) => dict.set_item(key, value)?,
+            }
+        }
+    }
+    Ok(dict)
+}
+
+#[pyfunction]
+fn get_cuda_driver_version() -> i32 {
+    crate::layers::get_cuda_driver_version()
+}
+
+/// `"major.minor"` of the CUDA driver version, as BinaryBrain4.
+#[pyfunction]
+fn get_cuda_driver_version_string() -> String {
+    let version = crate::layers::get_cuda_driver_version();
+    format!("{}.{}", version / 1000, version % 1000 / 10)
+}
+
+/// True when new buffers can use the GPU (CUDA build, a device, and
+/// `set_host_only(False)`).
+#[pyfunction]
+fn is_device_available() -> bool {
+    crate::layers::is_device_available()
+}
+
+/// BinaryBrain4 `set_host_only`: buffers and layers created afterwards stay
+/// on the host (CPU) while true.
+#[pyfunction]
+fn set_host_only(host_only: bool) {
+    crate::layers::set_host_only(host_only)
+}
+
+/// BinaryBrain4 `omp_set_num_threads`: limits the host worker threads
+/// (0: every CPU).
+#[pyfunction]
+fn omp_set_num_threads(threads: usize) {
+    crate::layers::set_num_threads(threads)
 }
 
 #[pyfunction]

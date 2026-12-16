@@ -526,3 +526,27 @@ def test_frame_buffer_operators():
         np.testing.assert_array_equal((1.0 - y).to_numpy(), 1.0 - b)
         np.testing.assert_array_equal((2 * x).to_numpy(), 2 * a)
         np.testing.assert_array_equal((6.0 / y).to_numpy(), np.float32(6.0) / b)
+
+
+def test_system_functions():
+    # BinaryBrain4 introduction/binarybrain_system calls.
+    assert isinstance(bb.get_version_string(), str)
+    bb.omp_set_num_threads(2)
+    bb.omp_set_num_threads(0)
+    count = bb.get_device_count()
+    assert isinstance(bb.get_cuda_driver_version_string(), str)
+    text = bb.get_device_properties_string(0)
+    assert text.startswith("name") if count else text == "no CUDA\n"
+    available = bb.is_device_available()
+    assert available == (count > 0 and available)
+    try:
+        bb.set_host_only(True)
+        assert not bb.is_device_available()
+        x = bb.FrameBuffer.from_numpy(np.zeros((2, 3), dtype=np.float32))
+        assert not x.device_available
+        layer = bb.ReLU()
+        layer.set_input_shape([3])
+        np.testing.assert_array_equal(layer.forward(x).to_numpy(), np.zeros((2, 3)))
+    finally:
+        bb.set_host_only(False)
+    assert bb.is_device_available() == available
