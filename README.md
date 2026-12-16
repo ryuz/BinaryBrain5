@@ -29,6 +29,9 @@ BinaryBrain4 の不具合一覧（[docs/binarybrain4-issues.md](docs/binarybrain
 
 ## ビルド
 
+feature は `cuda`（CUDA カーネル。ビルドに CUDA Toolkit が必要）と `python`（PyO3 の Python
+拡張。maturin は自動で有効にする）の 2 つで、既定はどちらも無効（CPU のみの Rust ライブラリ）。
+
 CPU ビルドとテスト:
 
 ```bash
