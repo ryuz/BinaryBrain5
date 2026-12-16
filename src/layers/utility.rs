@@ -651,24 +651,31 @@ impl Layer for InsertBitError {
         }
     }
 
-    /// BinaryBrain4 writes only the error rate (`mask_mode` is not saved).
+    /// BinaryBrain4 format version 2: the error rate and `mask_mode`.
     fn dump_object(&self, w: &mut ObjectWriter) -> Result<(), LayerError> {
         w.header(&format!(
             "InsertBitError_{}_fp32",
             object::binary_type_name(self.bit_dtype)
         ));
-        w.i64(1);
+        w.i64(2);
         w.model_base("");
         w.f64(self.error_rate);
+        w.bool(self.mask_mode);
         Ok(())
     }
 
     fn load_object(&mut self, r: &mut ObjectReader<'_>) -> Result<(), LayerError> {
         let name = r.header()?;
         let bit = object::parse_binary_name(&name, "InsertBitError_")?;
-        r.version(&[1])?;
+        let version = r.version(&[1, 2])?;
         r.model_base()?;
         let rate = r.f64()?;
+        // version 1 does not save mask_mode: keep the current setting
+        let mask_mode = if version >= 2 {
+            r.bool()?
+        } else {
+            self.mask_mode
+        };
         if !(0.0..=1.0).contains(&rate) {
             return Err(invalid(format!(
                 "InsertBitError object: invalid error_rate {rate}"
@@ -676,6 +683,7 @@ impl Layer for InsertBitError {
         }
         self.bit_dtype = bit;
         self.error_rate = rate;
+        self.mask_mode = mask_mode;
         Ok(())
     }
 }

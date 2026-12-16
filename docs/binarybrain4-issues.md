@@ -7,9 +7,8 @@ BinaryBrain5 への移植中に見つけた BinaryBrain4（4.3.2）の不具合�
 
 BinaryBrain4 リポジトリのブランチ `fix/b5-found-issues` で、1・3・4・8・10・12・13・
 15・16・17・19・20・21・22・23・24・25・26・28・29・30・31・32・33・34・35・36・37・38・
-39・40 を修正した（1 件 1 コミット）。修正後の BinaryBrain4 で各現象が解消することを確認済み。
-2・27 は保存形式が変わるため、5・6・7・9・11・14・18 は設計の判断や大きな変更が
-必要なため修正していない。20・21 の修正後は、`MnistStochasticLutCnn` を
+39・40・2・27 を修正した（1 件 1 コミット）。修正後の BinaryBrain4 で各現象が解消することを確認済み。
+5・6・7・9・11・14・18 は設計の判断や大きな変更が必要なため修正していない。20・21 の修正後は、`MnistStochasticLutCnn` を
 同じ初期値から学習すると BinaryBrain4（GPU）と BinaryBrain5 の経過が一致する。
 
 ## 不具合
@@ -37,7 +36,13 @@ BinaryBrain5 は `F = 1` のとき標本分散（分母 `F`）を使う。
 だけを保存する。`binary_low=0, binary_high=1` で作った層を `dump_bytes` →
 `load_bytes` すると、出力が `0/1` から既定の `-1/+1` に変わる。
 
-BinaryBrain5 では保存形式の実装時に全パラメータを保存する。
+修正版では `Binarize` の保存形式をバージョン 2 にし、`hardtanh_max` の後に
+`binary_low`・`binary_high` を double で追加した（`ReLU`・`Sigmoid`・`HardTanh` の
+`Binarize` 部分も同じ）。BIT 型の値は double にすると ±1 になるので、BIT 型では
+`-1`・`+1` が入る。バージョン 1 のデータも読める。
+
+BinaryBrain5 もバージョン 2 で保存し、バージョン 1・2 の両方を読む（BIT 型の出力は
+保存された値によらず 0/1）。修正版の BinaryBrain4 と保存データがバイト単位で一致する。
 
 ### 3. `Binarize::ForwardNode` が `Forward` と異なる値を返す
 
@@ -265,7 +270,10 @@ BinaryBrain5 は新しいバッファに書き、入力は変えない。
 `DumpObjectData` は `error_rate` だけを書くため、読み込んだ層は `mask_mode` が
 生成時の値のまま残る（既定は `false`）。
 
-BinaryBrain5 は互換のため同じ形式で保存する（`mask_mode` は生成時に指定する）。
+修正版では保存形式をバージョン 2 にし、`error_rate` の後に `mask_mode`（bool）を
+追加した。バージョン 1 のデータも読める（`mask_mode` は生成時の値のまま）。
+
+BinaryBrain5 も同じバージョン 2 で保存し、バージョン 1・2 の両方を読む。
 
 ### 28. `Concatenate` が入力形状のリストをポインタごと保存する（確認済み）
 

@@ -575,3 +575,67 @@ fn optimizer_objects_round_trip() {
             .is_err()
     );
 }
+
+#[test]
+fn binarize_and_insert_bit_error_objects_keep_every_setting() {
+    let x = buffer(1, &[3], &[0.5, -0.5, 2.0], true);
+
+    // version 2 keeps the output levels
+    let mut levels01 = Binarize::new().with_levels(0.0, 1.0);
+    levels01.set_input_shape(&[3]).unwrap();
+    let mut writer = ObjectWriter::new();
+    levels01.dump_object(&mut writer).unwrap();
+    let mut loaded = Binarize::new();
+    loaded
+        .load_object(&mut ObjectReader::new(&writer.into_bytes()))
+        .unwrap();
+    assert_eq!(
+        values(&loaded.forward(&x, false).unwrap()),
+        vec![1.0, 0.0, 1.0]
+    );
+
+    // version 1 (BinaryBrain4 before the fix) still loads, with the default levels
+    let mut writer = ObjectWriter::new();
+    writer.header("Binarize_fp32_fp32");
+    writer.i64(1);
+    writer.activation_base(&[3]);
+    writer.bool(false);
+    writer.f32(0.0);
+    writer.f32(-1.0);
+    writer.f32(1.0);
+    let data = writer.into_bytes();
+    let mut old = Binarize::new();
+    let mut reader = ObjectReader::new(&data);
+    old.load_object(&mut reader).unwrap();
+    assert_eq!(reader.position(), data.len());
+    assert_eq!(
+        values(&old.forward(&x, false).unwrap()),
+        vec![1.0, -1.0, 1.0]
+    );
+
+    // InsertBitError version 2 keeps mask_mode; version 1 keeps the current one
+    let masked = InsertBitError::new(0.25, true).unwrap();
+    let mut writer = ObjectWriter::new();
+    masked.dump_object(&mut writer).unwrap();
+    let data = writer.into_bytes();
+    let mut loaded = InsertBitError::new(0.5, false).unwrap();
+    loaded.load_object(&mut ObjectReader::new(&data)).unwrap();
+    let mut writer = ObjectWriter::new();
+    loaded.dump_object(&mut writer).unwrap();
+    assert_eq!(writer.into_bytes(), data);
+
+    let mut writer = ObjectWriter::new();
+    writer.header("InsertBitError_fp32_fp32");
+    writer.i64(1);
+    writer.model_base("");
+    writer.f64(0.125);
+    let data = writer.into_bytes();
+    let mut old = InsertBitError::new(0.5, true).unwrap();
+    let mut reader = ObjectReader::new(&data);
+    old.load_object(&mut reader).unwrap();
+    assert_eq!(reader.position(), data.len());
+    let mut writer = ObjectWriter::new();
+    old.dump_object(&mut writer).unwrap();
+    let saved = writer.into_bytes();
+    assert_eq!(saved[saved.len() - 1], 1); // mask_mode kept
+}
