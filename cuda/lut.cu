@@ -292,7 +292,7 @@ __global__ void lut_node_forward_kernel(
             running_var[node] = running_var[node] * prm.momentum + var * (1.0f - prm.momentum);
         } else {
             m = running_mean[node];
-            r = 1.0f / sqrtf(running_var[node]);
+            r = 1.0f / sqrtf(running_var[node] + 1.0e-7f);
         }
         s_mean = m;
         s_rstd = r;
@@ -522,7 +522,7 @@ __global__ void stochastic_lut_output_kernel(
             }
         } else {
             m = running_mean[node];
-            s = 1.0f / sqrtf(running_var[node]);
+            s = 1.0f / sqrtf(running_var[node] + 1.0e-7f);
         }
     }
     for (u64 f = threadIdx.x; f < frames; f += blockDim.x) {

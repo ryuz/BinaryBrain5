@@ -80,7 +80,7 @@ lut.import_layer(net[1])                              # 結線とテーブルを
 - 入力パターンごとに、BinaryBrain4 の `ForwardNode` で推論値を計算し、`>= 0.5`
   なら 1 とする。
 - `DifferentiableLut` では、running 統計による BN を通した 2 値出力になる。
-  このとき `rstd = 1/sqrt(running_var)` で、ε は入らない。
+  このとき `rstd = 1/sqrt(running_var + 1e-7)` で、推論と同じ（binarybrain4-issues.md の 11）。
 - `AverageLut` では多数決になる。
 
 確認した結果は次の通り。

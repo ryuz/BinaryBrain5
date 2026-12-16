@@ -7,8 +7,8 @@ BinaryBrain5 への移植中に見つけた BinaryBrain4（4.3.2）の不具合�
 
 BinaryBrain4 リポジトリのブランチ `fix/b5-found-issues` で、1・3・4・8・10・12・13・
 15・16・17・19・20・21・22・23・24・25・26・28・29・30・31・32・33・34・35・36・37・38・
-39・40・2・27・5・6・7・9 を修正した（1 件 1 コミット）。修正後の BinaryBrain4 で各現象が解消することを確認済み。
-11 は動作を変える判断が必要なため、14・18 は大きな変更が必要なため修正していない。20・21 の修正後は、`MnistStochasticLutCnn` を
+39・40・2・27・5・6・7・9・11 を修正した（1 件 1 コミット）。修正後の BinaryBrain4 で各現象が解消することを確認済み。
+14・18 は大きな変更が必要なため修正していない。20・21 の修正後は、`MnistStochasticLutCnn` を
 同じ初期値から学習すると BinaryBrain4（GPU）と BinaryBrain5 の経過が一致する。
 
 ## 不具合
@@ -135,14 +135,22 @@ BinaryBrain5 は `x > 0.5` を 1 とする。0/1 の入力では BinaryBrain4 �
 
 ### 11. LUT テーブル化（`ForwardNode`）と推論で BN の ε の扱いが違う
 
-`DifferentiableLutN::ForwardNode` は `rstd = 1/sqrt(running_var)` で ε を
-加えない。一方、通常の推論は `1/sqrt(running_var + 1e-7)` を使う。そのため
-`running_var` が非常に小さいノードでは、`BinaryLut` や Verilog に変換した結果が、
-変換前の推論と一致しない場合がある。MNIST の学習済みネットワークでは差は
-出なかった。
+推論時の `rstd` の計算が経路ごとに違っていた。
 
-BinaryBrain5 は、Verilog とテーブルを BinaryBrain4 と一致させるため、
-`ForwardNode` と同じく ε なしで計算する。
+- host 版の推論と `DifferentiableLutN::ForwardNode`（LUT テーブル化）: `1/sqrt(running_var)`（ε なし）
+- CUDA 版の推論: `1/(sqrt(running_var) + 1e-7)`
+- `parameter_lock` 時の backward: `1/sqrt(running_var + 1e-7)`
+
+そのため `running_var` が非常に小さいノードでは、`BinaryLut` や Verilog に変換した
+結果が CUDA 版の推論と一致しない場合がある。ただし学習時の分散は `1e-5` 以上に
+制限されるため、実際の差はごく小さい。
+
+修正版では、推論（host・CUDA）とテーブル化をすべて一般的な
+`1/sqrt(running_var + 1e-7)` にそろえた。MNIST LUT-CNN の学習済みネットワーク
+（3 エポック、テスト精度 0.9618）では、修正の前後でテスト精度・全テスト画像の出力・
+出力した Verilog がすべて変わらなかった。
+
+BinaryBrain5 も、推論とテーブル化で同じく `1/sqrt(running_var + 1e-7)` を使う。
 
 ### 12. `MetricsMeanSquaredError` の `m_frames` が未初期化（確認済み）
 
