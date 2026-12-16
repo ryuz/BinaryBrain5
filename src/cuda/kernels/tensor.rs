@@ -7,6 +7,39 @@
 unsafe extern "C" {
     fn bb5_add_f32(lhs: *const f32, rhs: *const f32, output: *mut f32, size: u64) -> i32;
     fn bb5_zero_f32(output: *mut f32, size: u64) -> i32;
+    fn bb5_arith_f32(
+        lhs: *const f32,
+        rhs: *const f32,
+        scalar: f32,
+        output: *mut f32,
+        size: u64,
+        op: i32,
+        reversed: i32,
+    ) -> i32;
+}
+
+/// `output = lhs op (rhs or scalar)` (operands swapped when `reversed`);
+/// op: 0 add, 1 sub, 2 mul, 3 div.
+pub fn arith_f32(
+    lhs: *const f32,
+    rhs: *const f32,
+    scalar: f32,
+    output: *mut f32,
+    size: usize,
+    op: i32,
+    reversed: bool,
+) -> i32 {
+    unsafe {
+        bb5_arith_f32(
+            lhs,
+            rhs,
+            scalar,
+            output,
+            size as u64,
+            op,
+            i32::from(reversed),
+        )
+    }
 }
 
 pub fn add_f32(lhs: *const f32, rhs: *const f32, output: *mut f32, size: usize) -> i32 {

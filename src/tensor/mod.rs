@@ -410,6 +410,22 @@ impl Tensor {
     }
 }
 
+/// Operation of [`FrameBuffer::arith`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArithOp {
+    Add = 0,
+    Sub = 1,
+    Mul = 2,
+    Div = 3,
+}
+
+/// Right operand of [`FrameBuffer::arith`].
+#[derive(Clone, Copy)]
+pub enum ArithOperand<'a> {
+    Buffer(&'a FrameBuffer),
+    Scalar(f64),
+}
+
 /// Cloning a `FrameBuffer` is shallow: the clone shares the same storage.
 /// Use [`FrameBuffer::deep_clone`] for an independent copy.
 #[derive(Clone)]
@@ -993,6 +1009,91 @@ impl FrameBuffer {
         )
     }
 
+    /// BinaryBrain4 FrameBuffer arithmetic (`+ - * /` with a FrameBuffer of
+    /// the same shape or a scalar; `reversed`: `operand op self`). The result
+    /// is F32 (BIT inputs count as 0 / 1, as `to_vec`).
+    pub fn arith(
+        &self,
+        operand: ArithOperand<'_>,
+        op: ArithOp,
+        reversed: bool,
+    ) -> Result<Self, TensorError> {
+        if let ArithOperand::Buffer(rhs) = operand
+            && (self.frame_size != rhs.frame_size || self.node_size != rhs.node_size)
+        {
+            return Err(TensorError::ShapeMismatch {
+                lhs: self.node_shape.clone(),
+                rhs: rhs.node_shape.clone(),
+            });
+        }
+        #[cfg(feature = "cuda")]
+        if self.data_type == DType::F32
+            && self.is_device_available()
+            && match operand {
+                ArithOperand::Buffer(rhs) => {
+                    rhs.data_type == DType::F32
+                        && rhs.is_device_available()
+                        && rhs.frame_stride == self.frame_stride
+                }
+                ArithOperand::Scalar(_) => true,
+            }
+        {
+            let output = Self::new(self.frame_size, self.node_shape.clone(), DType::F32, false)?;
+            // `frame_stride` is in bytes.
+            let size = self.node_size * (self.frame_stride / std::mem::size_of::<f32>());
+            let scalar = match operand {
+                ArithOperand::Scalar(value) => value as f32,
+                ArithOperand::Buffer(_) => 0.0,
+            };
+            let code = self.with_f32_device_ptr(|lhs, _| {
+                let run = |rhs: *const f32| {
+                    output.with_f32_device_mut_ptr(|out, _| {
+                        Ok(cuda_ops::arith_f32(
+                            lhs, rhs, scalar, out, size, op as i32, reversed,
+                        ))
+                    })
+                };
+                match operand {
+                    ArithOperand::Buffer(rhs) => rhs.with_f32_device_ptr(|rhs, _| run(rhs)),
+                    ArithOperand::Scalar(_) => run(std::ptr::null()),
+                }
+            })?;
+            if code != 0 {
+                return Err(TensorError::Cuda { code });
+            }
+            return Ok(output);
+        }
+        let lhs = self.to_vec()?;
+        let rhs = match operand {
+            ArithOperand::Buffer(rhs) => rhs.to_vec()?,
+            ArithOperand::Scalar(value) => vec![value; lhs.len()],
+        };
+        let values = lhs
+            .into_iter()
+            .zip(rhs)
+            .map(|(a, b)| {
+                let (a, b) = if reversed {
+                    (b as f32, a as f32)
+                } else {
+                    (a as f32, b as f32)
+                };
+                f64::from(match op {
+                    ArithOp::Add => a + b,
+                    ArithOp::Sub => a - b,
+                    ArithOp::Mul => a * b,
+                    ArithOp::Div => a / b,
+                })
+            })
+            .collect();
+        Self::from_values(
+            self.frame_size,
+            self.node_shape.clone(),
+            DType::F32,
+            values,
+            !self.is_device_available(),
+        )
+    }
+
     pub fn device_sync(&self) -> Result<(), TensorError> {
         self.storage.device_sync()
     }
@@ -1281,6 +1382,62 @@ fn read_u64(bytes: &[u8], index: usize) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BinaryBrain4 FrameBuffer operators, on the host and the device (the
+    /// device result must also leave the neighbouring allocations intact).
+    #[test]
+    fn frame_buffer_arithmetic_matches_binarybrain4() {
+        let (frames, shape) = (37usize, vec![3usize, 2]);
+        let a: Vec<f64> = (0..frames * 6).map(|i| i as f64 * 0.25 - 7.0).collect();
+        let b: Vec<f64> = (0..frames * 6).map(|i| (i % 5) as f64 + 1.0).collect();
+        let mut sides = vec![true];
+        if FrameBuffer::new(1, vec![1], DType::F32, false)
+            .unwrap()
+            .is_device_available()
+        {
+            sides.push(false);
+        }
+        for host_only in sides {
+            let x =
+                FrameBuffer::from_values(frames, shape.clone(), DType::F32, a.clone(), host_only)
+                    .unwrap();
+            let y =
+                FrameBuffer::from_values(frames, shape.clone(), DType::F32, b.clone(), host_only)
+                    .unwrap();
+            let guard =
+                FrameBuffer::from_values(frames, shape.clone(), DType::F32, b.clone(), host_only)
+                    .unwrap();
+            for (op, f) in [
+                (ArithOp::Add, (|p, q| p + q) as fn(f32, f32) -> f32),
+                (ArithOp::Sub, |p, q| p - q),
+                (ArithOp::Mul, |p, q| p * q),
+                (ArithOp::Div, |p, q| p / q),
+            ] {
+                let buffer = x
+                    .arith(ArithOperand::Buffer(&y), op, false)
+                    .unwrap()
+                    .to_vec()
+                    .unwrap();
+                let scalar = x
+                    .arith(ArithOperand::Scalar(0.5), op, false)
+                    .unwrap()
+                    .to_vec()
+                    .unwrap();
+                let reversed = y
+                    .arith(ArithOperand::Scalar(2.0), op, true)
+                    .unwrap()
+                    .to_vec()
+                    .unwrap();
+                for i in 0..a.len() {
+                    let (p, q) = (a[i] as f32, b[i] as f32);
+                    assert_eq!(buffer[i], f64::from(f(p, q)), "{op:?} {host_only}");
+                    assert_eq!(scalar[i], f64::from(f(p, 0.5)), "{op:?} {host_only}");
+                    assert_eq!(reversed[i], f64::from(f(2.0, q)), "{op:?} {host_only}");
+                }
+            }
+            assert_eq!(guard.to_vec().unwrap(), b);
+        }
+    }
 
     #[test]
     fn all_scalar_types_round_trip() {

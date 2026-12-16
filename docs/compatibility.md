@@ -15,7 +15,7 @@
 | OptimizerAdam | BinaryBrain4 の更新式。host パラメータは CPU、device パラメータは CUDA で更新 |
 | Loss / Metrics | `LossSoftmaxCrossEntropy`、`LossMeanSquaredError`（`reduction`）、`LossSigmoidCrossEntropy`（CPU/CUDA）。`MetricsCategoricalAccuracy`、`MetricsBinaryCategoricalAccuracy`、`MetricsMeanSquaredError`（`get_metrics_string()` 付き）。BinaryBrain4 と数値比較済み（CPU は完全一致）。`LossSoftmaxCrossEntropy` と `MetricsCategoricalAccuracy` は BinaryBrain4 と同じく形状の先頭軸をチャネルとして画素ごとに計算し（`[C, H, W]` のセグメンテーション出力）、勾配は教師の和（one-hot なら frame 数）で割る。`mini_batch_size` を渡すと代わりにその値で割る（BinaryBrain5 の拡張） |
 | データローダ | MNIST IDX / gzip IDX の Rust/Python 読み込みを実装。CIFAR-10 はサンプル（`examples/cifar10_data.py`、バイナリ版）で読み込む |
-| Python / NumPy | PyO3/maturin と NumPy 変換。`bb.DType` は BinaryBrain4 と同じ値。`get_version_string`、`get_device_name`、`set_device`、`make_image_tile`、`write_ppm` |
+| Python / NumPy | PyO3/maturin と NumPy 変換。FrameBuffer の `+ - * /`（FrameBuffer・数値。CPU/CUDA）。`bb.DType` は BinaryBrain4 と同じ値。`get_version_string`、`get_device_name`、`set_device`、`make_image_tile`、`write_ppm` |
 | BinaryLut | 推論用 LUT（N=1〜6）。`import_layer` / `from_sparse_model` のテーブルは BinaryBrain4 とバイト単位で一致。CPU/CUDA |
 | 保存・読み込み | BinaryBrain4 の `.bb_net` 形式（`save_networks` / `load_networks` / `dumps` / `loads`）。上記の全層で相互に読み書きでき、書き戻しはバイト単位で一致（[fpga.md](fpga.md)） |
 | Verilog 出力 | `make_verilog_lut_layers` / `make_verilog_lut_cnv_layers` / `$readmemb` データ。出力は BinaryBrain4 と同一文字列。RTL シミュレーションで推論と一致を確認 |

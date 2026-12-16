@@ -511,3 +511,18 @@ def test_softmax_cross_entropy_runs_per_pixel():
     assert metrics.get() == 1.0
     assert abs(dy[0, 1, 0, 0] - (p - 1.0) / 7.0) < 1e-6
     assert dy[1, 0, 1, 1] == 0.0
+
+
+def test_frame_buffer_operators():
+    # BinaryBrain4 FrameBuffer + - * / with a FrameBuffer or a number.
+    a = np.arange(12, dtype=np.float32).reshape(4, 3) - 5
+    b = np.arange(12, dtype=np.float32).reshape(4, 3) % 4 + 1
+    for host_only in (True, False):
+        x = bb.FrameBuffer.from_numpy(a, host_only=host_only)
+        y = bb.FrameBuffer.from_numpy(b, host_only=host_only)
+        np.testing.assert_array_equal((x * 0.5 + y * 0.5).to_numpy(), a * 0.5 + b * 0.5)
+        np.testing.assert_array_equal((x - y).to_numpy(), a - b)
+        np.testing.assert_array_equal((x / y).to_numpy(), a / b)
+        np.testing.assert_array_equal((1.0 - y).to_numpy(), 1.0 - b)
+        np.testing.assert_array_equal((2 * x).to_numpy(), 2 * a)
+        np.testing.assert_array_equal((6.0 / y).to_numpy(), np.float32(6.0) / b)

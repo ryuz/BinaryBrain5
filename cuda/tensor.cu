@@ -34,3 +34,40 @@ extern "C" int bb5_zero_f32(float* output, unsigned long long size)
     cudaError_t error = cudaGetLastError();
     return error == cudaSuccess ? 0 : static_cast<int>(error);
 }
+
+// FrameBuffer arithmetic (BinaryBrain4 operator + - * /): out = lhs op b with
+// b = rhs[i] (rhs not null) or `scalar`; `reversed` swaps the operands.
+// op: 0 add, 1 sub, 2 mul, 3 div.
+extern "C" __global__ void bb5_arith_f32_kernel(
+    const float* lhs, const float* rhs, float scalar, float* output,
+    unsigned long long size, int op, int reversed)
+{
+    unsigned long long index =
+        static_cast<unsigned long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (index >= size) return;
+    float a = lhs[index];
+    float b = rhs ? rhs[index] : scalar;
+    if (reversed) { const float t = a; a = b; b = t; }
+    float y;
+    switch (op) {
+    case 0: y = a + b; break;
+    case 1: y = a - b; break;
+    case 2: y = a * b; break;
+    default: y = a / b; break;
+    }
+    output[index] = y;
+}
+
+extern "C" int bb5_arith_f32(
+    const float* lhs, const float* rhs, float scalar, float* output,
+    unsigned long long size, int op, int reversed)
+{
+    if (size == 0) return 0;
+    const unsigned int block_size = 256;
+    const unsigned int grid_size =
+        static_cast<unsigned int>((size + block_size - 1) / block_size);
+    bb5_arith_f32_kernel<<<grid_size, block_size, 0, bb5_cuda_stream()>>>(
+        lhs, rhs, scalar, output, size, op, reversed);
+    cudaError_t error = cudaGetLastError();
+    return error == cudaSuccess ? 0 : static_cast<int>(error);
+}
