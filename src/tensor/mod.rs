@@ -128,6 +128,10 @@ pub enum TensorError {
     IndexOutOfBounds,
 }
 
+/// [`TensorError::Cuda`] code of a cuBLAS operation when libcublas.so.13
+/// cannot be opened (`kCublasNotFound` in cuda/models.cu).
+pub const CUBLAS_NOT_FOUND: i32 = 19999;
+
 impl fmt::Display for TensorError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -139,6 +143,17 @@ impl fmt::Display for TensorError {
             }
             Self::UnsupportedDType(dtype) => write!(f, "unsupported dtype: {dtype}"),
             Self::NotContiguous => write!(f, "tensor storage is not contiguous"),
+            Self::Cuda {
+                code: CUBLAS_NOT_FOUND,
+            } => write!(
+                f,
+                "cuBLAS (libcublas.so.13) was not found: install it with `pip install \
+                 binarybrain5[cuda]` (nvidia-cublas) or add the CUDA Toolkit library \
+                 directory to LD_LIBRARY_PATH"
+            ),
+            Self::Cuda { code } if *code >= 10000 => {
+                write!(f, "cuBLAS operation failed with status {}", code - 10000)
+            }
             Self::Cuda { code } => write!(f, "CUDA operation failed with error code {code}"),
             Self::IndexOutOfBounds => write!(f, "tensor index is out of bounds"),
         }

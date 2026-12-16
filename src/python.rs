@@ -606,6 +606,34 @@ impl PyFrameBuffer {
     }
 }
 
+/// Adds the library directory of the pip `nvidia-cublas` package (installed
+/// by `pip install binarybrain5[cuda]`) to the cuBLAS search path. The
+/// `nvidia` namespace package is located without importing anything.
+#[cfg(feature = "cuda")]
+fn register_pip_cublas(py: Python<'_>) {
+    let locations = || -> PyResult<Vec<String>> {
+        let spec = py
+            .import("importlib.util")?
+            .call_method1("find_spec", ("nvidia",))?;
+        if spec.is_none() {
+            return Ok(Vec::new());
+        }
+        spec.getattr("submodule_search_locations")?
+            .try_iter()?
+            .map(|l| l?.extract())
+            .collect()
+    };
+    for location in locations().unwrap_or_default() {
+        // nvidia-cublas 13.x: nvidia/cu13/lib; 12.x: nvidia/cublas/lib
+        for sub in ["cu13/lib", "cublas/lib"] {
+            let dir = std::path::Path::new(&location).join(sub);
+            if dir.join("libcublas.so.13").exists() {
+                crate::cuda::runtime::add_cublas_search_dir(&dir);
+            }
+        }
+    }
+}
+
 #[pymodule]
 fn binarybrain5(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyTensor>()?;
@@ -618,5 +646,7 @@ fn binarybrain5(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyMetricsBinaryCategoricalAccuracy>()?;
     m.add_class::<PyMetricsMeanSquaredError>()?;
     layers::register(m)?;
+    #[cfg(feature = "cuda")]
+    register_pip_cublas(m.py());
     Ok(())
 }

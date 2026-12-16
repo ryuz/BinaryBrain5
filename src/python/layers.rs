@@ -1877,6 +1877,7 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(get_cuda_driver_version, module)?)?;
     module.add_function(wrap_pyfunction!(get_cuda_driver_version_string, module)?)?;
     module.add_function(wrap_pyfunction!(is_device_available, module)?)?;
+    module.add_function(wrap_pyfunction!(is_cublas_available, module)?)?;
     module.add_function(wrap_pyfunction!(set_host_only, module)?)?;
     module.add_function(wrap_pyfunction!(omp_set_num_threads, module)?)?;
     let helpers = PyModule::from_code(
@@ -2125,6 +2126,17 @@ fn get_cuda_driver_version_string() -> String {
 #[pyfunction]
 fn is_device_available() -> bool {
     crate::layers::is_device_available()
+}
+
+/// True when cuBLAS (used by DenseAffine on the GPU) can be opened: from the
+/// pip `nvidia-cublas` package (`pip install binarybrain5[cuda]`), the CUDA
+/// Toolkit or LD_LIBRARY_PATH (BinaryBrain5 extension).
+#[pyfunction]
+fn is_cublas_available() -> bool {
+    #[cfg(feature = "cuda")]
+    return crate::cuda::runtime::cublas_available();
+    #[cfg(not(feature = "cuda"))]
+    false
 }
 
 /// BinaryBrain4 `set_host_only`: buffers and layers created afterwards stay

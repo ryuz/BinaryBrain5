@@ -28,7 +28,8 @@ documented under `docs/`.
 ## Build
 
 Features: `cuda` (CUDA kernels; needs the CUDA Toolkit to build) and `python` (the PyO3
-extension; maturin enables it). Both are off by default (a CPU-only Rust library).
+extension; maturin enables it unless `--features` is given). Both are off by default (a CPU-only
+Rust library). When passing `--features` to maturin, list `python` too.
 
 CPU tests:
 
@@ -58,8 +59,12 @@ maturin develop --manifest-path BinaryBrain5/Cargo.toml --release
 CUDA build:
 
 ```bash
-maturin develop --manifest-path BinaryBrain5/Cargo.toml --release --features cuda
+maturin develop --manifest-path BinaryBrain5/Cargo.toml --release --features cuda,python
 ```
+
+DenseAffine on the GPU needs cuBLAS. Without the CUDA Toolkit, install it with
+`pip install nvidia-cublas` (the `binarybrain5[cuda]` extra of a distributed package). When it is
+not found, only DenseAffine runs on the CPU ([docs/cuda.md](docs/cuda.md)).
 
 ## Python example
 

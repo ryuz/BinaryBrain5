@@ -575,3 +575,36 @@ def test_networks_are_saved_under_the_instance_name(tmp_path):
     unnamed.set_input_shape([2])
     bb.save_models(str(tmp_path / "b"), unnamed)
     assert (tmp_path / "b" / "Sequential.bb_net").exists()
+
+
+def test_dense_affine_runs_without_cublas():
+    # Without cuBLAS (BB5_CUBLAS_PATH pointing nowhere) DenseAffine falls back
+    # to the host and trains exactly as with cuBLAS.
+    import os
+    import subprocess
+    import sys
+    if not bb.is_device_available():
+        return
+    code = (
+        "import numpy as np, binarybrain5 as bb\n"
+        "rng = np.random.default_rng(0)\n"
+        "x = rng.random((64, 12)).astype(np.float32)\n"
+        "t = np.eye(3)[rng.integers(0, 3, 64)].astype(np.float32)\n"
+        "net = bb.Sequential([bb.DenseAffine([8]), bb.ReLU(), bb.DenseAffine([3])])\n"
+        "net.set_input_shape([12])\n"
+        "opt = bb.OptimizerAdam(); opt.set_variables(net.get_parameters(), net.get_gradients())\n"
+        "loss = bb.LossSoftmaxCrossEntropy()\n"
+        "for _ in range(10):\n"
+        "    y = net.forward(bb.FrameBuffer.from_numpy(x), train=True)\n"
+        "    net.backward(loss.calculate(y, bb.FrameBuffer.from_numpy(t))); opt.update()\n"
+        "print(bb.is_cublas_available(), repr(loss.get()))\n"
+    )
+    results = []
+    for path in ("/nonexistent/libcublas.so.13", ""):
+        env = dict(os.environ, BB5_CUBLAS_PATH=path)
+        out = subprocess.run([sys.executable, "-c", code], env=env, check=True,
+                             capture_output=True, text=True).stdout.split()
+        results.append(out)
+    assert results[0][0] == "False"
+    if results[1][0] == "True":
+        np.testing.assert_allclose(float(results[0][1]), float(results[1][1]), rtol=1e-5)

@@ -108,7 +108,7 @@ def check_device(device: str) -> bool:
     probe = bb.FrameBuffer.from_numpy(np.zeros((1, 1), dtype=np.float32), host_only=False)
     if not probe.device_available:
         raise RuntimeError(
-            "CUDA is not available: build with `maturin develop --release --features cuda` "
+            "CUDA is not available: build with `maturin develop --release --features cuda,python` "
             "or use --device cpu"
         )
     return False

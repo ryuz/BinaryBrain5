@@ -32,8 +32,14 @@ CUDA の呼出しは `src/cuda/` に集約し、他のモジュールは `extern
   共有版 `libcudart.so.13` は起動時に PTX を JIT コンパイルするため、
   ドライバと版の合わない `libnvidia-ptxjitcompiler` があると異常終了する
   （WSL2 で確認。[known-issues.md](known-issues.md)）。
-- cuBLAS（`libcublas.so.13`）は動的にリンクし、ビルドに使った CUDA の `lib64` を
-  rpath に入れる。
+- cuBLAS（`libcublas.so.13`）はリンクせず、最初の行列演算のときに `dlopen` で
+  読み込む。探す順は次のとおり。
+  1. 環境変数 `BB5_CUBLAS_PATH`（ファイルを指定すると、それだけを使う）
+  2. pip の `nvidia-cublas` パッケージ（`pip install binarybrain5[cuda]` で入る。
+     Python モジュールの読み込み時に場所を登録する）
+  3. `LD_LIBRARY_PATH`、ビルドに使った CUDA の `lib64`（RUNPATH）、ldconfig
+  見つからない場合、DenseAffine は CPU で計算する（他の層は GPU のまま）。
+  `bb.is_cublas_available()` で確認できる。
 
 `cuda/lut.cu` は `--fmad=false` でコンパイルする。DifferentiableLut の
 ノード単位カーネル（パターン表、BN 統計、出力ビット、backward の係数）を
