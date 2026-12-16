@@ -1,3 +1,11 @@
+// --------------------------------------------------------------------------
+//  Binary Brain  -- binary neural net framework
+//
+//                                Copyright (C) 2018-2026 by Ryuji Fuchikami
+//                                https://github.com/ryuz
+//                                ryuz@rtc-lab.com
+// --------------------------------------------------------------------------
+
 // Element-wise Tensor kernels (used by src/cuda/kernels/tensor.rs).
 
 #include "common.cuh"

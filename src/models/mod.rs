@@ -1,3 +1,11 @@
+// --------------------------------------------------------------------------
+//  Binary Brain  -- binary neural net framework
+//
+//                                Copyright (C) 2018-2026 by Ryuji Fuchikami
+//                                https://github.com/ryuz
+//                                ryuz@rtc-lab.com
+// --------------------------------------------------------------------------
+
 //! FP32 layers (`DenseAffine`, activations, pooling, reshape).
 //!
 //! Every layer implements [`crate::layers::Layer`], so it can be combined

@@ -1,3 +1,11 @@
+// --------------------------------------------------------------------------
+//  Binary Brain  -- binary neural net framework
+//
+//                                Copyright (C) 2018-2026 by Ryuji Fuchikami
+//                                https://github.com/ryuz
+//                                ryuz@rtc-lab.com
+// --------------------------------------------------------------------------
+
 //! Layers for stochastic (real valued probability) LUT networks:
 //! BinaryBrain4 `StochasticMaxPooling` and `Reduce`.
 

@@ -1,3 +1,11 @@
+// --------------------------------------------------------------------------
+//  Binary Brain  -- binary neural net framework
+//
+//                                Copyright (C) 2018-2026 by Ryuji Fuchikami
+//                                https://github.com/ryuz
+//                                ryuz@rtc-lab.com
+// --------------------------------------------------------------------------
+
 //! Small deterministic random number generator for initialization.
 //!
 //! BinaryBrain4 uses `std::mt19937_64`; reproducing its exact sequence is not

@@ -1,3 +1,11 @@
+// --------------------------------------------------------------------------
+//  Binary Brain  -- binary neural net framework
+//
+//                                Copyright (C) 2018-2026 by Ryuji Fuchikami
+//                                https://github.com/ryuz
+//                                ryuz@rtc-lab.com
+// --------------------------------------------------------------------------
+
 //! Saving and loading networks (BinaryBrain4 `binarybrain.storage`).
 //!
 //! A network is saved as `<path>/<date>/<name>.bb_net` in BinaryBrain4's

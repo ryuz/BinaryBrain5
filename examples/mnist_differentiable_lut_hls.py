@@ -1,3 +1,11 @@
+# --------------------------------------------------------------------------
+#  Binary Brain  -- binary neural net framework
+#
+#                                Copyright (C) 2018-2026 by Ryuji Fuchikami
+#                                https://github.com/ryuz
+#                                ryuz@rtc-lab.com
+# --------------------------------------------------------------------------
+
 """MNIST LUT-Network for HLS (BinaryBrain4 MnistDifferentiableLutHls compatible).
 
 Same network and settings as BinaryBrain4's

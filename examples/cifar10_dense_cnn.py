@@ -1,3 +1,11 @@
+# --------------------------------------------------------------------------
+#  Binary Brain  -- binary neural net framework
+#
+#                                Copyright (C) 2018-2026 by Ryuji Fuchikami
+#                                https://github.com/ryuz
+#                                ryuz@rtc-lab.com
+# --------------------------------------------------------------------------
+
 """CIFAR-10 FP32 / binary CNN (BinaryBrain4 Cifar10DenseCnn compatible).
 
 The network and settings of BinaryBrain4's

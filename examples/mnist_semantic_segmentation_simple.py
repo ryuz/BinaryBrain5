@@ -1,3 +1,11 @@
+# --------------------------------------------------------------------------
+#  Binary Brain  -- binary neural net framework
+#
+#                                Copyright (C) 2018-2026 by Ryuji Fuchikami
+#                                https://github.com/ryuz
+#                                ryuz@rtc-lab.com
+# --------------------------------------------------------------------------
+
 """MNIST semantic segmentation with LUT-Network (BinaryBrain4 MnistSemanticSegmentationSimple).
 
 Same network, data and training as BinaryBrain4's

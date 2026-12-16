@@ -1,3 +1,11 @@
+# --------------------------------------------------------------------------
+#  Binary Brain  -- binary neural net framework
+#
+#                                Copyright (C) 2018-2026 by Ryuji Fuchikami
+#                                https://github.com/ryuz
+#                                ryuz@rtc-lab.com
+# --------------------------------------------------------------------------
+
 """System information and device selection (BinaryBrain4 introduction/binarybrain_system).
 
 Same calls as BinaryBrain4's ``samples/python/introduction/binarybrain_system.ipynb``:

@@ -1,3 +1,11 @@
+// --------------------------------------------------------------------------
+//  Binary Brain  -- binary neural net framework
+//
+//                                Copyright (C) 2018-2026 by Ryuji Fuchikami
+//                                https://github.com/ryuz
+//                                ryuz@rtc-lab.com
+// --------------------------------------------------------------------------
+
 //! Micro benchmark of the LUT layers (CPU).
 //! `cargo run --release --example lut_bench`
 use binarybrain5::{AverageLut, DifferentiableLut, Layer};

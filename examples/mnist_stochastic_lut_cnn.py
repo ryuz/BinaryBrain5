@@ -1,3 +1,11 @@
+# --------------------------------------------------------------------------
+#  Binary Brain  -- binary neural net framework
+#
+#                                Copyright (C) 2018-2026 by Ryuji Fuchikami
+#                                https://github.com/ryuz
+#                                ryuz@rtc-lab.com
+# --------------------------------------------------------------------------
+
 """MNIST stochastic LUT CNN (BinaryBrain4 MnistStochasticLutCnn compatible).
 
 The same network and settings as BinaryBrain4's

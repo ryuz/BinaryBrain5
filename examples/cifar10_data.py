@@ -1,3 +1,11 @@
+# --------------------------------------------------------------------------
+#  Binary Brain  -- binary neural net framework
+#
+#                                Copyright (C) 2018-2026 by Ryuji Fuchikami
+#                                https://github.com/ryuz
+#                                ryuz@rtc-lab.com
+# --------------------------------------------------------------------------
+
 """CIFAR-10 loading for the BinaryBrain5 samples.
 
 The data is read from ``<data_path>/cifar-10-binary.tar.gz`` (the binary

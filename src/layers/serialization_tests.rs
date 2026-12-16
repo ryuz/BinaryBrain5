@@ -1,3 +1,11 @@
+// --------------------------------------------------------------------------
+//  Binary Brain  -- binary neural net framework
+//
+//                                Copyright (C) 2018-2026 by Ryuji Fuchikami
+//                                https://github.com/ryuz
+//                                ryuz@rtc-lab.com
+// --------------------------------------------------------------------------
+
 //! Tests of the BinaryBrain4 object format, `BinaryLut` and the Verilog
 //! export. `tests/data` holds files written by BinaryBrain4 4.3.2
 //! (`tests/data/make_v4_fixtures.py`).

@@ -1,3 +1,11 @@
+// --------------------------------------------------------------------------
+//  Binary Brain  -- binary neural net framework
+//
+//                                Copyright (C) 2018-2026 by Ryuji Fuchikami
+//                                https://github.com/ryuz
+//                                ryuz@rtc-lab.com
+// --------------------------------------------------------------------------
+
 //! CUDA Runtime API and BinaryBrain5 stream / copy helpers used by `Memory`.
 //!
 //! Each wrapper is a unit that can later be replaced by a Rust implementation

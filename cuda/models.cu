@@ -1,3 +1,11 @@
+// --------------------------------------------------------------------------
+//  Binary Brain  -- binary neural net framework
+//
+//                                Copyright (C) 2018-2026 by Ryuji Fuchikami
+//                                https://github.com/ryuz
+//                                ryuz@rtc-lab.com
+// --------------------------------------------------------------------------
+
 // Dense (cuBLAS GEMM) and ReLU kernels (used by src/cuda/kernels/models.rs).
 //
 // Frame buffers are node-major: element (frame, node) is at

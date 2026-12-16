@@ -1,3 +1,11 @@
+// --------------------------------------------------------------------------
+//  Binary Brain  -- binary neural net framework
+//
+//                                Copyright (C) 2018-2026 by Ryuji Fuchikami
+//                                https://github.com/ryuz
+//                                ryuz@rtc-lab.com
+// --------------------------------------------------------------------------
+
 //! Verilog export of LUT networks (BinaryBrain4 `ExportVerilog.h` and
 //! `binarybrain.verilog`). The generated text is identical to
 //! BinaryBrain4's for the same network.
