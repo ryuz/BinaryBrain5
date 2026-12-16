@@ -13,6 +13,7 @@
 | `examples/mnist_ae_lut_cnn.py` | LUT-CNN のオートエンコーダ（LossMeanSquaredError で入力を再構成）。`--image FILE` で入力と再構成画像を PGM に出力 | `samples/python/mnist/MnistAeDifferentiableLutCnn.ipynb` |
 | `examples/mnist_semantic_segmentation_simple.py` | セマンティックセグメンテーション（3×3 枚の数字の 84×84 画像から中央 28×28 の画素ごとに 11 クラス）。30 層の Switcher（2 値化 DenseAffine と LUT）で、Dense 学習のあと 1 層ずつ LUT に蒸留・学習する。各段階を `--save-path` に保存し、再実行時は続きから | `samples/python/mnist/MnistSemanticSegmentationSimple.ipynb` |
 | `examples/mnist_semantic_segmentation.py` | 同上の非 Simple 版（31 層、LUT 側は MobileNet 型ブロック、ノイズなし、出力 26×26） | `samples/python/mnist/MnistSemanticSegmentation.ipynb` |
+| `examples/mnist_segmentation_and_classification.py` | セグメンテーションと分類の 2 出力（画素ごとの数字クラスと数字領域）。29 層の共有畳み込みと 2 つの 1×1 ヘッド。共有層・ヘッドを順に LUT に蒸留・学習 | `samples/python/mnist/MnistSegmentationAndClassification.ipynb` |
 | `examples/mnist_segmentation.py` | セグメンテーションサンプル共通のデータ生成・ネットワーク・学習段階・画像出力 | — |
 | `examples/cifar10_lut_cnn.py` | CIFAR-10 LUT-Network CNN（RealToBinary の時間・深さ方向変調 7・15、DifferentiableLutBlock）。`--verilog` で Cnv0〜2 を出力 | `samples/python/cifar10/Cifar10DifferentiableLutCnn.ipynb` |
 | `examples/cifar10_dense_cnn.py` | CIFAR-10 の DenseAffine CNN。FP32 と、BIT 型 2 値化（`ReLU(bin_dtype=BIT)`）の時間・深さ方向変調の 8 パターン（`--pattern`） | `samples/python/cifar10/Cifar10DenseCnn.ipynb` |

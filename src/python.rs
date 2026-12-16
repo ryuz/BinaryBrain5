@@ -361,8 +361,30 @@ impl PyFrameBuffer {
         })
     }
 
-    fn __add__(&self, rhs: &PyFrameBuffer) -> PyResult<Self> {
-        self.add(rhs)
+    // BinaryBrain4 operators: a FrameBuffer of the same shape or a number.
+    fn __add__(&self, rhs: &Bound<'_, PyAny>) -> PyResult<Self> {
+        self.arith(rhs, crate::tensor::ArithOp::Add, false)
+    }
+    fn __sub__(&self, rhs: &Bound<'_, PyAny>) -> PyResult<Self> {
+        self.arith(rhs, crate::tensor::ArithOp::Sub, false)
+    }
+    fn __mul__(&self, rhs: &Bound<'_, PyAny>) -> PyResult<Self> {
+        self.arith(rhs, crate::tensor::ArithOp::Mul, false)
+    }
+    fn __truediv__(&self, rhs: &Bound<'_, PyAny>) -> PyResult<Self> {
+        self.arith(rhs, crate::tensor::ArithOp::Div, false)
+    }
+    fn __radd__(&self, lhs: &Bound<'_, PyAny>) -> PyResult<Self> {
+        self.arith(lhs, crate::tensor::ArithOp::Add, true)
+    }
+    fn __rsub__(&self, lhs: &Bound<'_, PyAny>) -> PyResult<Self> {
+        self.arith(lhs, crate::tensor::ArithOp::Sub, true)
+    }
+    fn __rmul__(&self, lhs: &Bound<'_, PyAny>) -> PyResult<Self> {
+        self.arith(lhs, crate::tensor::ArithOp::Mul, true)
+    }
+    fn __rtruediv__(&self, lhs: &Bound<'_, PyAny>) -> PyResult<Self> {
+        self.arith(lhs, crate::tensor::ArithOp::Div, true)
     }
 
     fn to_list(&self) -> PyResult<Vec<f64>> {
@@ -555,6 +577,26 @@ py_metrics!(
     MetricsMeanSquaredError,
     "MSE"
 );
+
+impl PyFrameBuffer {
+    fn arith(
+        &self,
+        other: &Bound<'_, PyAny>,
+        op: crate::tensor::ArithOp,
+        reversed: bool,
+    ) -> PyResult<Self> {
+        use crate::tensor::ArithOperand;
+        let inner = if let Ok(buffer) = other.extract::<PyRef<'_, PyFrameBuffer>>() {
+            self.inner
+                .arith(ArithOperand::Buffer(&buffer.inner), op, reversed)
+        } else {
+            let value: f64 = other.extract()?;
+            self.inner.arith(ArithOperand::Scalar(value), op, reversed)
+        }
+        .map_err(convert_error)?;
+        Ok(Self { inner })
+    }
+}
 
 #[pymodule]
 fn binarybrain5(m: &Bound<'_, PyModule>) -> PyResult<()> {
