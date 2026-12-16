@@ -245,24 +245,59 @@ pub struct PyFrameBuffer {
     inner: FrameBuffer,
 }
 
+/// A data type given as a BinaryBrain4 `DType` (or its code) or a name.
+fn dtype_arg(dtype: Option<&Bound<'_, PyAny>>) -> PyResult<DType> {
+    let Some(dtype) = dtype.filter(|d| !d.is_none()) else {
+        return Ok(DType::F32);
+    };
+    if let Ok(code) = dtype.extract::<u32>() {
+        let name = match code {
+            0x0001 => "bit",
+            0x0002 => "binary",
+            0x0110 => "f16",
+            0x0120 => "f32",
+            0x0140 => "f64",
+            0x0208 => "i8",
+            0x0210 => "i16",
+            0x0220 => "i32",
+            0x0240 => "i64",
+            0x0308 => "u8",
+            0x0310 => "u16",
+            0x0320 => "u32",
+            0x0340 => "u64",
+            _ => return Err(PyValueError::new_err(format!("unknown dtype {code:#x}"))),
+        };
+        return DType::from_name(name).map_err(convert_error);
+    }
+    DType::from_name(&dtype.extract::<String>()?).map_err(convert_error)
+}
+
 #[pymethods]
 impl PyFrameBuffer {
+    /// `FrameBuffer(frame_size, shape, dtype=DType.FP32, host_only=False)` as
+    /// BinaryBrain4; `dtype` may also be a name (`"f32"`, `"bit"`, ...) and
+    /// `node_shape` is an alias of `shape`. Empty buffers (BinaryBrain4's
+    /// `FrameBuffer()`) are not supported.
     #[new]
-    #[pyo3(signature = (frame_size, node_shape, dtype="f32", host_only=false))]
+    #[pyo3(signature = (frame_size, shape=None, dtype=None, host_only=false, *, node_shape=None))]
     fn new(
         frame_size: usize,
-        node_shape: Vec<usize>,
-        dtype: &str,
+        shape: Option<Vec<usize>>,
+        dtype: Option<&Bound<'_, PyAny>>,
         host_only: bool,
+        node_shape: Option<Vec<usize>>,
     ) -> PyResult<Self> {
+        let shape = match (shape, node_shape) {
+            (Some(_), Some(_)) => {
+                return Err(PyValueError::new_err("give either shape or node_shape"));
+            }
+            (shape, node_shape) => shape
+                .or(node_shape)
+                .ok_or_else(|| PyValueError::new_err("FrameBuffer needs a shape"))?,
+        };
         Ok(Self {
-            inner: FrameBuffer::new(
-                frame_size,
-                node_shape,
-                DType::from_name(dtype).map_err(convert_error)?,
-                host_only,
-            )
-            .map_err(convert_error)?,
+            inner: FrameBuffer::new(frame_size, shape, dtype_arg(dtype)?, host_only)
+                .map_err(convert_error)?,
         })
     }
 

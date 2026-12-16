@@ -313,8 +313,14 @@ impl Layer for RealToBinary {
 
 pub struct BinaryToReal {
     frame_integration_size: usize,
+    /// BinaryBrain4 `depth_integration_size`: input channels per output
+    /// channel (`0`: from `output_shape`).
+    depth_integration_size: usize,
+    /// Requested output shape (empty: from the input and the depth).
+    requested_output_shape: Vec<usize>,
     bit_dtype: bool,
     input_shape: Vec<usize>,
+    output_shape: Vec<usize>,
     saved_frames: Option<usize>,
 }
 
@@ -327,10 +333,28 @@ impl BinaryToReal {
         }
         Ok(Self {
             frame_integration_size,
+            depth_integration_size: 1,
+            requested_output_shape: Vec::new(),
             bit_dtype: false,
             input_shape: Vec::new(),
+            output_shape: Vec::new(),
             saved_frames: None,
         })
+    }
+
+    /// BinaryBrain4 depth integration: output node `o` averages the input
+    /// nodes `o + k * outputs`. With `depth_integration_size > 1` the output
+    /// shape is the input shape with `shape[0] / depth`; otherwise
+    /// `output_shape` (empty: the input shape). The input node count must be
+    /// a multiple of the output node count.
+    pub fn with_depth_integration(
+        mut self,
+        depth_integration_size: usize,
+        output_shape: Vec<usize>,
+    ) -> Self {
+        self.depth_integration_size = depth_integration_size;
+        self.requested_output_shape = output_shape;
+        self
     }
 
     /// BinaryBrain4 data type of the binary input (`BIT` when `true`), used
@@ -339,6 +363,11 @@ impl BinaryToReal {
         self.bit_dtype = bit;
         self
     }
+
+    /// Input nodes per output node.
+    fn depth(&self) -> usize {
+        node_size(&self.input_shape) / node_size(&self.output_shape).max(1)
+    }
 }
 
 impl Layer for BinaryToReal {
@@ -346,14 +375,47 @@ impl Layer for BinaryToReal {
         "BinaryToReal"
     }
 
+    fn input_shape(&self) -> Vec<usize> {
+        self.input_shape.clone()
+    }
+
+    fn output_shape(&self) -> Vec<usize> {
+        self.output_shape.clone()
+    }
+
     fn set_input_shape(&mut self, input_shape: &[usize]) -> Result<Vec<usize>, LayerError> {
+        let output_shape = if self.depth_integration_size > 1 {
+            let depth = self.depth_integration_size;
+            if input_shape.is_empty() || !input_shape[0].is_multiple_of(depth) {
+                return Err(LayerError::InvalidParameter(format!(
+                    "BinaryToReal: input shape {input_shape:?} is not divisible by \
+                     depth_integration_size {depth}"
+                )));
+            }
+            let mut shape = input_shape.to_vec();
+            shape[0] /= depth;
+            shape
+        } else if self.requested_output_shape.is_empty() {
+            input_shape.to_vec()
+        } else {
+            self.requested_output_shape.clone()
+        };
+        let (inputs, outputs) = (node_size(input_shape), node_size(&output_shape));
+        if outputs == 0 || inputs < outputs || !inputs.is_multiple_of(outputs) {
+            return Err(LayerError::InvalidParameter(format!(
+                "BinaryToReal: {inputs} input nodes are not a multiple of {outputs} output nodes"
+            )));
+        }
         self.input_shape = input_shape.to_vec();
-        Ok(input_shape.to_vec())
+        self.output_shape = output_shape.clone();
+        Ok(output_shape)
     }
 
     fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LayerError> {
         require_binary(input)?;
-        self.set_input_shape(input.node_shape())?;
+        if self.input_shape.as_slice() != input.node_shape() || self.output_shape.is_empty() {
+            self.set_input_shape(input.node_shape())?;
+        }
         let m = self.frame_integration_size;
         if input.frame_size() % m != 0 {
             return Err(LayerError::InvalidParameter(format!(
@@ -362,11 +424,11 @@ impl Layer for BinaryToReal {
             )));
         }
         let frames = input.frame_size() / m;
-        let nodes = input.node_size();
-        let scale = 1.0 / m as f32;
+        let outputs = node_size(&self.output_shape);
+        let depth = self.depth();
         #[cfg(feature = "cuda")]
         if super::device::use_device(input) {
-            let output = super::device::device_buffer(frames, &self.input_shape)?;
+            let output = super::device::device_buffer(frames, &self.output_shape)?;
             let (x, x_stride, x_bit) = input.binary_device_ptr()?;
             let (y, y_stride) = output.f32_device_mut_ptr(true)?;
             super::device::check(unsafe {
@@ -376,9 +438,10 @@ impl Layer for BinaryToReal {
                     x_bit as i32,
                     y,
                     y_stride as u64,
-                    nodes as u64,
+                    outputs as u64,
                     frames as u64,
                     m as u64,
+                    depth as u64,
                 )
             })?;
             if train {
@@ -387,13 +450,18 @@ impl Layer for BinaryToReal {
             return Ok(output);
         }
         let input = &f32_input(input)?;
-        let output = FrameBuffer::new(frames, self.input_shape.clone(), DType::F32, true)?;
+        let output = FrameBuffer::new(frames, self.output_shape.clone(), DType::F32, true)?;
+        let scale = 1.0 / (m * depth) as f32;
         input.with_f32_host(|x, x_stride| {
             output.with_f32_host_mut(true, |y, y_stride| {
-                for node in 0..nodes {
+                for node in 0..outputs {
                     for frame in 0..frames {
-                        let base = node * x_stride + frame * m;
-                        let ones = x[base..base + m].iter().filter(|&&v| v > 0.0).count();
+                        let ones: usize = (0..depth)
+                            .map(|k| {
+                                let base = (node + k * outputs) * x_stride + frame * m;
+                                x[base..base + m].iter().filter(|&&v| v > 0.0).count()
+                            })
+                            .sum();
                         y[node * y_stride + frame] = ones as f32 * scale;
                     }
                 }
@@ -412,9 +480,10 @@ impl Layer for BinaryToReal {
             .ok_or(LayerError::NoForwardState("BinaryToReal"))?;
         require_f32(grad_output)?;
         let m = self.frame_integration_size;
-        check_grad(grad_output, frames, &self.input_shape)?;
-        let nodes = grad_output.node_size();
-        let scale = 1.0 / m as f32;
+        check_grad(grad_output, frames, &self.output_shape)?;
+        let inputs = node_size(&self.input_shape);
+        let outputs = node_size(&self.output_shape);
+        let depth = self.depth();
         #[cfg(feature = "cuda")]
         if super::device::use_device(grad_output) {
             let grad_input = super::device::device_buffer(frames * m, &self.input_shape)?;
@@ -426,19 +495,22 @@ impl Layer for BinaryToReal {
                     dy_stride as u64,
                     dx,
                     dx_stride as u64,
-                    nodes as u64,
+                    inputs as u64,
+                    outputs as u64,
                     frames as u64,
                     m as u64,
+                    depth as u64,
                 )
             })?;
             return Ok(grad_input);
         }
         let grad_input = FrameBuffer::new(frames * m, self.input_shape.clone(), DType::F32, true)?;
+        let scale = 1.0 / (m * depth) as f32;
         grad_output.with_f32_host(|dy, dy_stride| {
             grad_input.with_f32_host_mut(true, |dx, dx_stride| {
-                for node in 0..nodes {
+                for node in 0..inputs {
                     for frame in 0..frames {
-                        let g = dy[node * dy_stride + frame] * scale;
+                        let g = dy[(node % outputs) * dy_stride + frame] * scale;
                         let base = node * dx_stride + frame * m;
                         dx[base..base + m].fill(g);
                     }
@@ -458,9 +530,14 @@ impl Layer for BinaryToReal {
         w.bool(false); // host_only
         w.bool(true); // binary_mode
         w.index(self.frame_integration_size);
-        w.index(1); // depth_integration_size
+        w.index(self.depth_integration_size);
         w.indices(&self.input_shape);
-        w.indices(&self.input_shape);
+        // BinaryBrain4 keeps the requested output shape until SetInputShape.
+        w.indices(if self.input_shape.is_empty() {
+            &self.requested_output_shape
+        } else {
+            &self.output_shape
+        });
         Ok(())
     }
 
@@ -474,11 +551,6 @@ impl Layer for BinaryToReal {
         let depth_integration_size = r.index()?;
         let input_shape = r.indices()?;
         let output_shape = r.indices()?;
-        if depth_integration_size > 1 || node_size(&input_shape) != node_size(&output_shape) {
-            return Err(LayerError::InvalidParameter(
-                "BinaryToReal object: depth integration is not supported".into(),
-            ));
-        }
         if frame_integration_size == 0 {
             return Err(LayerError::InvalidParameter(
                 "BinaryToReal object: frame_integration_size must be nonzero".into(),
@@ -486,7 +558,21 @@ impl Layer for BinaryToReal {
         }
         self.bit_dtype = bit;
         self.frame_integration_size = frame_integration_size;
-        self.input_shape = input_shape;
+        self.depth_integration_size = depth_integration_size;
+        self.requested_output_shape = output_shape.clone();
+        self.input_shape = Vec::new();
+        self.output_shape = Vec::new();
+        if !input_shape.is_empty() {
+            // The saved shapes as they are (BinaryBrain4 does not check them).
+            let (inputs, outputs) = (node_size(&input_shape), node_size(&output_shape));
+            if outputs == 0 || !inputs.is_multiple_of(outputs) {
+                return Err(LayerError::InvalidParameter(
+                    "BinaryToReal object: input nodes are not a multiple of output nodes".into(),
+                ));
+            }
+            self.input_shape = input_shape;
+            self.output_shape = output_shape;
+        }
         Ok(())
     }
 }

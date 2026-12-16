@@ -489,7 +489,10 @@ fn dense_affine_quantize_matches_the_reference() {
 fn binary_dense_affine_chains_affine_batch_norm_and_binarize() {
     use crate::models::DenseAffine;
     let (frames, inputs) = (16usize, 10usize);
-    let x: Vec<f32> = pattern(frames, inputs).iter().map(|v| v * 2.0 - 1.0).collect();
+    let x: Vec<f32> = pattern(frames, inputs)
+        .iter()
+        .map(|v| v * 2.0 - 1.0)
+        .collect();
     let make = |bn: bool| {
         BinaryDenseAffine::new(
             DenseAffine::with_output_shape(vec![5]).unwrap(),
@@ -516,7 +519,11 @@ fn binary_dense_affine_chains_affine_batch_norm_and_binarize() {
             let expected = values(&act.forward(&h, true).unwrap());
             assert_eq!(y, expected);
             let dy = pattern(frames, 5);
-            let dx = values(&layer.backward(&buffer(frames, &[5], &dy, host_only)).unwrap());
+            let dx = values(
+                &layer
+                    .backward(&buffer(frames, &[5], &dy, host_only))
+                    .unwrap(),
+            );
             let mut g = act.backward(&buffer(frames, &[5], &dy, host_only)).unwrap();
             if bn {
                 g = norm.backward(&g).unwrap();

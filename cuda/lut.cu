@@ -745,7 +745,7 @@ __global__ void reduce_backward_kernel(const float* dy, u64 dy_stride, float* dx
 
 __global__ void average_lut_forward_kernel(
     const void* x, u64 x_stride, int x_bit, const int* table, int n, int binarize,
-    void* y, u64 y_stride, int y_bit, u64 frames)
+    int binarize_input, void* y, u64 y_stride, int y_bit, u64 frames)
 {
     const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
     const u64 node = bb5_grid_node();
@@ -761,7 +761,9 @@ __global__ void average_lut_forward_kernel(
         } else {
             float sum = 0.0f;
             for (int i = 0; i < n; ++i) {
-                sum += value_get(x, x_stride, x_bit, static_cast<u64>(table[node * n + i]), frame);
+                const float v =
+                    value_get(x, x_stride, x_bit, static_cast<u64>(table[node * n + i]), frame);
+                sum += binarize_input ? (v > 0.5f ? 1.0f : 0.0f) : v;
             }
             value = sum / static_cast<float>(n);
         }
@@ -1123,28 +1125,35 @@ __global__ void real_to_binary_backward_kernel(
     dx[node * dx_stride + frame] = sum;
 }
 
+// Output node `o` averages input nodes `o + k * out_nodes` (k < depth) over
+// `m` frames (BinaryBrain4 frame and depth integration).
 __global__ void binary_to_real_forward_kernel(
-    const void* x, u64 x_stride, int x_bit, float* y, u64 y_stride, u64 frames, u64 m)
+    const void* x, u64 x_stride, int x_bit, float* y, u64 y_stride, u64 frames, u64 m,
+    u64 out_nodes, u64 depth)
 {
     const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
     const u64 node = bb5_grid_node();
     if (frame >= frames) return;
     int ones = 0;
-    for (u64 i = 0; i < m; ++i) {
-        ones += (x_bit ? bin_get(x, x_stride, 1, node, frame * m + i)
-                       : static_cast<const float*>(x)[node * x_stride + frame * m + i] > 0.0f)
-                    ? 1 : 0;
+    for (u64 k = 0; k < depth; ++k) {
+        const u64 in_node = node + k * out_nodes;
+        for (u64 i = 0; i < m; ++i) {
+            ones += (x_bit ? bin_get(x, x_stride, 1, in_node, frame * m + i)
+                           : static_cast<const float*>(x)[in_node * x_stride + frame * m + i] > 0.0f)
+                        ? 1 : 0;
+        }
     }
-    y[node * y_stride + frame] = static_cast<float>(ones) * (1.0f / static_cast<float>(m));
+    y[node * y_stride + frame] = static_cast<float>(ones) / static_cast<float>(m * depth);
 }
 
 __global__ void binary_to_real_backward_kernel(
-    const float* dy, u64 dy_stride, float* dx, u64 dx_stride, u64 frames, u64 m)
+    const float* dy, u64 dy_stride, float* dx, u64 dx_stride, u64 frames, u64 m, u64 out_nodes,
+    u64 depth)
 {
     const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
     const u64 node = bb5_grid_node();
     if (frame >= frames) return;
-    const float g = dy[node * dy_stride + frame] * (1.0f / static_cast<float>(m));
+    const float g = dy[(node % out_nodes) * dy_stride + frame] / static_cast<float>(m * depth);
     for (u64 i = 0; i < m; ++i) dx[node * dx_stride + frame * m + i] = g;
 }
 
@@ -1241,12 +1250,12 @@ int bb5_lut_backward_input(const uint8_t* patterns, const float* dy, u64 dy_stri
 }
 
 int bb5_average_lut_forward(const void* x, u64 x_stride, int x_bit, const int* table, int n,
-                            int binarize, void* y, u64 y_stride, int y_bit, u64 nodes,
-                            u64 frames)
+                            int binarize, int binarize_input, void* y, u64 y_stride, int y_bit,
+                            u64 nodes, u64 frames)
 {
     if (nodes == 0 || frames == 0) return 0;
     average_lut_forward_kernel<<<grid_2d(frames, nodes), kThreads, 0, bb5_cuda_stream()>>>(
-        x, x_stride, x_bit, table, n, binarize, y, y_stride, y_bit, frames);
+        x, x_stride, x_bit, table, n, binarize, binarize_input, y, y_stride, y_bit, frames);
     return launch_status();
 }
 
@@ -1364,20 +1373,22 @@ int bb5_lut_real_to_binary_backward(const float* dy, u64 dy_stride, float* dx, u
 }
 
 int bb5_lut_binary_to_real_forward(const void* x, u64 x_stride, int x_bit, float* y,
-                                   u64 y_stride, u64 nodes, u64 frames, u64 m)
+                                   u64 y_stride, u64 out_nodes, u64 frames, u64 m, u64 depth)
 {
-    if (nodes == 0 || frames == 0) return 0;
-    binary_to_real_forward_kernel<<<grid_2d(frames, nodes), kThreads, 0, bb5_cuda_stream()>>>(
-        x, x_stride, x_bit, y, y_stride, frames, m);
+    if (out_nodes == 0 || frames == 0) return 0;
+    binary_to_real_forward_kernel<<<grid_2d(frames, out_nodes), kThreads, 0,
+                                    bb5_cuda_stream()>>>(
+        x, x_stride, x_bit, y, y_stride, frames, m, out_nodes, depth);
     return launch_status();
 }
 
 int bb5_lut_binary_to_real_backward(const float* dy, u64 dy_stride, float* dx, u64 dx_stride,
-                                    u64 nodes, u64 frames, u64 m)
+                                    u64 in_nodes, u64 out_nodes, u64 frames, u64 m, u64 depth)
 {
-    if (nodes == 0 || frames == 0) return 0;
-    binary_to_real_backward_kernel<<<grid_2d(frames, nodes), kThreads, 0, bb5_cuda_stream()>>>(
-        dy, dy_stride, dx, dx_stride, frames, m);
+    if (in_nodes == 0 || frames == 0) return 0;
+    binary_to_real_backward_kernel<<<grid_2d(frames, in_nodes), kThreads, 0,
+                                     bb5_cuda_stream()>>>(
+        dy, dy_stride, dx, dx_stride, frames, m, out_nodes, depth);
     return launch_status();
 }
 

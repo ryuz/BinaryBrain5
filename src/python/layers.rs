@@ -167,6 +167,18 @@ fn lut_table_list(layer: &dyn Layer) -> PyResult<Vec<Vec<bool>>> {
 }
 
 /// Sets the instance name (BinaryBrain4 `name=`).
+/// Sets the input shape through the `Shared` wrapper, which records the
+/// shapes for `get_input_shape` / `get_output_shape`.
+fn with_input_shape<T: Layer>(
+    mut layer: Shared<T>,
+    input_shape: Option<Vec<usize>>,
+) -> PyResult<Shared<T>> {
+    if let Some(shape) = input_shape {
+        Layer::set_input_shape(&mut layer, &shape).map_err(convert_error)?;
+    }
+    Ok(layer)
+}
+
 fn named<T: Layer>(layer: Shared<T>, name: Option<&str>) -> Shared<T> {
     if let Some(name) = name {
         layer.set_name(name);
@@ -302,6 +314,7 @@ layer_methods!(PyDifferentiableLut {
         seed=1,
         input_shape=None,
         bin_dtype=None,
+        real_dtype=None,
         name=None,
     ))]
     #[allow(non_snake_case, clippy::too_many_arguments)]
@@ -317,10 +330,12 @@ layer_methods!(PyDifferentiableLut {
         seed: u64,
         input_shape: Option<Vec<usize>>,
         bin_dtype: Option<&Bound<'_, PyAny>>,
+        real_dtype: Option<&Bound<'_, PyAny>>,
         name: Option<String>,
     ) -> PyResult<Self> {
         let bit = binary_dtype_arg(bin_dtype)?.unwrap_or(false);
-        let mut layer = DifferentiableLut::new(shape_arg(output_shape)?)
+        real_dtype_arg(real_dtype)?;
+        let layer = DifferentiableLut::new(shape_arg(output_shape)?)
             .and_then(|layer| layer.with_n(N))
             .map_err(convert_error)?
             .with_connection(Connection::parse(connection).map_err(convert_error)?)
@@ -331,11 +346,8 @@ layer_methods!(PyDifferentiableLut {
             .with_beta(beta)
             .with_seed(seed)
             .with_bit_dtype(bit);
-        if let Some(shape) = input_shape {
-            layer.set_input_shape(&shape).map_err(convert_error)?;
-        }
         Ok(Self {
-            inner: named(Shared::new(layer), name.as_deref()),
+            inner: with_input_shape(named(Shared::new(layer), name.as_deref()), input_shape)?,
         })
     }
 
@@ -485,33 +497,41 @@ layer_methods!(PyAverageLut {
     #[pyo3(signature = (
         output_shape,
         *,
+        input_shape=None,
         connection="serial",
         binarize=true,
+        binarize_input=false,
         N=6,
         seed=1,
         bin_dtype=None,
+        real_dtype=None,
         name=None,
     ))]
-    #[allow(non_snake_case)]
+    #[allow(non_snake_case, clippy::too_many_arguments)]
     fn new(
         output_shape: &Bound<'_, PyAny>,
+        input_shape: Option<Vec<usize>>,
         connection: &str,
         binarize: bool,
+        binarize_input: bool,
         N: usize,
         seed: u64,
         bin_dtype: Option<&Bound<'_, PyAny>>,
+        real_dtype: Option<&Bound<'_, PyAny>>,
         name: Option<String>,
     ) -> PyResult<Self> {
         let bit = binary_dtype_arg(bin_dtype)?.unwrap_or(false);
+        real_dtype_arg(real_dtype)?;
         let layer = AverageLut::new(shape_arg(output_shape)?)
             .and_then(|layer| layer.with_n(N))
             .map_err(convert_error)?
             .with_connection(Connection::parse(connection).map_err(convert_error)?)
             .with_binarize(binarize)
+            .with_binarize_input(binarize_input)
             .with_seed(seed)
             .with_bit_dtype(bit);
         Ok(Self {
-            inner: named(Shared::new(layer), name.as_deref()),
+            inner: with_input_shape(named(Shared::new(layer), name.as_deref()), input_shape)?,
         })
     }
 
@@ -602,7 +622,7 @@ layer_methods!(PyMaxLut {
             Some(shape) => shape_arg(shape)?,
             None => Vec::new(),
         };
-        let mut layer = MaxLut::new(output_shape)
+        let layer = MaxLut::new(output_shape)
             .and_then(|layer| layer.with_n(N))
             .map_err(convert_error)?
             .with_connection(Connection::parse(connection).map_err(convert_error)?)
@@ -610,11 +630,8 @@ layer_methods!(PyMaxLut {
             .with_binarize_input(binarize_input)
             .with_seed(seed)
             .with_bit_dtype(bit);
-        if let Some(shape) = input_shape {
-            layer.set_input_shape(&shape).map_err(convert_error)?;
-        }
         Ok(Self {
-            inner: named(Shared::new(layer), name.as_deref()),
+            inner: with_input_shape(named(Shared::new(layer), name.as_deref()), input_shape)?,
         })
     }
 
@@ -693,17 +710,14 @@ layer_methods!(PyConvolutionIm2Col {
     ) -> PyResult<Self> {
         let bit = binary_dtype_arg(fw_dtype)?.unwrap_or(false);
         real_dtype_arg(bw_dtype)?;
-        let mut layer = ConvolutionIm2Col::new(filter_size.0, filter_size.1, stride.0, stride.1)
+        let layer = ConvolutionIm2Col::new(filter_size.0, filter_size.1, stride.0, stride.1)
             .and_then(|layer| {
                 layer.with_padding(padding, BorderMode::from_name(border_mode), border_value)
             })
             .map_err(convert_error)?
             .with_bit_dtype(bit);
-        if let Some(shape) = input_shape {
-            layer.set_input_shape(&shape).map_err(convert_error)?;
-        }
         Ok(Self {
-            inner: named(Shared::new(layer), name.as_deref()),
+            inner: with_input_shape(named(Shared::new(layer), name.as_deref()), input_shape)?,
         })
     }
 
@@ -749,14 +763,11 @@ layer_methods!(PyConvolutionCol2Im {
     ) -> PyResult<Self> {
         let bit = binary_dtype_arg(fw_dtype)?.unwrap_or(false);
         real_dtype_arg(bw_dtype)?;
-        let mut layer = ConvolutionCol2Im::new(output_size.0, output_size.1)
+        let layer = ConvolutionCol2Im::new(output_size.0, output_size.1)
             .map_err(convert_error)?
             .with_bit_dtype(bit);
-        if let Some(shape) = input_shape {
-            layer.set_input_shape(&shape).map_err(convert_error)?;
-        }
         Ok(Self {
-            inner: named(Shared::new(layer), name.as_deref()),
+            inner: with_input_shape(named(Shared::new(layer), name.as_deref()), input_shape)?,
         })
     }
 
@@ -778,9 +789,10 @@ layer_methods!(PyMaxPooling {
     /// gradient goes to the first `1` of the window and is dropped for an
     /// all-zero window); the default FP32 gives it to the first maximum.
     #[new]
-    #[pyo3(signature = (filter_size=(2, 2), *, fw_dtype=None, bw_dtype=None, name=None))]
+    #[pyo3(signature = (filter_size=(2, 2), *, input_shape=None, fw_dtype=None, bw_dtype=None, name=None))]
     fn new(
         filter_size: (usize, usize),
+        input_shape: Option<Vec<usize>>,
         fw_dtype: Option<&Bound<'_, PyAny>>,
         bw_dtype: Option<&Bound<'_, PyAny>>,
         name: Option<String>,
@@ -791,7 +803,7 @@ layer_methods!(PyMaxPooling {
             .map_err(convert_error)?
             .with_binary(binary);
         Ok(Self {
-            inner: named(Shared::new(layer), name.as_deref()),
+            inner: with_input_shape(named(Shared::new(layer), name.as_deref()), input_shape)?,
         })
     }
 });
@@ -817,13 +829,10 @@ layer_methods!(PyStochasticMaxPooling {
             return Err(PyValueError::new_err("StochasticMaxPooling supports fw_dtype=DType.FP32 only"));
         }
         real_dtype_arg(bw_dtype)?;
-        let mut layer =
+        let layer =
             StochasticMaxPooling::new(filter_size.0, filter_size.1).map_err(convert_error)?;
-        if let Some(shape) = input_shape {
-            layer.set_input_shape(&shape).map_err(convert_error)?;
-        }
         Ok(Self {
-            inner: named(Shared::new(layer), name.as_deref()),
+            inner: with_input_shape(named(Shared::new(layer), name.as_deref()), input_shape)?,
         })
     }
 });
@@ -852,12 +861,9 @@ layer_methods!(PyReduce {
             Some(shape) => shape_arg(shape)?,
             None => Vec::new(),
         };
-        let mut layer = Reduce::new(output_shape, integration_size).with_bit_dtype(bit);
-        if let Some(shape) = input_shape {
-            layer.set_input_shape(&shape).map_err(convert_error)?;
-        }
+        let layer = Reduce::new(output_shape, integration_size).with_bit_dtype(bit);
         Ok(Self {
-            inner: named(Shared::new(layer), name.as_deref()),
+            inner: with_input_shape(named(Shared::new(layer), name.as_deref()), input_shape)?,
         })
     }
 });
@@ -930,7 +936,7 @@ layer_methods!(PyDepthwiseDenseAffineQuantize {
             Some(shape) => shape_arg(shape)?,
             None => Vec::new(),
         };
-        let mut layer = DepthwiseDenseAffineQuantize::new(DepthwiseDenseAffineQuantizeConfig {
+        let layer = DepthwiseDenseAffineQuantize::new(DepthwiseDenseAffineQuantizeConfig {
             output_shape,
             input_point_size,
             depth_size,
@@ -946,11 +952,8 @@ layer_methods!(PyDepthwiseDenseAffineQuantize {
             seed,
         })
         .map_err(convert_error)?;
-        if let Some(shape) = input_shape {
-            layer.set_input_shape(&shape).map_err(convert_error)?;
-        }
         Ok(Self {
-            inner: named(Shared::new(layer), name.as_deref()),
+            inner: with_input_shape(named(Shared::new(layer), name.as_deref()), input_shape)?,
         })
     }
 
@@ -1045,7 +1048,7 @@ layer_methods!(PyDepthwiseDenseAffine {
             Some(shape) => shape_arg(shape)?,
             None => Vec::new(),
         };
-        let mut layer =
+        let layer =
             DepthwiseDenseAffineQuantize::new_plain(DepthwiseDenseAffineQuantizeConfig {
                 output_shape,
                 input_point_size,
@@ -1056,11 +1059,8 @@ layer_methods!(PyDepthwiseDenseAffine {
                 ..DepthwiseDenseAffineQuantizeConfig::default()
             })
             .map_err(convert_error)?;
-        if let Some(shape) = input_shape {
-            layer.set_input_shape(&shape).map_err(convert_error)?;
-        }
         Ok(Self {
-            inner: named(Shared::new(layer), name.as_deref()),
+            inner: with_input_shape(named(Shared::new(layer), name.as_deref()), input_shape)?,
         })
     }
 
@@ -1112,27 +1112,43 @@ layer_methods!(PyRealToBinary {
         frame_modulation_size=1,
         *,
         depth_modulation_size=1,
+        value_generator=None,
+        framewise=false,
         input_range_lo=0.0,
         input_range_hi=1.0,
+        input_shape=None,
         bin_dtype=None,
+        real_dtype=None,
         name=None,
     ))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         frame_modulation_size: usize,
         depth_modulation_size: usize,
+        value_generator: Option<&Bound<'_, PyAny>>,
+        framewise: bool,
         input_range_lo: f32,
         input_range_hi: f32,
+        input_shape: Option<Vec<usize>>,
         bin_dtype: Option<&Bound<'_, PyAny>>,
+        real_dtype: Option<&Bound<'_, PyAny>>,
         name: Option<String>,
     ) -> PyResult<Self> {
+        if value_generator.is_some_and(|v| !v.is_none()) || framewise {
+            return Err(PyValueError::new_err(
+                "RealToBinary: value_generator and framewise are not supported \
+                 (BinaryBrain5 uses the BinaryBrain4 default thresholds)",
+            ));
+        }
         let bit = binary_dtype_arg(bin_dtype)?.unwrap_or(false);
+        real_dtype_arg(real_dtype)?;
         let layer = RealToBinary::new(frame_modulation_size)
             .and_then(|layer| layer.with_depth_modulation_size(depth_modulation_size))
             .and_then(|layer| layer.with_input_range(input_range_lo, input_range_hi))
             .map_err(convert_error)?
             .with_bit_dtype(bit);
         Ok(Self {
-            inner: named(Shared::new(layer), name.as_deref()),
+            inner: with_input_shape(named(Shared::new(layer), name.as_deref()), input_shape)?,
         })
     }
 });
@@ -1144,14 +1160,41 @@ pub struct PyBinaryToReal {
 
 layer_methods!(PyBinaryToReal {
     #[new]
-    #[pyo3(signature = (frame_integration_size=1, *, bin_dtype=None, name=None))]
-    fn new(frame_integration_size: usize, bin_dtype: Option<&Bound<'_, PyAny>>, name: Option<String>) -> PyResult<Self> {
+    /// `frame_integration_size` frames and `depth_integration_size` channel
+    /// groups (or the channels down to `output_shape`) are averaged into one
+    /// value, as BinaryBrain4.
+    #[pyo3(signature = (
+        frame_integration_size=1,
+        *,
+        depth_integration_size=1,
+        output_shape=None,
+        input_shape=None,
+        bin_dtype=None,
+        real_dtype=None,
+        name=None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        frame_integration_size: usize,
+        depth_integration_size: usize,
+        output_shape: Option<&Bound<'_, PyAny>>,
+        input_shape: Option<Vec<usize>>,
+        bin_dtype: Option<&Bound<'_, PyAny>>,
+        real_dtype: Option<&Bound<'_, PyAny>>,
+        name: Option<String>,
+    ) -> PyResult<Self> {
         let bit = binary_dtype_arg(bin_dtype)?.unwrap_or(false);
+        real_dtype_arg(real_dtype)?;
+        let output_shape = match output_shape {
+            Some(shape) => shape_arg(shape)?,
+            None => Vec::new(),
+        };
         let layer = BinaryToReal::new(frame_integration_size)
             .map_err(convert_error)?
+            .with_depth_integration(depth_integration_size, output_shape)
             .with_bit_dtype(bit);
         Ok(Self {
-            inner: named(Shared::new(layer), name.as_deref()),
+            inner: with_input_shape(named(Shared::new(layer), name.as_deref()), input_shape)?,
         })
     }
 });
@@ -1162,13 +1205,13 @@ pub struct PyConvolution2d {
 }
 
 layer_methods!(PyConvolution2d {
-    /// `layer` is applied to every `filter_size` window. A list of layers is
+    /// `sub_layer` is applied to every `filter_size` window. A list of layers is
     /// wrapped in a `Sequential`. `padding="same"` keeps the image size;
     /// outside pixels follow `border_mode` (`reflect_101`, `reflect`,
     /// `replicate`, `wrap` or `constant` with `border_value`), as BinaryBrain4.
     #[new]
     #[pyo3(signature = (
-        layer,
+        sub_layer,
         filter_size=(1, 1),
         stride=(1, 1),
         *,
@@ -1182,7 +1225,7 @@ layer_methods!(PyConvolution2d {
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
-        layer: &Bound<'_, PyAny>,
+        sub_layer: &Bound<'_, PyAny>,
         filter_size: (usize, usize),
         stride: (usize, usize),
         input_shape: Option<Vec<usize>>,
@@ -1195,26 +1238,23 @@ layer_methods!(PyConvolution2d {
     ) -> PyResult<Self> {
                 let bit = binary_dtype_arg(fw_dtype)?.unwrap_or(false);
         real_dtype_arg(bw_dtype)?;
-        let sub = if let Ok(list) = layer.cast::<PyList>() {
+        let sub = if let Ok(list) = sub_layer.cast::<PyList>() {
             let mut sequential = Sequential::new();
             for item in list.iter() {
                 sequential.push(extract_layer(&item)?);
             }
             Box::new(sequential) as Box<dyn Layer>
         } else {
-            extract_layer(layer)?
+            extract_layer(sub_layer)?
         };
-        let mut conv =
+        let conv =
             Convolution2d::with_stride(sub, filter_size.0, filter_size.1, stride.0, stride.1)
                 .map_err(convert_error)?
                 .with_bit_dtype(bit)
                 .with_padding(padding, BorderMode::from_name(border_mode), border_value)
                 .map_err(convert_error)?;
-        if let Some(shape) = input_shape {
-            conv.set_input_shape(&shape).map_err(convert_error)?;
-        }
         Ok(Self {
-            inner: named(Shared::new(conv), name.as_deref()),
+            inner: with_input_shape(named(Shared::new(conv), name.as_deref()), input_shape)?,
         })
     }
 });
@@ -1445,11 +1485,8 @@ layer_methods!(PySwitcher {
         if let Some(model) = init_model_name {
             switcher.switch_model(&model);
         }
-        if let Some(shape) = input_shape {
-            switcher.set_input_shape(&shape).map_err(convert_error)?;
-        }
         Ok(Self {
-            inner: named(Shared::new(switcher), name.as_deref()),
+            inner: with_input_shape(named(Shared::new(switcher), name.as_deref()), input_shape)?,
             models: std::sync::Mutex::new(models),
         })
     }
@@ -1527,17 +1564,14 @@ layer_methods!(PyBinaryLut {
     ) -> PyResult<Self> {
         let bit = binary_dtype_arg(fw_dtype)?.unwrap_or(false);
         real_dtype_arg(bw_dtype)?;
-        let mut layer = BinaryLut::new(shape_arg(output_shape)?)
+        let layer = BinaryLut::new(shape_arg(output_shape)?)
             .and_then(|layer| layer.with_n(N))
             .map_err(convert_error)?
             .with_connection(Connection::parse(connection).map_err(convert_error)?)
             .with_seed(seed)
             .with_bit_dtype(bit);
-        if let Some(shape) = input_shape {
-            layer.set_input_shape(&shape).map_err(convert_error)?;
-        }
         Ok(Self {
-            inner: named(Shared::new(layer), name.as_deref()),
+            inner: with_input_shape(named(Shared::new(layer), name.as_deref()), input_shape)?,
         })
     }
 
@@ -1680,7 +1714,9 @@ layer_methods!(PyDenseAffine {
         initializer="",
         seed=1,
         name=None,
+        dtype=None,
     ))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         output_shape: &Bound<'_, PyAny>,
         input_shape: Option<Vec<usize>>,
@@ -1688,15 +1724,14 @@ layer_methods!(PyDenseAffine {
         initializer: &str,
         seed: u64,
         name: Option<String>,
+        dtype: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
-        let mut layer = DenseAffine::with_output_shape(shape_arg(output_shape)?)
+        real_dtype_arg(dtype)?;
+        let layer = DenseAffine::with_output_shape(shape_arg(output_shape)?)
             .map_err(convert_error)?
             .with_initializer(initializer, initialize_std, seed);
-        if let Some(shape) = input_shape {
-            Layer::set_input_shape(&mut layer, &shape).map_err(convert_error)?;
-        }
         Ok(Self {
-            inner: named(Shared::new(layer), name.as_deref()),
+            inner: with_input_shape(named(Shared::new(layer), name.as_deref()), input_shape)?,
         })
     }
 
@@ -1782,7 +1817,7 @@ layer_methods!(PyDenseAffineQuantize {
             Some(shape) => shape_arg(shape)?,
             None => return Err(PyValueError::new_err("DenseAffineQuantize needs output_shape")),
         };
-        let mut layer = DenseAffine::with_output_shape(output_shape)
+        let layer = DenseAffine::with_output_shape(output_shape)
             .and_then(|layer| {
                 layer
                     .with_initializer(initializer, initialize_std, seed)
@@ -1797,11 +1832,8 @@ layer_methods!(PyDenseAffineQuantize {
                     })
             })
             .map_err(convert_error)?;
-        if let Some(shape) = input_shape {
-            Layer::set_input_shape(&mut layer, &shape).map_err(convert_error)?;
-        }
         Ok(Self {
-            inner: named(Shared::new(layer), name.as_deref()),
+            inner: with_input_shape(named(Shared::new(layer), name.as_deref()), input_shape)?,
         })
     }
 
@@ -1931,15 +1963,12 @@ layer_methods!(PyBinaryDenseAffine {
         if bit {
             act = act.with_bit_output();
         }
-        let mut layer = BinaryDenseAffine::new(affine, norm, act, bit)
+        let layer = BinaryDenseAffine::new(affine, norm, act, bit)
             .with_batch_norm(batch_norm)
             .with_activation(activation)
             .with_memory_saving(memory_saving);
-        if let Some(shape) = input_shape {
-            layer.set_input_shape(&shape).map_err(convert_error)?;
-        }
         Ok(Self {
-            inner: named(Shared::new(layer), name.as_deref()),
+            inner: with_input_shape(named(Shared::new(layer), name.as_deref()), input_shape)?,
         })
     }
 
@@ -2002,11 +2031,31 @@ macro_rules! simple_layer {
         layer_methods!($py {
             #[doc = $doc]
             #[new]
-            #[pyo3(signature = (*, name=None))]
-            fn new(name: Option<String>) -> Self {
-                Self {
-                    inner: named(Shared::new($rust::new()), name.as_deref()),
+            ///
+            /// `bin_dtype` must be FP32 (no binary mode); `dtype` and
+            /// `real_dtype` must be FP32.
+            #[pyo3(signature = (*, input_shape=None, name=None, bin_dtype=None, real_dtype=None, dtype=None))]
+            fn new(
+                input_shape: Option<Vec<usize>>,
+                name: Option<String>,
+                bin_dtype: Option<&Bound<'_, PyAny>>,
+                real_dtype: Option<&Bound<'_, PyAny>>,
+                dtype: Option<&Bound<'_, PyAny>>,
+            ) -> PyResult<Self> {
+                if binary_dtype_arg(bin_dtype)?.unwrap_or(false) {
+                    return Err(PyValueError::new_err(concat!(
+                        $name,
+                        ": bin_dtype=BIT is not supported"
+                    )));
                 }
+                real_dtype_arg(real_dtype)?;
+                real_dtype_arg(dtype)?;
+                Ok(Self {
+                    inner: with_input_shape(
+                        named(Shared::new($rust::new()), name.as_deref()),
+                        input_shape,
+                    )?,
+                })
             }
         });
     };
@@ -2031,12 +2080,9 @@ layer_methods!(PyReLU {
     ) -> PyResult<Self> {
         let bit = binary_dtype_arg(bin_dtype)?.unwrap_or(false);
         real_dtype_arg(real_dtype)?;
-        let mut layer = ReLU::new().with_bit_dtype(bit);
-        if let Some(shape) = input_shape {
-            layer.set_input_shape(&shape).map_err(convert_error)?;
-        }
+        let layer = ReLU::new().with_bit_dtype(bit);
         Ok(Self {
-            inner: named(Shared::new(layer), name.as_deref()),
+            inner: with_input_shape(named(Shared::new(layer), name.as_deref()), input_shape)?,
         })
     }
 });
@@ -2093,15 +2139,12 @@ layer_methods!(PyUpSampling {
     ) -> PyResult<Self> {
                 let bit = binary_dtype_arg(fw_dtype)?.unwrap_or(false);
         real_dtype_arg(bw_dtype)?;
-        let mut layer = UpSampling::new(filter_size.0, filter_size.1)
+        let layer = UpSampling::new(filter_size.0, filter_size.1)
             .map_err(convert_error)?
             .with_fill(fill)
             .with_bit_dtype(bit);
-        if let Some(shape) = input_shape {
-            layer.set_input_shape(&shape).map_err(convert_error)?;
-        }
         Ok(Self {
-            inner: named(Shared::new(layer), name.as_deref()),
+            inner: with_input_shape(named(Shared::new(layer), name.as_deref()), input_shape)?,
         })
     }
 });
@@ -2134,14 +2177,11 @@ layer_methods!(PyDropout {
     ) -> PyResult<Self> {
         let bit = binary_dtype_arg(fw_dtype)?.unwrap_or(false);
         real_dtype_arg(bw_dtype)?;
-        let mut layer = Dropout::new(rate, seed)
+        let layer = Dropout::new(rate, seed)
             .map_err(convert_error)?
             .with_bit_dtype(bit);
-        if let Some(shape) = input_shape {
-            layer.set_input_shape(&shape).map_err(convert_error)?;
-        }
         Ok(Self {
-            inner: named(Shared::new(layer), name.as_deref()),
+            inner: with_input_shape(named(Shared::new(layer), name.as_deref()), input_shape)?,
         })
     }
 });
@@ -2161,13 +2201,10 @@ layer_methods!(PyShuffle {
         input_shape: Option<Vec<usize>>,
         name: Option<String>,
     ) -> PyResult<Self> {
-        let mut layer =
+        let layer =
             Shuffle::new(shuffle_unit, output_shape.unwrap_or_default()).map_err(convert_error)?;
-        if let Some(shape) = input_shape {
-            layer.set_input_shape(&shape).map_err(convert_error)?;
-        }
         Ok(Self {
-            inner: named(Shared::new(layer), name.as_deref()),
+            inner: with_input_shape(named(Shared::new(layer), name.as_deref()), input_shape)?,
         })
     }
 });
@@ -2200,14 +2237,11 @@ layer_methods!(PyBitEncode {
     ) -> PyResult<Self> {
         let bit = binary_dtype_arg(bin_dtype)?.unwrap_or(false);
         real_dtype_arg(real_dtype)?;
-        let mut layer = BitEncode::new(bit_size, output_shape.unwrap_or_default())
+        let layer = BitEncode::new(bit_size, output_shape.unwrap_or_default())
             .map_err(convert_error)?
             .with_bit_dtype(bit);
-        if let Some(shape) = input_shape {
-            layer.set_input_shape(&shape).map_err(convert_error)?;
-        }
         Ok(Self {
-            inner: named(Shared::new(layer), name.as_deref()),
+            inner: with_input_shape(named(Shared::new(layer), name.as_deref()), input_shape)?,
         })
     }
 });
@@ -2240,14 +2274,11 @@ layer_methods!(PyInsertBitError {
     ) -> PyResult<Self> {
         let bit = binary_dtype_arg(bin_dtype)?.unwrap_or(false);
         real_dtype_arg(real_dtype)?;
-        let mut layer = InsertBitError::new(error_rate, mask_mode)
+        let layer = InsertBitError::new(error_rate, mask_mode)
             .map_err(convert_error)?
             .with_bit_dtype(bit);
-        if let Some(shape) = input_shape {
-            layer.set_input_shape(&shape).map_err(convert_error)?;
-        }
         Ok(Self {
-            inner: named(Shared::new(layer), name.as_deref()),
+            inner: with_input_shape(named(Shared::new(layer), name.as_deref()), input_shape)?,
         })
     }
 });
@@ -2391,15 +2422,12 @@ layer_methods!(PyBatchNormalization {
         name: Option<String>,
     ) -> PyResult<Self> {
         real_dtype_arg(dtype)?;
-        let mut layer = BatchNormalization::new()
+        let layer = BatchNormalization::new()
             .with_momentum(momentum)
             .with_initial(gamma, beta)
             .with_fixed(fix_gamma, fix_beta);
-        if let Some(shape) = input_shape {
-            layer.set_input_shape(&shape).map_err(convert_error)?;
-        }
         Ok(Self {
-            inner: named(Shared::new(layer), name.as_deref()),
+            inner: with_input_shape(named(Shared::new(layer), name.as_deref()), input_shape)?,
         })
     }
 
@@ -2457,6 +2485,7 @@ layer_methods!(PyBinarize {
     #[new]
     #[pyo3(signature = (
         *,
+        input_shape=None,
         binary_th=0.0,
         binary_low=-1.0,
         binary_high=1.0,
@@ -2468,6 +2497,7 @@ layer_methods!(PyBinarize {
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
+        input_shape: Option<Vec<usize>>,
         binary_th: f32,
         binary_low: f32,
         binary_high: f32,
@@ -2488,7 +2518,7 @@ layer_methods!(PyBinarize {
             layer = layer.with_bit_output();
         }
         Ok(Self {
-            inner: named(Shared::new(layer), name.as_deref()),
+            inner: with_input_shape(named(Shared::new(layer), name.as_deref()), input_shape)?,
         })
     }
 });
@@ -2501,13 +2531,32 @@ pub struct PyHardTanh {
 layer_methods!(PyHardTanh {
     /// BinaryBrain4 `HardTanh`: `y = clamp(x, hardtanh_min, hardtanh_max)`.
     #[new]
-    #[pyo3(signature = (*, hardtanh_min=-1.0, hardtanh_max=1.0, name=None))]
-    fn new(hardtanh_min: f32, hardtanh_max: f32, name: Option<String>) -> PyResult<Self> {
+    #[pyo3(signature = (
+        *,
+        input_shape=None,
+        hardtanh_min=-1.0,
+        hardtanh_max=1.0,
+        name=None,
+        bin_dtype=None,
+        real_dtype=None,
+    ))]
+    fn new(
+        input_shape: Option<Vec<usize>>,
+        hardtanh_min: f32,
+        hardtanh_max: f32,
+        name: Option<String>,
+        bin_dtype: Option<&Bound<'_, PyAny>>,
+        real_dtype: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        if binary_dtype_arg(bin_dtype)?.unwrap_or(false) {
+            return Err(PyValueError::new_err("HardTanh: bin_dtype=BIT is not supported"));
+        }
+        real_dtype_arg(real_dtype)?;
         let layer = HardTanh::new()
             .with_range(hardtanh_min, hardtanh_max)
             .map_err(convert_error)?;
         Ok(Self {
-            inner: named(Shared::new(layer), name.as_deref()),
+            inner: with_input_shape(named(Shared::new(layer), name.as_deref()), input_shape)?,
         })
     }
 });
@@ -2779,14 +2828,19 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(is_cublas_available, module)?)?;
     module.add_function(wrap_pyfunction!(set_host_only, module)?)?;
     module.add_function(wrap_pyfunction!(omp_set_num_threads, module)?)?;
+    module.add_function(wrap_pyfunction!(get_device_allocated_memory_size, module)?)?;
+    module.add_function(wrap_pyfunction!(garbage_collect_device_memory, module)?)?;
     let helpers = PyModule::from_code(
         module.py(),
         &std::ffi::CString::new(include_str!("helpers.py")).expect("no NUL in helpers.py"),
         c"binarybrain5_helpers.py",
         c"binarybrain5._helpers",
     )?;
-    for name in ["make_image_tile", "write_ppm"] {
-        module.add(name, helpers.getattr(name)?)?;
+    for name in helpers
+        .getattr("HELPER_FUNCTIONS")?
+        .extract::<Vec<String>>()?
+    {
+        module.add(name.as_str(), helpers.getattr(name.as_str())?)?;
     }
     let classes = helpers.call_method1("make_classes", (module,))?;
     for (name, class) in classes.cast::<PyDict>()?.iter() {
@@ -2960,6 +3014,20 @@ fn device_synchronize() -> PyResult<()> {
 #[pyfunction]
 fn get_version_string() -> &'static str {
     env!("CARGO_PKG_VERSION")
+}
+
+/// BinaryBrain4 `get_device_allocated_memory_size`: device bytes held by
+/// live buffers (not the cache of freed allocations).
+#[pyfunction]
+fn get_device_allocated_memory_size() -> usize {
+    crate::memory::device_allocated_size()
+}
+
+/// BinaryBrain4 `garbage_collect_device_memory`: returns the cached device
+/// allocations to CUDA.
+#[pyfunction]
+fn garbage_collect_device_memory() {
+    crate::memory::garbage_collect_device_memory()
 }
 
 #[pyfunction]

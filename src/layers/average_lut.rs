@@ -61,7 +61,6 @@ pub struct LutPool<K: LutPoolKind> {
     n: usize,
     connection: Connection,
     binarize: bool,
-    /// `MaxLut` only.
     binarize_input: bool,
     seed: u64,
     bit_dtype: bool,
@@ -119,7 +118,9 @@ impl<K: LutPoolKind> LutPool<K> {
         self
     }
 
-    /// `MaxLut`: binarize the inputs (`> 0.5`) before taking the maximum.
+    /// Binarize the inputs (`> 0.5`) first (BinaryBrain4 `binarize_input`;
+    /// with `binarize` `AverageLut` takes the majority of binary inputs
+    /// either way).
     pub fn with_binarize_input(mut self, binarize_input: bool) -> Self {
         self.binarize_input = binarize_input;
         self
@@ -232,6 +233,7 @@ impl<K: LutPoolKind> Layer for LutPool<K> {
                         table,
                         n as i32,
                         self.binarize as i32,
+                        self.binarize_input as i32,
                         y,
                         y_stride as u64,
                         y_bit as i32,
@@ -286,7 +288,12 @@ impl<K: LutPoolKind> Layer for LutPool<K> {
                                 } else {
                                     inputs
                                         .iter()
-                                        .map(|&i| x[i as usize * x_stride + frame])
+                                        .map(|&i| {
+                                            max_input(
+                                                x[i as usize * x_stride + frame],
+                                                binarize_input,
+                                            )
+                                        })
                                         .sum::<f32>()
                                         / n as f32
                                 };
@@ -418,12 +425,10 @@ impl<K: LutPoolKind> Layer for LutPool<K> {
             match *command {
                 "binary" => {
                     self.binarize = value;
-                    if K::MAX {
-                        self.binarize_input = value;
-                    }
+                    self.binarize_input = value;
                 }
                 "binarize_output" => self.binarize = value,
-                "binarize_input" if K::MAX => self.binarize_input = value,
+                "binarize_input" => self.binarize_input = value,
                 _ => {}
             }
         }
@@ -478,8 +483,7 @@ impl<K: LutPoolKind> Layer for LutPool<K> {
         self.output_shape = output_shape;
         self.input_shape = input_shape;
         self.binarize = binarize;
-        // AverageLut always binarizes the input (BinaryBrain5 binary inputs).
-        self.binarize_input = K::MAX && binarize_input;
+        self.binarize_input = binarize_input;
         self.bit_dtype = bit;
         self.input_table = table.iter().map(|&c| c as u32).collect();
         #[cfg(feature = "cuda")]

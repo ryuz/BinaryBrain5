@@ -222,6 +222,7 @@ unsafe extern "C" {
         table: *const i32,
         n: i32,
         binarize: i32,
+        binarize_input: i32,
         y: *mut c_void,
         y_stride: u64,
         y_bit: i32,
@@ -457,17 +458,20 @@ unsafe extern "C" {
         x_bit: i32,
         y: *mut f32,
         y_stride: u64,
-        nodes: u64,
+        out_nodes: u64,
         frames: u64,
         m: u64,
+        depth: u64,
     ) -> i32;
     pub(crate) fn bb5_lut_binary_to_real_backward(
         dy: *const f32,
         dy_stride: u64,
         dx: *mut f32,
         dx_stride: u64,
-        nodes: u64,
+        in_nodes: u64,
+        out_nodes: u64,
         frames: u64,
         m: u64,
+        depth: u64,
     ) -> i32;
 }
