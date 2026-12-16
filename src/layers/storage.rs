@@ -61,9 +61,22 @@ pub fn save_networks(
     name: Option<&str>,
     backups: i64,
 ) -> Result<String, LayerError> {
+    save_networks_as(path, net, name, backups, None)
+}
+
+/// [`save_networks`] writing `<file_name>.bb_net`: BinaryBrain4 names the
+/// file after the network's instance name (`set_name`), falling back to the
+/// layer name.
+pub fn save_networks_as(
+    path: &Path,
+    net: &dyn Layer,
+    name: Option<&str>,
+    backups: i64,
+    file_name: Option<&str>,
+) -> Result<String, LayerError> {
     std::fs::create_dir_all(path).map_err(|e| io_error(path, e))?;
     let name = name.map(str::to_string).unwrap_or_else(get_date_string);
-    save_models(&path.join(&name), net, None)?;
+    save_models(&path.join(&name), net, file_name)?;
     if backups >= 0 {
         remove_backups(path, backups as usize)?;
     }
@@ -78,6 +91,18 @@ pub fn load_networks(
     net: &mut dyn Layer,
     name: Option<&str>,
 ) -> Result<bool, LayerError> {
+    load_networks_as(path, net, name, None)
+}
+
+/// [`load_networks`] reading `<file_name>.bb_net` (see
+/// [`save_networks_as`]); when that file does not exist, the layer-name file
+/// written by earlier BinaryBrain5 versions is read.
+pub fn load_networks_as(
+    path: &Path,
+    net: &mut dyn Layer,
+    name: Option<&str>,
+    file_name: Option<&str>,
+) -> Result<bool, LayerError> {
     let data_path = match name {
         Some(name) => path.join(name),
         None => match get_latest_path(path) {
@@ -85,6 +110,9 @@ pub fn load_networks(
             None => return Ok(false),
         },
     };
+    if file_name.is_some() && load_models(&data_path, net, file_name)? {
+        return Ok(true);
+    }
     load_models(&data_path, net, None)
 }
 

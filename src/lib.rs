@@ -23,8 +23,8 @@ pub use layers::{
     DifferentiableLut, Filter2dInfo, Filter2dKind, HardTanh, Layer, LayerError, LutTable,
     MaxPooling, ObjectReader, ObjectWriter, OptimizerAdam, Parameter, RealToBinary, Reduce,
     Sequential, Shared, StochasticMaxPooling, Switcher, UpSampling, device_synchronize, dump_layer,
-    get_date_string, get_latest_path, load_layer, load_models, load_networks, save_models,
-    save_networks, send_command, verilog,
+    get_date_string, get_latest_path, load_layer, load_models, load_networks, load_networks_as,
+    save_models, save_networks, save_networks_as, send_command, verilog,
 };
 pub use loss::{LossMeanSquaredError, LossSigmoidCrossEntropy, LossSoftmaxCrossEntropy};
 pub use memory::{DeviceConstGuard, DeviceGuard, HostConstGuard, HostGuard, Memory, MemoryError};

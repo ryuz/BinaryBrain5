@@ -1925,6 +1925,15 @@ fn check_file_format(file_format: Option<&str>) -> PyResult<()> {
     }
 }
 
+/// The `.bb_net` file name of `net`: its `get_name()` (the instance name, or
+/// the layer name when unnamed), as BinaryBrain4.
+fn instance_file_name(net: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+    match net.call_method0("get_name") {
+        Ok(name) => Ok(Some(name.extract()?)),
+        Err(_) => Ok(None),
+    }
+}
+
 /// Saves `net` to `<path>/<name>/<net name>.bb_net` (`name` defaults to the
 /// date) and keeps `backups` dated directories. Returns the name.
 #[pyfunction]
@@ -1942,9 +1951,12 @@ fn save_networks(
         return Err(unsupported_option("write_layers=True"));
     }
     check_file_format(file_format)?;
+    let file_name = instance_file_name(net)?;
     let mut net = extract_net(net)?;
-    py.detach(move || crate::layers::save_networks(&path, net.as_mut(), name, backups))
-        .map_err(convert_error)
+    py.detach(move || {
+        crate::layers::save_networks_as(&path, net.as_mut(), name, backups, file_name.as_deref())
+    })
+    .map_err(convert_error)
 }
 
 /// Loads `net` from `<path>/<name>`, or the newest dated directory.
@@ -1963,9 +1975,10 @@ fn load_networks(
         return Err(unsupported_option("read_layers=True"));
     }
     check_file_format(file_format)?;
+    let file_name = instance_file_name(net)?;
     let mut net = extract_net(net)?;
     let loaded = py
-        .detach(|| crate::layers::load_networks(&path, net.as_mut(), name))
+        .detach(|| crate::layers::load_networks_as(&path, net.as_mut(), name, file_name.as_deref()))
         .map_err(convert_error)?;
     if !loaded && verbose {
         println!("not loaded : file not found");
@@ -1986,8 +1999,9 @@ fn save_models(
         return Err(unsupported_option("write_layers=True"));
     }
     check_file_format(file_format)?;
+    let file_name = instance_file_name(net)?;
     let mut net = extract_net(net)?;
-    py.detach(move || crate::layers::save_models(&path, net.as_mut(), None))
+    py.detach(move || crate::layers::save_models(&path, net.as_mut(), file_name.as_deref()))
         .map_err(convert_error)
 }
 
@@ -2005,9 +2019,19 @@ fn load_models(
         return Err(unsupported_option("read_layers=True"));
     }
     check_file_format(file_format)?;
+    let file_name = instance_file_name(net)?;
     let mut net = extract_net(net)?;
     let loaded = py
-        .detach(|| crate::layers::load_models(&path, net.as_mut(), None))
+        .detach(|| {
+            let loaded = match file_name.as_deref() {
+                Some(file) => crate::layers::load_models(&path, net.as_mut(), Some(file))?,
+                None => false,
+            };
+            if loaded {
+                return Ok(true);
+            }
+            crate::layers::load_models(&path, net.as_mut(), None)
+        })
         .map_err(convert_error)?;
     if !loaded && verbose {
         println!("file not found : {}", path.join(net.name()).display());

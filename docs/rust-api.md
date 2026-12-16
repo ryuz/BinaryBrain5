@@ -40,7 +40,7 @@ optimizer.update(&mut net)?; // 勾配は更新後にクリアされる
 use binarybrain5::{BinaryLut, load_networks, save_networks, verilog};
 use std::path::Path;
 
-save_networks(Path::new("runs/lut"), &net, None, 10)?; // runs/lut/<日時>/Sequential.bb_net
+save_networks(Path::new("runs/lut"), &net, None, 10)?; // runs/lut/<日時>/Sequential.bb_net（save_networks_as でファイル名を指定）
 load_networks(Path::new("runs/lut"), &mut net, None)?; // 最新を読む
 let text = verilog::make_verilog_lut_layers("MnistLutSimple", &net, "")?;
 let lut = BinaryLut::from_layer(&trained_lut_layer)?; // 推論用 LUT に変換

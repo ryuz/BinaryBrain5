@@ -550,3 +550,20 @@ def test_system_functions():
     finally:
         bb.set_host_only(False)
     assert bb.is_device_available() == available
+
+
+def test_networks_are_saved_under_the_instance_name(tmp_path):
+    # BinaryBrain4 names the .bb_net file after get_name() (the set_name name).
+    net = bb.Sequential([bb.DenseAffine([3])])
+    net.set_input_shape([2])
+    net.set_name("MyNet")
+    bb.save_networks(str(tmp_path), net, name="a")
+    assert (tmp_path / "a" / "MyNet.bb_net").exists()
+    assert bb.load_networks(str(tmp_path), net, name="a")
+    # files of earlier BinaryBrain5 versions (layer name) are still read
+    (tmp_path / "a" / "MyNet.bb_net").rename(tmp_path / "a" / "Sequential.bb_net")
+    assert bb.load_networks(str(tmp_path), net, name="a")
+    unnamed = bb.Sequential([bb.DenseAffine([3])])
+    unnamed.set_input_shape([2])
+    bb.save_models(str(tmp_path / "b"), unnamed)
+    assert (tmp_path / "b" / "Sequential.bb_net").exists()

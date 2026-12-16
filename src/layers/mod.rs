@@ -68,7 +68,7 @@ pub use sequential::{Sequential, Shared};
 pub use stochastic::{Reduce, StochasticMaxPooling};
 pub use storage::{
     dump_layer, get_date_string, get_latest_path, load_layer, load_models, load_networks,
-    save_models, save_networks,
+    load_networks_as, save_models, save_networks, save_networks_as,
 };
 pub use switcher::Switcher;
 pub use upsampling::UpSampling;
