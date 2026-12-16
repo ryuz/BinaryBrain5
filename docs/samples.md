@@ -8,6 +8,9 @@
 | `examples/mnist_stochastic_lut_cnn.py` | 確率的 LUT-CNN（非 2 値 DifferentiableLut + StochasticMaxPooling + Reduce）。学習後に BinaryLut（BIT 型）へ変換して評価 | `samples/python/mnist/MnistStochasticLutCnn.ipynb` |
 | `examples/mnist_differentiable_lut_hls.py` | HLS 向け LUT-MLP（Binarize + DifferentiableLut 3 層 + DepthwiseDenseAffineQuantize）。学習後に HLS ソースとテストベンチ用データを出力 | `samples/python/mnist/MnistDifferentiableLutHls.ipynb` |
 | `examples/mnist_dense_cnn.py` | FP32 CNN（DenseAffine を Convolution2d で畳み込み） | `samples/cpp/mnist/MnistDenseCnn.cpp`（DenseAffine + BatchNormalization + ReLU） |
+| `examples/mnist_differentiable_lut4_simple.py` | 4 入力 LUT（`N=4`）の LUT-MLP（Tang Nano 4K 向け）。学習後に Verilog と第 1 層の接続・W・LUT テーブルを出力 | `samples/python/mnist/MnistDifferentiableLut4Simple.py` |
+| `examples/mnist_lut_mobilenet.py` | MobileNet 型 LUT-CNN（pointwise・depthwise・pointwise の LUT 畳み込み） | `samples/python/mnist/MnistDifferentiableLutCnnMobileNet.ipynb` |
+| `examples/mnist_ae_lut_cnn.py` | LUT-CNN のオートエンコーダ（LossMeanSquaredError で入力を再構成）。`--image FILE` で入力と再構成画像を PGM に出力 | `samples/python/mnist/MnistAeDifferentiableLutCnn.ipynb` |
 | `examples/cifar10_lut_cnn.py` | CIFAR-10 LUT-Network CNN（RealToBinary の時間・深さ方向変調 7・15、DifferentiableLutBlock）。`--verilog` で Cnv0〜2 を出力 | `samples/python/cifar10/Cifar10DifferentiableLutCnn.ipynb` |
 | `examples/cifar10_dense_cnn.py` | CIFAR-10 の DenseAffine CNN。FP32 と、BIT 型 2 値化（`ReLU(bin_dtype=BIT)`）の時間・深さ方向変調の 8 パターン（`--pattern`） | `samples/python/cifar10/Cifar10DenseCnn.ipynb` |
 | `examples/cifar10_data.py` | CIFAR-10（バイナリ版、MD5 検査）の読み込み。torchvision の `ToTensor` と同じ値 | — |
@@ -56,6 +59,10 @@ BinaryBrain4（4.3.2、GPU）の値は同じネットワーク・同じデータ
 | `mnist_differentiable_lut_hls.py` | 16 | 0.865 → 0.917（最高 0.925） | 0.871 → 0.930（最高 0.933） | 0.6〜0.7 s / 1.1 s |
 | `mnist_stochastic_lut_cnn.py`（ミニバッチ 32） | 4 | 0.931, 0.947, 0.953, 0.957。BinaryLut 変換後 0.939 | 0.705, 0.790, 0.856, 0.852。BinaryLut 変換後 0.806（記録） | 16 s / 約 110 s |
 
+| `mnist_differentiable_lut4_simple.py`（ミニバッチ 64、`N=4`） | 8 | 0.731, 0.758, 0.756, 0.783, 0.770, 0.756, 0.771, 0.762 | 0.781, 0.723, 0.751, 0.742, 0.786, 0.739, 0.799, 0.774 | 1.0 s / 2.0〜2.6 s |
+| `mnist_lut_mobilenet.py`（ミニバッチ 64） | 4 | 0.906, 0.855, 0.910, 0.929 | 0.893, 0.896（2 エポック） | 180 s / 515 s |
+| `mnist_ae_lut_cnn.py`（ミニバッチ 32、テスト MSE） | 4 | 0.114, 0.048, 0.071, 0.110 | 0.114, 0.036（2 エポック）。記録は 0.0154, 0.0114, 0.0095, 0.0079 | 147 s / 570 s |
+
 精度はどのサンプルも BinaryBrain4 と同水準。LUT ネットワークのエポックごとの
 ばらつきは、Python 既定の `momentum=0.0` で推論用 BN 統計が最後のミニバッチ
 だけで決まるためで、BinaryBrain4 でも同じように揺れる。
@@ -98,6 +105,16 @@ BinaryBrain4 のノートブックには結果が記録されていないため�
 | `cifar10_lut_cnn.py`（ミニバッチ 32、乱数入力） | 2.99 it/s | 1.33 it/s |
 | `cifar10_dense_cnn.py` real / frame=7 / depth=15（ミニバッチ 32、乱数入力） | 259 / 44 / 176 it/s | 61 / 22 / 38 it/s |
 | `mnist_stochastic_lut_cnn.py`（ミニバッチ 32） | 115 it/s | 17.1 it/s |
+
+`mnist_differentiable_lut4_simple.py` と `mnist_lut_mobilenet.py` は、同じ
+パラメータから出力した Verilog・接続リスト・LUT テーブル・保存データが
+BinaryBrain4 とバイト単位で一致する。
+
+`mnist_ae_lut_cnn.py` は同じパラメータからの出力（CPU）と損失が BinaryBrain4
+と一致する（1 ステップ目の出力差 6e-8）。学習は 2 値化の境界にある値が
+更新ごとに反転して軌跡が分かれるため、エポックごとのテスト MSE は大きく揺れ、
+同じ設定の BinaryBrain4 でも 0.114 → 0.036 と記録値（0.0154 → 0.0079）には
+届かない（記録はノートブック作成時の別の実行）。
 
 `mnist_differentiable_lut_hls.py` の最終精度の差（約 0.01）は初期値の違いと
 エポックごとの揺れ（上記の `momentum=0.0`）の範囲で、同じ初期値から 2 エポック

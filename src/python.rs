@@ -466,11 +466,10 @@ macro_rules! py_loss {
                 target: &PyFrameBuffer,
                 mini_batch_size: Option<usize>,
             ) -> PyResult<PyFrameBuffer> {
-                let mini_batch_size = mini_batch_size.unwrap_or_else(|| target.inner.frame_size());
                 Ok(PyFrameBuffer {
                     inner: self
                         .inner
-                        .calculate_with_mini_batch_size(&y.inner, &target.inner, mini_batch_size)
+                        .calculate_optional(&y.inner, &target.inner, mini_batch_size)
                         .map_err(convert_error)?,
                 })
             }

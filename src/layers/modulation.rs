@@ -70,7 +70,10 @@ impl RealToBinary {
     /// `(input depth, points per depth)`.
     fn depth_points(&self) -> (usize, usize) {
         let depth = self.input_shape.first().copied().unwrap_or(0);
-        (depth, node_size(&self.input_shape).checked_div(depth).unwrap_or(0))
+        (
+            depth,
+            node_size(&self.input_shape).checked_div(depth).unwrap_or(0),
+        )
     }
 
     /// BinaryBrain4 data type of the binary output (`BIT` when `true`), used
@@ -96,7 +99,15 @@ impl RealToBinary {
     /// `x = (x - d / D) * D` for depth `d` and
     /// `clamp((x - f / M) * M) > 0.5` for frame `f`.
     #[inline]
-    fn modulate(&self, value: f32, step: f32, recip: f32, scale: f32, frame: usize, depth: usize) -> f32 {
+    fn modulate(
+        &self,
+        value: f32,
+        step: f32,
+        recip: f32,
+        scale: f32,
+        frame: usize,
+        depth: usize,
+    ) -> f32 {
         let dm = self.depth_modulation_size;
         let x = (value - self.input_range.0) * scale;
         let x = (x - depth as f32 * (1.0 / dm as f32)) * dm as f32;

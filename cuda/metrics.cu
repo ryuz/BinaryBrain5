@@ -2,50 +2,50 @@
 
 #include "common.cuh"
 
+// BinaryBrain4 MetricsCategoricalAccuracy: per (pixel, frame) over the
+// channels; valid when some t > 0, correct when t > 0 at the first maximum
+// of y. Statistics rows `pixel` (correct) and `pixels + pixel` (valid).
 extern "C" __global__ void bb5_categorical_accuracy_kernel(
     const float* logits, unsigned long long logits_stride,
     const float* target, unsigned long long target_stride,
     float* statistics, unsigned long long statistics_stride,
-    unsigned long long frames, unsigned long long nodes)
+    unsigned long long frames, unsigned long long channels, unsigned long long pixels)
 {
     const unsigned long long frame =
         static_cast<unsigned long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const unsigned long long pixel = blockIdx.y;
     if (frame >= frames) return;
 
-    unsigned long long predicted = 0;
-    unsigned long long expected = 0;
-    float predicted_value = -1.0e30f;
-    float expected_value = -1.0e30f;
+    float predicted_value = -3.402823466e38f;
+    float predicted_label = -3.402823466e38f;
     bool valid = false;
-    for (unsigned long long node = 0; node < nodes; ++node) {
+    for (unsigned long long ch = 0; ch < channels; ++ch) {
+        const unsigned long long node = ch * pixels + pixel;
         const float prediction = logits[node * logits_stride + frame];
         const float label = target[node * target_stride + frame];
+        if (label > 0.0f) valid = true;
         if (prediction > predicted_value) {
             predicted_value = prediction;
-            predicted = node;
+            predicted_label = label;
         }
-        if (label > expected_value) {
-            expected_value = label;
-            expected = node;
-        }
-        valid = valid || label > 0.0f;
     }
-    statistics[frame] = valid && predicted == expected ? 1.0f : 0.0f;
-    statistics[statistics_stride + frame] = valid ? 1.0f : 0.0f;
+    statistics[pixel * statistics_stride + frame] = valid && predicted_label > 0.0f ? 1.0f : 0.0f;
+    statistics[(pixels + pixel) * statistics_stride + frame] = valid ? 1.0f : 0.0f;
 }
 
 extern "C" int bb5_categorical_accuracy_f32(
     const float* logits, unsigned long long logits_stride,
     const float* target, unsigned long long target_stride,
     float* statistics, unsigned long long statistics_stride,
-    unsigned long long frames, unsigned long long nodes)
+    unsigned long long frames, unsigned long long channels, unsigned long long pixels)
 {
+    if (frames == 0 || pixels == 0) return 0;
     const unsigned int block_size = 128;
-    const unsigned int grid_size =
-        static_cast<unsigned int>((frames + block_size - 1) / block_size);
-    bb5_categorical_accuracy_kernel<<<grid_size, block_size, 0, bb5_cuda_stream()>>>(
+    const dim3 grid(static_cast<unsigned int>((frames + block_size - 1) / block_size),
+                    static_cast<unsigned int>(pixels));
+    bb5_categorical_accuracy_kernel<<<grid, block_size, 0, bb5_cuda_stream()>>>(
         logits, logits_stride, target, target_stride, statistics, statistics_stride,
-        frames, nodes);
+        frames, channels, pixels);
     cudaError_t error = cudaGetLastError();
     return error == cudaSuccess ? 0 : static_cast<int>(error);
 }

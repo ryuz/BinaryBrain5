@@ -1349,8 +1349,8 @@ fn real_to_binary_depth_modulation_matches_binarybrain4() {
                             // BinaryBrain4 order: depth, then frame modulation.
                             let t = (v - d as f32 * (1.0 / dm as f32)) * dm as f32;
                             for i in 0..m {
-                                let u = ((t - i as f32 * (1.0 / m as f32)) * m as f32)
-                                    .clamp(0.0, 1.0);
+                                let u =
+                                    ((t - i as f32 * (1.0 / m as f32)) * m as f32).clamp(0.0, 1.0);
                                 let expected = if u > 0.5 { 1.0 } else { 0.0 };
                                 let node = (c * dm + d) * points + p;
                                 assert_eq!(y[(f * m + i) * out_nodes + node], expected);
@@ -1406,11 +1406,21 @@ fn relu_binary_mode_binarizes_and_reads_bit_as_plus_minus_one() {
         // FP32 + "binary true": Binarize with -1 / +1, hard-tanh backward.
         let mut relu = ReLU::new();
         relu.command(&["binary", "true"]);
-        assert_eq!(values(&relu.forward(&input, true).unwrap()), vec![-1.0, -1.0, 1.0, 1.0]);
-        let grad = FrameBuffer::from_values(1, vec![4], DType::F32, vec![1.0; 4], host_only).unwrap();
-        assert_eq!(values(&relu.backward(&grad).unwrap()), vec![1.0, 1.0, 1.0, 0.0]);
+        assert_eq!(
+            values(&relu.forward(&input, true).unwrap()),
+            vec![-1.0, -1.0, 1.0, 1.0]
+        );
+        let grad =
+            FrameBuffer::from_values(1, vec![4], DType::F32, vec![1.0; 4], host_only).unwrap();
+        assert_eq!(
+            values(&relu.backward(&grad).unwrap()),
+            vec![1.0, 1.0, 1.0, 0.0]
+        );
         relu.command(&["binary", "false"]);
-        assert_eq!(values(&relu.forward(&input, false).unwrap()), vec![0.0, 0.0, 0.25, 2.0]);
+        assert_eq!(
+            values(&relu.forward(&input, false).unwrap()),
+            vec![0.0, 0.0, 0.25, 2.0]
+        );
 
         // BIT output (always binary); a following DenseAffine reads it as -1 / +1.
         let mut relu = ReLU::new().with_bit_dtype(true);
@@ -1421,7 +1431,10 @@ fn relu_binary_mode_binarizes_and_reads_bit_as_plus_minus_one() {
         dense
             .set_parameters(vec![1.0, 10.0, 100.0, 1000.0], vec![0.0])
             .unwrap();
-        assert_eq!(values(&dense.forward(&y, false).unwrap()), vec![-1.0 - 10.0 + 100.0 + 1000.0]);
+        assert_eq!(
+            values(&dense.forward(&y, false).unwrap()),
+            vec![-1.0 - 10.0 + 100.0 + 1000.0]
+        );
         let mut restored = ReLU::new();
         let bytes = crate::layers::dump_layer(&relu).unwrap();
         crate::layers::load_layer(&mut restored, &bytes).unwrap();

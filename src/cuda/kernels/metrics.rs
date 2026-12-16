@@ -12,7 +12,8 @@ unsafe extern "C" {
         statistics: *mut f32,
         statistics_stride: u64,
         frames: u64,
-        nodes: u64,
+        channels: u64,
+        pixels: u64,
     ) -> i32;
 }
 
@@ -24,7 +25,8 @@ pub fn categorical_accuracy(
     statistics: *mut f32,
     statistics_stride: usize,
     frames: usize,
-    nodes: usize,
+    channels: usize,
+    pixels: usize,
 ) -> i32 {
     unsafe {
         bb5_categorical_accuracy_f32(
@@ -35,7 +37,8 @@ pub fn categorical_accuracy(
             statistics,
             statistics_stride as u64,
             frames as u64,
-            nodes as u64,
+            channels as u64,
+            pixels as u64,
         )
     }
 }

@@ -2,48 +2,55 @@
 
 #include "common.cuh"
 
+// BinaryBrain4 LossSoftmaxCrossEntropy. The node shape is [channels, ...]:
+// the softmax runs over the channels of each pixel (one pixel when the shape
+// has one axis). Per (pixel, frame): t_max = sum_ch t,
+// loss = -sum_{t > 0} log(softmax + 1e-7) * t_max, dy = (t_max * softmax - t)
+// * gradient_scale. `gradient` null: only the statistics ([loss; t_max] rows
+// `pixel` and `pixels + pixel`).
 extern "C" __global__ void bb5_softmax_cross_entropy_kernel(
     const float* logits, unsigned long long logits_stride,
     const float* target, unsigned long long target_stride,
     float* gradient, unsigned long long gradient_stride,
     float* statistics, unsigned long long statistics_stride,
-    unsigned long long frames, unsigned long long nodes, double gradient_scale)
+    unsigned long long frames, unsigned long long channels, unsigned long long pixels,
+    double gradient_scale)
 {
     const unsigned long long frame =
         static_cast<unsigned long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const unsigned long long pixel = blockIdx.y;
     if (frame >= frames) return;
 
     double maximum = -1.0e300;
-    for (unsigned long long node = 0; node < nodes; ++node) {
+    double target_sum = 0.0;
+    for (unsigned long long ch = 0; ch < channels; ++ch) {
+        const unsigned long long node = ch * pixels + pixel;
         maximum = fmax(maximum, static_cast<double>(logits[node * logits_stride + frame]));
+        target_sum += static_cast<double>(target[node * target_stride + frame]);
     }
     double sum = 0.0;
-    for (unsigned long long node = 0; node < nodes; ++node) {
+    for (unsigned long long ch = 0; ch < channels; ++ch) {
+        const unsigned long long node = ch * pixels + pixel;
         sum += exp(static_cast<double>(logits[node * logits_stride + frame]) - maximum);
     }
     sum = fmax(sum, 1.0e-20);
 
-    double target_sum = 0.0;
-    for (unsigned long long node = 0; node < nodes; ++node) {
-        target_sum += static_cast<double>(target[node * target_stride + frame]);
-    }
     double loss = 0.0;
-    if (target_sum > 0.0f) {
-        for (unsigned long long node = 0; node < nodes; ++node) {
-            const double probability =
-                exp(static_cast<double>(logits[node * logits_stride + frame]) - maximum) / sum;
-            const double label = static_cast<double>(target[node * target_stride + frame]);
-            if (label > 0.0) loss -= label * log(probability + 1.0e-7);
+    for (unsigned long long ch = 0; ch < channels; ++ch) {
+        const unsigned long long node = ch * pixels + pixel;
+        const double probability =
+            exp(static_cast<double>(logits[node * logits_stride + frame]) - maximum) / sum;
+        const double label = static_cast<double>(target[node * target_stride + frame]);
+        if (label > 0.0) loss -= log(probability + 1.0e-7) * target_sum;
+        if (gradient) {
             gradient[node * gradient_stride + frame] = static_cast<float>(
                 (target_sum * probability - label) * gradient_scale);
         }
-    } else {
-        for (unsigned long long node = 0; node < nodes; ++node) {
-            gradient[node * gradient_stride + frame] = 0.0f;
-        }
     }
-    statistics[frame] = static_cast<float>(loss);
-    statistics[statistics_stride + frame] = static_cast<float>(target_sum);
+    if (statistics) {
+        statistics[pixel * statistics_stride + frame] = static_cast<float>(loss);
+        statistics[(pixels + pixel) * statistics_stride + frame] = static_cast<float>(target_sum);
+    }
 }
 
 extern "C" int bb5_softmax_cross_entropy_f32(
@@ -51,14 +58,16 @@ extern "C" int bb5_softmax_cross_entropy_f32(
     const float* target, unsigned long long target_stride,
     float* gradient, unsigned long long gradient_stride,
     float* statistics, unsigned long long statistics_stride,
-    unsigned long long frames, unsigned long long nodes, double gradient_scale)
+    unsigned long long frames, unsigned long long channels, unsigned long long pixels,
+    double gradient_scale)
 {
+    if (frames == 0 || pixels == 0) return 0;
     const unsigned int block_size = 128;
-    const unsigned int grid_size =
-        static_cast<unsigned int>((frames + block_size - 1) / block_size);
-    bb5_softmax_cross_entropy_kernel<<<grid_size, block_size, 0, bb5_cuda_stream()>>>(
+    const dim3 grid(static_cast<unsigned int>((frames + block_size - 1) / block_size),
+                    static_cast<unsigned int>(pixels));
+    bb5_softmax_cross_entropy_kernel<<<grid, block_size, 0, bb5_cuda_stream()>>>(
         logits, logits_stride, target, target_stride, gradient, gradient_stride,
-        statistics, statistics_stride, frames, nodes, gradient_scale);
+        statistics, statistics_stride, frames, channels, pixels, gradient_scale);
     cudaError_t error = cudaGetLastError();
     return error == cudaSuccess ? 0 : static_cast<int>(error);
 }

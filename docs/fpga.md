@@ -133,9 +133,11 @@ backward は 0 を返す。N は 1〜6 で、CPU と CUDA の両方で動く。
   （同じパラメータの 3 層で確認）。
 - LUT 層には BinaryBrain4 と同じ `get_node_connection_size`、
   `get_lut_table_size`、`get_lut_table`、`get_input_shape`、`get_output_shape`、
-  `get_input_node_size`、`get_output_node_size` もある。`get_lut_table` は呼ぶ
-  たびに層全体のテーブルを計算するので、全ノードを読むときは HLS / Verilog
-  出力の関数を使う方が速い。
+  `get_input_node_size`、`get_output_node_size` と、一括取得の
+  `get_connection_list`・`get_lut_table_list`（`DifferentiableLut`・`BinaryLut`
+  は `set_connection_list` も）がある。`get_lut_table` は呼ぶたびに層全体の
+  テーブルを計算するので、全ノードを読むときは `get_lut_table_list` か
+  HLS / Verilog 出力の関数を使う方が速い。
 
 ### RTL シミュレーションでの確認
 

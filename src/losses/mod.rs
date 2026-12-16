@@ -61,20 +61,27 @@ impl LossSoftmaxCrossEntropy {
         }
     }
 
-    /// Calculates the loss and returns the gradient with respect to `y`.
+    /// Calculates the loss and returns the gradient with respect to `y`
+    /// (BinaryBrain4 `LossSoftmaxCrossEntropy`).
     ///
-    /// The gradient is `(softmax(y) - t) / mini_batch_size`, matching
-    /// BinaryBrain4, where `mini_batch_size` defaults to the frame size.
+    /// The node shape is `[channels, ...]`: the softmax runs over the
+    /// channels of each pixel (one pixel for a one axis shape, as a
+    /// classifier output). Per pixel, with `t_max = sum_ch t`, the gradient is
+    /// `(t_max * softmax(y) - t) / t_sum` (`t_sum`: the sum of all targets of
+    /// the call, the frame count for one-hot targets) and the loss is
+    /// `-sum_{t > 0} log(softmax + 1e-7) * t_max`, averaged over `t_sum`.
     pub fn calculate(
         &mut self,
         y: &FrameBuffer,
         target: &FrameBuffer,
     ) -> Result<FrameBuffer, LossError> {
-        self.calculate_with_mini_batch_size(y, target, y.frame_size())
+        self.calculate_scaled(y, target, None)
     }
 
-    /// Same as [`Self::calculate`] with an explicit `mini_batch_size`, used
-    /// when a mini batch is split into several calls.
+    /// Same as [`Self::calculate`] with the gradient divided by
+    /// `mini_batch_size` instead of the target sum (a BinaryBrain5 extension
+    /// for a mini batch split into several calls; BinaryBrain4 ignores the
+    /// argument).
     pub fn calculate_with_mini_batch_size(
         &mut self,
         y: &FrameBuffer,
@@ -84,13 +91,41 @@ impl LossSoftmaxCrossEntropy {
         if mini_batch_size == 0 {
             return Err(LossError::InvalidMiniBatchSize);
         }
-        let gradient_scale = 1.0 / mini_batch_size as f64;
+        self.calculate_scaled(y, target, Some(mini_batch_size))
+    }
+
+    /// Python `calculate(y, t, mini_batch_size=None)`.
+    pub fn calculate_optional(
+        &mut self,
+        y: &FrameBuffer,
+        target: &FrameBuffer,
+        mini_batch_size: Option<usize>,
+    ) -> Result<FrameBuffer, LossError> {
+        match mini_batch_size {
+            Some(size) => self.calculate_with_mini_batch_size(y, target, size),
+            None => self.calculate(y, target),
+        }
+    }
+
+    fn calculate_scaled(
+        &mut self,
+        y: &FrameBuffer,
+        target: &FrameBuffer,
+        mini_batch_size: Option<usize>,
+    ) -> Result<FrameBuffer, LossError> {
         if y.frame_size() != target.frame_size()
             || y.node_size() != target.node_size()
             || y.node_size() == 0
         {
             return Err(LossError::ShapeMismatch);
         }
+        let (channels, pixels) = channel_pixels(target);
+        let frames = y.frame_size();
+        let scale = |t_sum: f64| match mini_batch_size {
+            Some(size) => 1.0 / size as f64,
+            None if t_sum > 0.0 => 1.0 / t_sum,
+            None => 0.0,
+        };
 
         #[cfg(feature = "cuda")]
         if y.dtype() == DType::F32
@@ -98,77 +133,108 @@ impl LossSoftmaxCrossEntropy {
             && y.is_device_available()
             && target.is_device_available()
         {
-            let gradient =
-                FrameBuffer::new(y.frame_size(), y.node_shape().to_vec(), DType::F32, false)?;
-            let statistics = FrameBuffer::new(y.frame_size(), vec![2], DType::F32, false)?;
-            let code = y.with_f32_device_ptr(|logits, logits_stride| {
-                target.with_f32_device_ptr(|labels, labels_stride| {
-                    gradient.with_f32_device_mut_ptr(|gradient_ptr, gradient_stride| {
-                        statistics.with_f32_device_mut_ptr(|statistics_ptr, statistics_stride| {
-                            Ok(cuda::softmax_cross_entropy(
-                                logits,
-                                logits_stride,
-                                labels,
-                                labels_stride,
-                                gradient_ptr,
-                                gradient_stride,
-                                statistics_ptr,
-                                statistics_stride,
-                                y.frame_size(),
-                                y.node_size(),
-                                gradient_scale,
-                            ))
-                        })
+            let statistics = FrameBuffer::new(frames, vec![2 * pixels], DType::F32, false)?;
+            let run = |gradient: Option<&FrameBuffer>, stats: bool, gradient_scale: f64| {
+                let code = y.with_f32_device_ptr(|logits, logits_stride| {
+                    target.with_f32_device_ptr(|labels, labels_stride| {
+                        let call = |gradient_ptr: *mut f32, gradient_stride: usize| {
+                            let kernel = |statistics_ptr: *mut f32, statistics_stride: usize| {
+                                Ok(cuda::softmax_cross_entropy(
+                                    logits,
+                                    logits_stride,
+                                    labels,
+                                    labels_stride,
+                                    gradient_ptr,
+                                    gradient_stride,
+                                    statistics_ptr,
+                                    statistics_stride,
+                                    frames,
+                                    channels,
+                                    pixels,
+                                    gradient_scale,
+                                ))
+                            };
+                            if stats {
+                                statistics.with_f32_device_mut_ptr(kernel)
+                            } else {
+                                kernel(std::ptr::null_mut(), 0)
+                            }
+                        };
+                        match gradient {
+                            Some(gradient) => gradient.with_f32_device_mut_ptr(call),
+                            None => call(std::ptr::null_mut(), 0),
+                        }
                     })
-                })
-            })?;
-            if code != 0 {
-                return Err(LossError::Tensor(TensorError::Cuda { code }));
-            }
+                })?;
+                if code != 0 {
+                    return Err(LossError::Tensor(TensorError::Cuda { code }));
+                }
+                Ok(())
+            };
+            // Pass 1: loss and target sums; pass 2: the scaled gradient.
+            run(None, true, 0.0)?;
             let values = statistics.to_vec()?;
-            for frame in 0..y.frame_size() {
-                self.loss += values[frame * 2];
-                self.target_count += values[frame * 2 + 1];
+            let mut t_sum = 0.0;
+            for frame in 0..frames {
+                let row = &values[frame * 2 * pixels..(frame + 1) * 2 * pixels];
+                self.loss += row[..pixels].iter().sum::<f64>();
+                t_sum += row[pixels..].iter().sum::<f64>();
             }
+            self.target_count += t_sum;
+            let gradient = FrameBuffer::new(frames, y.node_shape().to_vec(), DType::F32, false)?;
+            run(Some(&gradient), false, scale(t_sum))?;
             return Ok(gradient);
         }
 
         let logits = y.to_vec()?;
         let labels = target.to_vec()?;
+        let nodes = y.node_size();
+        let t_sum: f64 = labels.iter().sum();
+        let gradient_scale = scale(t_sum);
+        self.target_count += t_sum;
         let mut gradient = vec![0.0; logits.len()];
-        for frame in 0..y.frame_size() {
-            let offset = frame * y.node_size();
-            let max = logits[offset..offset + y.node_size()]
-                .iter()
-                .copied()
-                .fold(f64::NEG_INFINITY, f64::max);
-            let exp: Vec<f64> = logits[offset..offset + y.node_size()]
-                .iter()
-                .map(|v| (*v - max).exp())
-                .collect();
-            let sum = exp.iter().sum::<f64>().max(f64::EPSILON);
-            let target_sum: f64 = labels[offset..offset + y.node_size()].iter().sum();
-            if target_sum <= 0.0 {
-                continue;
-            }
-
-            self.target_count += target_sum;
-            for node in 0..y.node_size() {
-                let p = exp[node] / sum;
-                let t = labels[offset + node];
-                if t > 0.0 {
-                    self.loss -= t * (p + 1.0e-7).ln();
+        let mut exp = vec![0.0f64; channels];
+        for frame in 0..frames {
+            let offset = frame * nodes;
+            for pixel in 0..pixels {
+                let index = |ch: usize| offset + ch * pixels + pixel;
+                let max = (0..channels)
+                    .map(|ch| logits[index(ch)])
+                    .fold(f64::NEG_INFINITY, f64::max);
+                for (ch, e) in exp.iter_mut().enumerate() {
+                    *e = (logits[index(ch)] - max).exp();
                 }
-                gradient[offset + node] = (target_sum * p - t) * gradient_scale;
+                let sum = exp.iter().sum::<f64>().max(f64::EPSILON);
+                let t_max: f64 = (0..channels).map(|ch| labels[index(ch)]).sum();
+                for (ch, e) in exp.iter().enumerate() {
+                    let p = e / sum;
+                    let t = labels[index(ch)];
+                    if t > 0.0 {
+                        self.loss -= (p + 1.0e-7).ln() * t_max;
+                    }
+                    gradient[index(ch)] = (t_max * p - t) * gradient_scale;
+                }
             }
         }
         Ok(FrameBuffer::from_values(
-            y.frame_size(),
+            frames,
             y.node_shape().to_vec(),
             DType::F32,
             gradient,
             !(y.is_device_available() || target.is_device_available()),
         )?)
+    }
+}
+
+/// BinaryBrain4's `(channels, pixels)` of a loss / metrics input: channels are
+/// the first axis of the node shape.
+pub(crate) fn channel_pixels(buffer: &FrameBuffer) -> (usize, usize) {
+    let nodes = buffer.node_size();
+    match buffer.node_shape().first() {
+        Some(&channels) if channels > 0 && nodes.is_multiple_of(channels) => {
+            (channels, nodes / channels)
+        }
+        _ => (nodes, 1),
     }
 }
 
@@ -347,6 +413,20 @@ impl LossMeanSquaredError {
         self.calculate_with_mini_batch_size(y, target, y.frame_size())
     }
 
+    /// Python `calculate(y, t, mini_batch_size=None)` (default: frame size).
+    pub fn calculate_optional(
+        &mut self,
+        y: &FrameBuffer,
+        target: &FrameBuffer,
+        mini_batch_size: Option<usize>,
+    ) -> Result<FrameBuffer, LossError> {
+        self.calculate_with_mini_batch_size(
+            y,
+            target,
+            mini_batch_size.unwrap_or(target.frame_size()),
+        )
+    }
+
     pub fn calculate_with_mini_batch_size(
         &mut self,
         y: &FrameBuffer,
@@ -411,6 +491,20 @@ impl LossSigmoidCrossEntropy {
         target: &FrameBuffer,
     ) -> Result<FrameBuffer, LossError> {
         self.calculate_with_mini_batch_size(y, target, y.frame_size())
+    }
+
+    /// Python `calculate(y, t, mini_batch_size=None)` (default: frame size).
+    pub fn calculate_optional(
+        &mut self,
+        y: &FrameBuffer,
+        target: &FrameBuffer,
+        mini_batch_size: Option<usize>,
+    ) -> Result<FrameBuffer, LossError> {
+        self.calculate_with_mini_batch_size(
+            y,
+            target,
+            mini_batch_size.unwrap_or(target.frame_size()),
+        )
     }
 
     pub fn calculate_with_mini_batch_size(
@@ -493,6 +587,109 @@ mod tests {
         let probe = FrameBuffer::from_values(1, vec![1], DType::F32, vec![0.0], false).unwrap();
         if probe.is_device_available() {
             check_gradient_scale(false);
+        }
+    }
+}
+
+#[cfg(test)]
+mod pixel_tests {
+    use super::*;
+    use crate::metrics::MetricsCategoricalAccuracy;
+
+    /// BinaryBrain4: `[C, pixels]` targets use a softmax over the channels of
+    /// each pixel, `dy = (t_max * softmax - t) / t_sum` and per-pixel accuracy.
+    #[test]
+    fn softmax_cross_entropy_and_accuracy_run_per_pixel() {
+        let (frames, channels, pixels) = (3, 3, 2);
+        let nodes = channels * pixels;
+        // [frame][ch][pixel]
+        let logits: Vec<f64> = (0..frames * nodes)
+            .map(|i| ((i * 7 % 11) as f64 - 5.0) * 0.4)
+            .collect();
+        let mut labels = vec![0.0; frames * nodes];
+        // weighted one-hot labels; frame 2 pixel 1 has no label
+        for (frame, pixel, ch, w) in [
+            (0, 0, 0, 1.0),
+            (0, 1, 2, 2.0),
+            (1, 0, 1, 1.0),
+            (1, 1, 1, 0.5),
+            (2, 0, 2, 1.0),
+        ] {
+            labels[frame * nodes + ch * pixels + pixel] = w;
+        }
+        let t_sum: f64 = labels.iter().sum();
+        let mut sides = vec![true];
+        if FrameBuffer::new(1, vec![1], DType::F32, false)
+            .unwrap()
+            .is_device_available()
+        {
+            sides.push(false);
+        }
+        for host_only in sides {
+            let y = FrameBuffer::from_values(
+                frames,
+                vec![channels, pixels],
+                DType::F32,
+                logits.clone(),
+                host_only,
+            )
+            .unwrap();
+            let t = FrameBuffer::from_values(
+                frames,
+                vec![channels, pixels],
+                DType::F32,
+                labels.clone(),
+                host_only,
+            )
+            .unwrap();
+            let mut loss = LossSoftmaxCrossEntropy::new();
+            let dy = loss.calculate(&y, &t).unwrap().to_vec().unwrap();
+            let mut expected_loss = 0.0;
+            let (mut correct, mut count) = (0, 0);
+            for frame in 0..frames {
+                for pixel in 0..pixels {
+                    let idx = |ch: usize| frame * nodes + ch * pixels + pixel;
+                    let max = (0..channels)
+                        .map(|c| logits[idx(c)])
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    let sum: f64 = (0..channels).map(|c| (logits[idx(c)] - max).exp()).sum();
+                    let t_max: f64 = (0..channels).map(|c| labels[idx(c)]).sum();
+                    let arg = (0..channels).fold(0, |a, c| {
+                        if logits[idx(c)] > logits[idx(a)] {
+                            c
+                        } else {
+                            a
+                        }
+                    });
+                    if t_max > 0.0 {
+                        count += 1;
+                        if labels[idx(arg)] > 0.0 {
+                            correct += 1;
+                        }
+                    }
+                    for ch in 0..channels {
+                        let p = (logits[idx(ch)] - max).exp() / sum;
+                        if labels[idx(ch)] > 0.0 {
+                            expected_loss -= (p + 1.0e-7).ln() * t_max;
+                        }
+                        let expected = (t_max * p - labels[idx(ch)]) / t_sum;
+                        assert!(
+                            (dy[idx(ch)] - expected).abs() < 1.0e-6,
+                            "{host_only} {frame} {pixel} {ch}"
+                        );
+                    }
+                }
+            }
+            assert!(
+                (loss.get() - expected_loss / t_sum).abs() < 1.0e-5,
+                "{host_only}"
+            );
+            let mut accuracy = MetricsCategoricalAccuracy::new();
+            accuracy.calculate(&y, &t).unwrap();
+            assert!(
+                (accuracy.get() - correct as f64 / count as f64).abs() < 1.0e-12,
+                "{host_only}"
+            );
         }
     }
 }
