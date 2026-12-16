@@ -5,12 +5,23 @@ build-backend = "maturin"
 [project]
 name = "binarybrain5"
 version = "0.1.0"
-description = "Rust Tensor and FrameBuffer foundations for BinaryBrain5"
+description = "LUT-Network (binary neural network for FPGA) training framework: a Rust/CUDA rebuild of BinaryBrain4"
+readme = "README.en.md"
+keywords = ["fpga", "lut", "neural-network", "binary-neural-network", "cuda"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Operating System :: POSIX :: Linux",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 requires-python = ">=3.9"
 authors = [{ name = "Ryuji Fuchikami", email = "ryufuchi@gmail.com" }]
 license = "PolyForm-Small-Business-1.0.0"
 license-files = ["LICENSE.md", "COMMERCIAL-LICENSE.md", "THIRD_PARTY_LICENSES.md"]
 dependencies = ["numpy>=1.24"]
+
+[project.urls]
+Repository = "https://github.com/ryuz/BinaryBrain5"
 
 [tool.maturin]
 bindings = "pyo3"

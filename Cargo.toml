@@ -4,7 +4,12 @@ version = "0.1.0"
 edition = "2024"
 authors = ["Ryuji Fuchikami <ryufuchi@gmail.com>"]
 license = "PolyForm-Small-Business-1.0.0"
-description = "Rust foundations for BinaryBrain5"
+description = "LUT-Network (binary neural network for FPGA) training framework: a Rust/CUDA rebuild of BinaryBrain4"
+repository = "https://github.com/ryuz/BinaryBrain5"
+readme = "README.en.md"
+keywords = ["fpga", "lut", "neural-network", "binary", "cuda"]
+categories = ["science", "hardware-support"]
+exclude = ["/examples/data", "/data", "/wheels", "/wheels-cuda"]
 
 [features]
 default = ["python"]
