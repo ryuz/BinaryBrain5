@@ -496,6 +496,14 @@ impl Layer for BatchNormalization {
         "BatchNormalization"
     }
 
+    fn input_shape(&self) -> Vec<usize> {
+        self.input_shape.clone()
+    }
+
+    fn output_shape(&self) -> Vec<usize> {
+        self.input_shape.clone()
+    }
+
     fn set_input_shape(&mut self, input_shape: &[usize]) -> Result<Vec<usize>, LayerError> {
         if self.input_shape.as_slice() == input_shape {
             return Ok(input_shape.to_vec());
@@ -611,7 +619,12 @@ impl Layer for BatchNormalization {
         w.f32(self.init_gamma);
         w.f32(self.init_beta);
         // BinaryBrain4 keeps the parameters as 1-D tensors of the node count.
-        let nodes = [node_size(&self.input_shape)];
+        // (`[0]` before the input shape is set).
+        let nodes = [if self.input_shape.is_empty() {
+            0
+        } else {
+            node_size(&self.input_shape)
+        }];
         w.tensor_any_f32(&nodes, &self.gamma()?);
         w.tensor_any_f32(&nodes, &self.beta()?);
         w.tensor_f32(&nodes, &self.running_mean()?);
@@ -641,6 +654,14 @@ impl Layer for BatchNormalization {
         self.fix_gamma = fix_gamma;
         self.fix_beta = fix_beta;
         self.input_shape.clear();
+        if shape.is_empty() {
+            // Saved before the input shape was set.
+            *self = Self::new()
+                .with_momentum(momentum)
+                .with_initial(init_gamma, init_beta)
+                .with_fixed(fix_gamma, fix_beta);
+            return Ok(());
+        }
         self.set_input_shape(&shape)?;
         self.set_gamma_beta(&gamma, &beta)?;
         self.set_running_stats(&mean, &var)

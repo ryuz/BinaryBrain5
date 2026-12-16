@@ -180,6 +180,14 @@ impl Layer for Binarize {
         "Binarize"
     }
 
+    fn input_shape(&self) -> Vec<usize> {
+        self.input_shape.clone()
+    }
+
+    fn output_shape(&self) -> Vec<usize> {
+        self.input_shape.clone()
+    }
+
     fn set_input_shape(&mut self, input_shape: &[usize]) -> Result<Vec<usize>, LayerError> {
         self.input_shape = input_shape.to_vec();
         Ok(input_shape.to_vec())

@@ -36,10 +36,11 @@
 
 mod activation;
 mod average_lut;
+mod binary_dense;
 mod binary_lut;
 mod connection;
 mod convolution;
-mod depthwise_dense;
+pub(crate) mod depthwise_dense;
 #[cfg(feature = "cuda")]
 mod device;
 mod differentiable_lut;
@@ -61,6 +62,7 @@ pub mod verilog;
 
 pub use activation::{Binarize, HardTanh};
 pub use average_lut::{AverageKind, AverageLut, LutPool, LutPoolKind, MaxKind, MaxLut};
+pub use binary_dense::BinaryDenseAffine;
 pub use binary_lut::{BinaryLut, LutTable};
 pub use connection::Connection;
 pub use convolution::{BorderMode, Convolution2d, ConvolutionCol2Im, ConvolutionIm2Col};

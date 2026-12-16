@@ -17,14 +17,16 @@
 use super::{PyFrameBuffer, convert_error};
 use crate::FrameBuffer;
 use crate::layers::{
-    AverageLut, BatchNormalization, Binarize, BinaryLut, BinaryToReal, BitEncode, BorderMode,
-    Concatenate, Connection, Convolution2d, ConvolutionCol2Im, ConvolutionIm2Col,
-    DepthwiseDenseAffineQuantize, DepthwiseDenseAffineQuantizeConfig, DifferentiableLut, Dropout,
-    HardTanh, InsertBitError, Layer, MaxLut, MaxPooling, OptimizerAdaGrad, OptimizerAdam,
-    OptimizerSgd, RealToBinary, Reduce, Sequential, Shared, Shuffle, StochasticMaxPooling,
-    Switcher, UpSampling, dump_layer, load_layer,
+    AverageLut, BatchNormalization, Binarize, BinaryDenseAffine, BinaryLut, BinaryToReal,
+    BitEncode, BorderMode, Concatenate, Connection, Convolution2d, ConvolutionCol2Im,
+    ConvolutionIm2Col, DepthwiseDenseAffineQuantize, DepthwiseDenseAffineQuantizeConfig,
+    DifferentiableLut, Dropout, HardTanh, InsertBitError, Layer, MaxLut, MaxPooling,
+    OptimizerAdaGrad, OptimizerAdam, OptimizerSgd, RealToBinary, Reduce, Sequential, Shared,
+    Shuffle, StochasticMaxPooling, Switcher, UpSampling, dump_layer, load_layer,
 };
-use crate::models::{AveragePooling2d, DenseAffine, ReLU, Reshape, Sigmoid, Softmax};
+use crate::models::{
+    AveragePooling2d, DenseAffine, DenseQuantize, ReLU, Reshape, Sigmoid, Softmax,
+};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBytes, PyDict, PyList, PyTuple};
@@ -73,7 +75,9 @@ fn extract_layer(object: &Bound<'_, PyAny>) -> PyResult<Box<dyn Layer>> {
         PyMaxLut,
         PyConvolutionIm2Col,
         PyConvolutionCol2Im,
-        PyDepthwiseDenseAffine
+        PyDepthwiseDenseAffine,
+        PyDenseAffineQuantize,
+        PyBinaryDenseAffine
     );
     Err(PyValueError::new_err(format!(
         "not a binarybrain5 layer: {}",
@@ -1729,6 +1733,265 @@ layer_methods!(PyDenseAffine {
     }
 });
 
+#[pyclass(name = "DenseAffineQuantize")]
+pub struct PyDenseAffineQuantize {
+    inner: Shared<DenseAffine>,
+}
+
+layer_methods!(PyDenseAffineQuantize {
+    /// BinaryBrain4 `DenseAffineQuantize`: `DenseAffine` with the input,
+    /// weights and output quantized (bit width `0` disables each; a scale
+    /// `<= 0` follows the bit width).
+    #[new]
+    #[pyo3(signature = (
+        output_shape=None,
+        *,
+        input_shape=None,
+        quantize=true,
+        weight_bits=8,
+        output_bits=16,
+        input_bits=0,
+        weight_scale=1.0 / 256.0,
+        output_scale=1.0 / 256.0,
+        input_scale=1.0 / 256.0,
+        initialize_std=0.01,
+        initializer="",
+        seed=1,
+        name=None,
+        dtype=None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        output_shape: Option<&Bound<'_, PyAny>>,
+        input_shape: Option<Vec<usize>>,
+        quantize: bool,
+        weight_bits: i32,
+        output_bits: i32,
+        input_bits: i32,
+        weight_scale: f32,
+        output_scale: f32,
+        input_scale: f32,
+        initialize_std: f32,
+        initializer: &str,
+        seed: u64,
+        name: Option<String>,
+        dtype: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        real_dtype_arg(dtype)?;
+        let output_shape = match output_shape {
+            Some(shape) => shape_arg(shape)?,
+            None => return Err(PyValueError::new_err("DenseAffineQuantize needs output_shape")),
+        };
+        let mut layer = DenseAffine::with_output_shape(output_shape)
+            .and_then(|layer| {
+                layer
+                    .with_initializer(initializer, initialize_std, seed)
+                    .with_quantize(DenseQuantize {
+                        quantize,
+                        weight_bits,
+                        output_bits,
+                        input_bits,
+                        weight_scale,
+                        output_scale,
+                        input_scale,
+                    })
+            })
+            .map_err(convert_error)?;
+        if let Some(shape) = input_shape {
+            Layer::set_input_shape(&mut layer, &shape).map_err(convert_error)?;
+        }
+        Ok(Self {
+            inner: named(Shared::new(layer), name.as_deref()),
+        })
+    }
+
+    /// Weights as an `(output_nodes, input_nodes)` array.
+    #[allow(non_snake_case)]
+    fn W<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let layer = self.inner.lock();
+        let values = layer.weights().map_err(convert_error)?;
+        to_numpy_2d(py, &values, layer.input_size())
+    }
+
+    fn b<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let values = self.inner.lock().bias().map_err(convert_error)?;
+        to_numpy_2d(py, &values, values.len()).and_then(|a| a.call_method1("reshape", (-1,)))
+    }
+
+    #[allow(non_snake_case)]
+    fn dW<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let layer = self.inner.lock();
+        let (values, _) = layer.gradients().map_err(convert_error)?;
+        to_numpy_2d(py, &values, layer.input_size())
+    }
+
+    fn db<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let (_, values) = self.inner.lock().gradients().map_err(convert_error)?;
+        to_numpy_2d(py, &values, values.len()).and_then(|a| a.call_method1("reshape", (-1,)))
+    }
+
+    /// Quantized weights (the weights when quantization is off).
+    #[allow(non_snake_case)]
+    fn WQ<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let layer = self.inner.lock();
+        let values = layer.quantized_weights().map_err(convert_error)?;
+        to_numpy_2d(py, &values, layer.input_size())
+    }
+
+    /// Quantized bias (with the weight bits).
+    #[allow(non_snake_case)]
+    fn bQ<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let values = self.inner.lock().quantized_bias().map_err(convert_error)?;
+        to_numpy_2d(py, &values, values.len()).and_then(|a| a.call_method1("reshape", (-1,)))
+    }
+
+    /// Replaces the weights and bias.
+    #[allow(non_snake_case)]
+    fn set_parameters(&self, W: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<()> {
+        let (w, b) = (from_numpy_f32(W)?, from_numpy_f32(b)?);
+        self.inner.lock().set_parameters(w, b).map_err(convert_error)
+    }
+});
+
+#[pyclass(name = "BinaryDenseAffine")]
+pub struct PyBinaryDenseAffine {
+    inner: Shared<BinaryDenseAffine>,
+}
+
+layer_methods!(PyBinaryDenseAffine {
+    /// BinaryBrain4 `BinaryDenseAffine`: `DenseAffine`, `BatchNormalization`
+    /// (`batch_norm`) and `Binarize` (`activation`).
+    #[new]
+    #[pyo3(signature = (
+        output_shape=None,
+        *,
+        input_shape=None,
+        batch_norm=true,
+        activation=true,
+        initialize_std=0.01,
+        initializer="",
+        momentum=0.9,
+        gamma=1.0,
+        beta=0.0,
+        fix_gamma=false,
+        fix_beta=false,
+        binary_th=0.0,
+        binary_low=-1.0,
+        binary_high=1.0,
+        hardtanh_min=-1.0,
+        hardtanh_max=1.0,
+        seed=1,
+        memory_saving=true,
+        name=None,
+        bin_dtype=None,
+        real_dtype=None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        output_shape: Option<&Bound<'_, PyAny>>,
+        input_shape: Option<Vec<usize>>,
+        batch_norm: bool,
+        activation: bool,
+        initialize_std: f32,
+        initializer: &str,
+        momentum: f32,
+        gamma: f32,
+        beta: f32,
+        fix_gamma: bool,
+        fix_beta: bool,
+        binary_th: f32,
+        binary_low: f32,
+        binary_high: f32,
+        hardtanh_min: f32,
+        hardtanh_max: f32,
+        seed: u64,
+        memory_saving: bool,
+        name: Option<String>,
+        bin_dtype: Option<&Bound<'_, PyAny>>,
+        real_dtype: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let bit = binary_dtype_arg(bin_dtype)?.unwrap_or(false);
+        real_dtype_arg(real_dtype)?;
+        let output_shape = match output_shape {
+            Some(shape) => shape_arg(shape)?,
+            None => return Err(PyValueError::new_err("BinaryDenseAffine needs output_shape")),
+        };
+        let affine = DenseAffine::with_output_shape(output_shape)
+            .map_err(convert_error)?
+            .with_initializer(initializer, initialize_std, seed);
+        let norm = BatchNormalization::new()
+            .with_momentum(momentum)
+            .with_initial(gamma, beta)
+            .with_fixed(fix_gamma, fix_beta);
+        let mut act = Binarize::new()
+            .with_threshold(binary_th)
+            .with_levels(binary_low, binary_high)
+            .with_hardtanh_range(hardtanh_min, hardtanh_max)
+            .map_err(convert_error)?;
+        if bit {
+            act = act.with_bit_output();
+        }
+        let mut layer = BinaryDenseAffine::new(affine, norm, act, bit)
+            .with_batch_norm(batch_norm)
+            .with_activation(activation)
+            .with_memory_saving(memory_saving);
+        if let Some(shape) = input_shape {
+            layer.set_input_shape(&shape).map_err(convert_error)?;
+        }
+        Ok(Self {
+            inner: named(Shared::new(layer), name.as_deref()),
+        })
+    }
+
+    /// Weights as an `(output_nodes, input_nodes)` array.
+    #[allow(non_snake_case)]
+    fn W<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let layer = self.inner.lock();
+        let values = layer.affine().weights().map_err(convert_error)?;
+        to_numpy_2d(py, &values, layer.affine().input_size())
+    }
+
+    fn b<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let values = self.inner.lock().affine().bias().map_err(convert_error)?;
+        to_numpy_1d(py, &values)
+    }
+
+    #[allow(non_snake_case)]
+    fn dW<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let layer = self.inner.lock();
+        let (values, _) = layer.affine().gradients().map_err(convert_error)?;
+        to_numpy_2d(py, &values, layer.affine().input_size())
+    }
+
+    fn db<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let (_, values) = self.inner.lock().affine().gradients().map_err(convert_error)?;
+        to_numpy_1d(py, &values)
+    }
+
+    fn gamma<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_numpy_1d(py, &self.inner.lock().batch_norm().gamma().map_err(convert_error)?)
+    }
+
+    fn beta<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_numpy_1d(py, &self.inner.lock().batch_norm().beta().map_err(convert_error)?)
+    }
+
+    fn dgamma<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_numpy_1d(py, &self.inner.lock().batch_norm().dgamma().map_err(convert_error)?)
+    }
+
+    fn dbeta<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_numpy_1d(py, &self.inner.lock().batch_norm().dbeta().map_err(convert_error)?)
+    }
+
+    /// Replaces the affine weights and bias (BinaryBrain5 extension).
+    #[allow(non_snake_case)]
+    fn set_parameters(&self, W: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<()> {
+        let (w, b) = (from_numpy_f32(W)?, from_numpy_f32(b)?);
+        self.inner.lock().affine_mut().set_parameters(w, b).map_err(convert_error)
+    }
+});
+
 macro_rules! simple_layer {
     ($py:ident, $name:literal, $rust:ident, $doc:literal) => {
         #[pyclass(name = $name)]
@@ -2488,6 +2751,8 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyConvolutionIm2Col>()?;
     module.add_class::<PyConvolutionCol2Im>()?;
     module.add_class::<PyDepthwiseDenseAffine>()?;
+    module.add_class::<PyDenseAffineQuantize>()?;
+    module.add_class::<PyBinaryDenseAffine>()?;
     module.add_class::<PyBatchNormalization>()?;
     module.add_class::<PyBinarize>()?;
     module.add_class::<PyHardTanh>()?;

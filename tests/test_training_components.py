@@ -733,3 +733,34 @@ def test_max_lut_im2col_col2im_and_lut_block(tmp_path):
     other = bb.DifferentiableLutBlock([10], 3)
     other.loads(block.dumps())
     assert other.dumps() == block.dumps()
+
+
+def test_dense_affine_quantize_and_binary_dense_affine():
+    rng = np.random.default_rng(5)
+    x = (rng.random((6, 10)) * 4 - 2).astype(np.float32)
+    layer = bb.DenseAffineQuantize([4], weight_bits=3, weight_scale=0, input_bits=4,
+                                   input_scale=0.25, output_bits=0, input_shape=[10])
+    xb = bb.FrameBuffer.from_numpy(x)
+    y = layer.forward(xb).to_numpy()
+    np.testing.assert_array_equal(xb.to_numpy(), x)  # the input is not modified
+    wq, bq = np.asarray(layer.WQ()), np.asarray(layer.bQ())
+    assert np.all(np.abs(wq / 0.25 - np.round(wq / 0.25)) < 1e-6)
+    xq = np.clip(np.floor(x / 0.25 + 0.5), -8, 7) * 0.25
+    np.testing.assert_allclose(y, xq @ wq.T + bq, rtol=1e-5, atol=1e-5)
+    other = bb.DenseAffineQuantize([4])
+    other.loads(layer.dumps())
+    assert other.dumps() == layer.dumps()
+
+    dense = bb.BinaryDenseAffine([5], name='bda')
+    y = dense.forward(bb.FrameBuffer.from_numpy(x)).to_numpy()
+    assert set(np.unique(y)) <= {-1.0, 1.0}
+    assert np.asarray(dense.W()).shape == (5, 10) and np.asarray(dense.gamma()).shape == (5,)
+    dense.backward(bb.FrameBuffer.from_numpy(np.ones_like(y)))
+    assert np.abs(np.asarray(dense.dW())).sum() > 0
+    bit = bb.BinaryDenseAffine([5], bin_dtype=bb.DType.BIT)
+    assert set(np.unique(bit.forward(bb.FrameBuffer.from_numpy(x)).to_numpy())) <= {0.0, 1.0}
+    # Layers saved before their input shape is known load back.
+    for fresh in [bb.DenseAffine([3]), bb.BatchNormalization(), bb.BinaryDenseAffine([3])]:
+        data = fresh.dumps()
+        fresh.loads(data)
+        assert fresh.dumps() == data

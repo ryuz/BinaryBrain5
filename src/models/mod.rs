@@ -111,6 +111,40 @@ fn tensor_to_f32_vec(tensor: &Tensor) -> Result<Vec<f32>, ModelError> {
         .collect())
 }
 
+/// Quantization of [`DenseAffine`] (BinaryBrain4 `DenseAffineQuantize`).
+/// Bit widths of `0` disable that quantization; a scale `<= 0` follows the
+/// bit width (`1 / 2^(bits - 1)`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DenseQuantize {
+    pub quantize: bool,
+    pub weight_bits: i32,
+    pub output_bits: i32,
+    pub input_bits: i32,
+    pub weight_scale: f32,
+    pub output_scale: f32,
+    pub input_scale: f32,
+}
+
+impl Default for DenseQuantize {
+    fn default() -> Self {
+        Self {
+            quantize: true,
+            weight_bits: 8,
+            output_bits: 16,
+            input_bits: 0,
+            weight_scale: 1.0 / 256.0,
+            output_scale: 1.0 / 256.0,
+            input_scale: 1.0 / 256.0,
+        }
+    }
+}
+
+impl DenseQuantize {
+    fn bits(&self, bits: i32) -> u32 {
+        if self.quantize { bits.max(0) as u32 } else { 0 }
+    }
+}
+
 pub struct DenseAffine {
     input_size: usize,
     output_size: usize,
@@ -126,7 +160,12 @@ pub struct DenseAffine {
     parameter_lock: bool,
     /// BinaryBrain4 `binary` command: stored (and saved) only.
     binary_mode: bool,
+    /// `Some`: BinaryBrain4 `DenseAffineQuantize`.
+    quantize: Option<DenseQuantize>,
     cached_input: Option<FrameBuffer>,
+    /// Quantized weights and bias of the last forward (`quantize` only).
+    #[cfg(feature = "cuda")]
+    quantized_device: Option<(Tensor, Tensor)>,
     #[cfg(feature = "cuda")]
     weights_device: Option<Tensor>,
     #[cfg(feature = "cuda")]
@@ -158,7 +197,10 @@ impl DenseAffine {
             grad_bias: vec![0.0; output_size],
             parameter_lock: false,
             binary_mode: false,
+            quantize: None,
             cached_input: None,
+            #[cfg(feature = "cuda")]
+            quantized_device: None,
             #[cfg(feature = "cuda")]
             weights_device: None,
             #[cfg(feature = "cuda")]
@@ -234,6 +276,116 @@ impl DenseAffine {
         layer.weights.clear();
         layer.grad_weights.clear();
         Ok(layer)
+    }
+
+    /// BinaryBrain4 `DenseAffineQuantize`: quantizes the input, the weights
+    /// and bias (`WQ`, `bQ`) and the output as `quantize` says. Backward
+    /// passes the quantization through (`dx` uses `WQ`, `dW` the quantized
+    /// input). Saved as `DenseAffineQuantize_fp32`.
+    pub fn with_quantize(mut self, mut quantize: DenseQuantize) -> Result<Self, ModelError> {
+        for bits in [
+            quantize.weight_bits,
+            quantize.output_bits,
+            quantize.input_bits,
+        ] {
+            if !(0..=31).contains(&bits) {
+                return Err(ModelError::InvalidParameter(
+                    "DenseAffineQuantize bit widths must be in 0..=31",
+                ));
+            }
+        }
+        use crate::layers::depthwise_dense::default_scale;
+        quantize.weight_scale = default_scale(quantize.weight_bits, quantize.weight_scale);
+        quantize.output_scale = default_scale(quantize.output_bits, quantize.output_scale);
+        quantize.input_scale = default_scale(quantize.input_bits, quantize.input_scale);
+        self.quantize = Some(quantize);
+        Ok(self)
+    }
+
+    /// The quantization settings (`None` for a plain `DenseAffine`).
+    pub fn quantize_config(&self) -> Option<&DenseQuantize> {
+        self.quantize.as_ref()
+    }
+
+    fn weight_bits(&self) -> u32 {
+        self.quantize.as_ref().map_or(0, |q| q.bits(q.weight_bits))
+    }
+
+    /// Quantized weights `WQ` (the weights when quantization is off).
+    pub fn quantized_weights(&self) -> Result<Vec<f32>, ModelError> {
+        Ok(self.quantized_values(self.weights()?))
+    }
+
+    /// Quantized bias `bQ` (with the weight bits).
+    pub fn quantized_bias(&self) -> Result<Vec<f32>, ModelError> {
+        Ok(self.quantized_values(self.bias()?))
+    }
+
+    fn quantized_values(&self, mut values: Vec<f32>) -> Vec<f32> {
+        let bits = self.weight_bits();
+        if bits > 0 {
+            let scale = self.quantize.as_ref().unwrap().weight_scale;
+            for v in &mut values {
+                *v = crate::layers::depthwise_dense::quantize_signed(*v, bits, scale);
+            }
+        }
+        values
+    }
+
+    /// Quantizes the weights and bias on the device for this forward pass.
+    #[cfg(feature = "cuda")]
+    fn quantize_device_weights(&mut self) -> Result<(), ModelError> {
+        let bits = self.weight_bits();
+        if bits == 0 {
+            self.quantized_device = None;
+            return Ok(());
+        }
+        let scale = self.quantize.as_ref().unwrap().weight_scale;
+        let mut pair = Vec::new();
+        for source in [&self.weights_device, &self.bias_device] {
+            let source = source.as_ref().unwrap();
+            let len = source.shape().iter().product::<usize>();
+            let target = Tensor::with_dtype(vec![len], DType::F32, false)?;
+            let code = source.with_device_ptr(|src| {
+                target.with_existing_device_mut_ptr(|dst| unsafe {
+                    Ok(crate::cuda::kernels::layers::bb5_quantize_signed(
+                        src.cast(),
+                        len as u64,
+                        dst.cast(),
+                        len as u64,
+                        1,
+                        len as u64,
+                        bits as i32,
+                        scale,
+                    ))
+                })
+            })?;
+            if code != 0 {
+                return Err(ModelError::Tensor(TensorError::Cuda { code }));
+            }
+            pair.push(target);
+        }
+        let bias = pair.pop().unwrap();
+        self.quantized_device = Some((pair.pop().unwrap(), bias));
+        Ok(())
+    }
+
+    /// The input quantized to the input bits and the output quantized to
+    /// the output bits (inputs unchanged when off).
+    fn quantize_frames(&self, buffer: FrameBuffer, input: bool) -> Result<FrameBuffer, ModelError> {
+        let Some(q) = &self.quantize else {
+            return Ok(buffer);
+        };
+        let (bits, scale) = if input {
+            (q.bits(q.input_bits), q.input_scale)
+        } else {
+            (q.bits(q.output_bits), q.output_scale)
+        };
+        crate::layers::depthwise_dense::quantize_buffer(&buffer, bits, scale).map_err(|e| match e {
+            LayerError::Tensor(e) => ModelError::Tensor(e),
+            LayerError::Model(e) => e,
+            _ => ModelError::InvalidParameter("DenseAffineQuantize: quantization failed"),
+        })
     }
 
     pub fn with_initializer(mut self, initializer: &str, initialize_std: f32, seed: u64) -> Self {
@@ -404,8 +556,17 @@ impl DenseAffine {
         // BIT inputs (from LUT layers with `bin_dtype=BIT`) are unpacked to F32.
         // The original input is kept for backward (a BIT input is 1/32 of
         // its F32 form; BinaryBrain4 also converts it again in backward).
-        let original = input.clone();
-        let input = &f32_model_input(input)?;
+        let quantize_input = self
+            .quantize
+            .as_ref()
+            .is_some_and(|q| q.bits(q.input_bits) > 0);
+        let original = if quantize_input {
+            // BinaryBrain4 keeps the quantized input for backward.
+            self.quantize_frames(f32_model_input(input)?, true)?
+        } else {
+            input.clone()
+        };
+        let input = &f32_model_input(&original)?;
         if input.node_size() != self.input_size {
             return Err(ModelError::ShapeMismatch);
         }
@@ -423,8 +584,14 @@ impl DenseAffine {
         #[cfg(feature = "cuda")]
         if input.is_device_available() && cublas_ready() {
             self.ensure_device_state()?;
-            let weights = self.weights_device.as_ref().unwrap();
-            let bias = self.bias_device.as_ref().unwrap();
+            self.quantize_device_weights()?;
+            let (weights, bias) = match &self.quantized_device {
+                Some((w, b)) => (w, b),
+                None => (
+                    self.weights_device.as_ref().unwrap(),
+                    self.bias_device.as_ref().unwrap(),
+                ),
+            };
             let output = FrameBuffer::new(
                 input.frame_size(),
                 vec![self.output_size],
@@ -454,18 +621,20 @@ impl DenseAffine {
                 return Err(ModelError::Tensor(TensorError::Cuda { code }));
             }
             self.cached_input = Some(original.clone());
-            return Ok(output);
+            return self.quantize_frames(output, false);
         }
         let input_values = input.to_vec()?;
+        let weights = self.quantized_values(self.weights.clone());
+        let bias = self.quantized_values(self.bias.clone());
         let mut output = Vec::with_capacity(input.frame_size() * self.output_size);
         for frame in 0..input.frame_size() {
             let input_offset = frame * self.input_size;
-            for output_node in 0..self.output_size {
+            for (output_node, &b) in bias.iter().enumerate() {
                 let weight_offset = output_node * self.input_size;
-                let value = self.bias[output_node]
+                let value = b
                     + (0..self.input_size)
                         .map(|input_node| {
-                            self.weights[weight_offset + input_node]
+                            weights[weight_offset + input_node]
                                 * input_values[input_offset + input_node] as f32
                         })
                         .sum::<f32>();
@@ -473,12 +642,13 @@ impl DenseAffine {
             }
         }
         self.cached_input = Some(original.clone());
-        output_buffer(
+        let output = output_buffer(
             input.frame_size(),
             self.output_size,
             output,
             input.is_device_available(),
-        )
+        )?;
+        self.quantize_frames(output, false)
     }
 
     fn backward_impl(&mut self, gradient: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
@@ -513,7 +683,10 @@ impl DenseAffine {
         }
         #[cfg(feature = "cuda")]
         if input.is_device_available() && gradient.is_device_available() && cublas_ready() {
-            let weights = self.weights_device.as_ref().unwrap();
+            let weights = match &self.quantized_device {
+                Some((w, _)) if self.weight_bits() > 0 => w,
+                _ => self.weights_device.as_ref().unwrap(),
+            };
             let output_gradient =
                 FrameBuffer::new(input.frame_size(), vec![self.input_size], DType::F32, false)?;
             let grad_weights = self.grad_weights_device.as_ref().unwrap();
@@ -553,6 +726,7 @@ impl DenseAffine {
         }
         let input_values = input.to_vec()?;
         let gradient_values = gradient.to_vec()?;
+        let weights = self.quantized_values(self.weights.clone());
         let mut input_gradient = vec![0.0f64; input.frame_size() * self.input_size];
         for frame in 0..input.frame_size() {
             let input_offset = frame * self.input_size;
@@ -565,7 +739,7 @@ impl DenseAffine {
                     self.grad_weights[weight_offset + input_node] +=
                         dy * input_values[input_offset + input_node] as f32;
                     input_gradient[input_offset + input_node] +=
-                        (self.weights[weight_offset + input_node] * dy) as f64;
+                        (weights[weight_offset + input_node] * dy) as f64;
                 }
             }
         }
@@ -1114,7 +1288,19 @@ fn pooled_shape(
 
 impl Layer for DenseAffine {
     fn name(&self) -> &'static str {
-        "DenseAffine"
+        if self.quantize.is_some() {
+            "DenseAffineQuantize"
+        } else {
+            "DenseAffine"
+        }
+    }
+
+    fn input_shape(&self) -> Vec<usize> {
+        self.input_shape.clone()
+    }
+
+    fn output_shape(&self) -> Vec<usize> {
+        self.output_shape.clone()
     }
 
     fn set_input_shape(&mut self, input_shape: &[usize]) -> Result<Vec<usize>, LayerError> {
@@ -1141,10 +1327,14 @@ impl Layer for DenseAffine {
 
     fn command(&mut self, args: &[&str]) {
         crate::layers::parameter_lock_command(args, &mut self.parameter_lock);
-        if let ["binary", value] = args
+        if let [command, value] = args
             && let Some(value) = crate::layers::eval_bool(value)
         {
-            self.binary_mode = value;
+            match (*command, &mut self.quantize) {
+                ("binary", None) => self.binary_mode = value,
+                ("quantize", Some(q)) => q.quantize = value,
+                _ => {}
+            }
         }
     }
 
@@ -1189,34 +1379,80 @@ impl Layer for DenseAffine {
             .split_once(':')
             .map(|(kind, std)| (kind.to_string(), std.parse::<f32>().unwrap_or(0.01)))
             .unwrap_or((String::new(), 0.01));
-        w.header("DenseAffine_fp32");
+        w.header(if self.quantize.is_some() {
+            "DenseAffineQuantize_fp32"
+        } else {
+            "DenseAffine_fp32"
+        });
         w.i64(1);
         w.model_base("");
         w.bool(false); // host_only
-        w.bool(self.binary_mode);
+        if self.quantize.is_none() {
+            w.bool(self.binary_mode);
+        }
         w.f32(std);
         w.string(&kind);
         w.indices(&self.input_shape);
         w.indices(&self.output_shape);
         w.bool(cfg!(feature = "cuda")); // cublasEnable
+        if let Some(q) = &self.quantize {
+            w.bool(q.quantize);
+            w.i32(q.weight_bits);
+            w.i32(q.output_bits);
+            w.i32(q.input_bits);
+            w.f32(q.weight_scale);
+            w.f32(q.output_scale);
+            w.f32(q.input_scale);
+        }
         w.tensor_any_f32(&[self.output_size, self.input_size], &self.weights()?);
-        w.tensor_any_f32(&[self.output_size], &self.bias()?);
+        // BinaryBrain4 allocates the bias with the weights in SetInputShape.
+        let bias = if self.input_size == 0 {
+            Vec::new()
+        } else {
+            self.bias()?
+        };
+        w.tensor_any_f32(&[self.output_size], &bias);
         Ok(())
     }
 
     fn load_object(&mut self, r: &mut ObjectReader<'_>) -> Result<(), LayerError> {
-        r.expect_header(&["DenseAffine_fp32"])?;
+        let name = r.expect_header(&["DenseAffine_fp32", "DenseAffineQuantize_fp32"])?;
+        let quantized = name == "DenseAffineQuantize_fp32";
         r.version(&[1])?;
         r.model_base()?;
         r.bool()?; // host_only
-        self.binary_mode = r.bool()?;
+        self.binary_mode = !quantized && r.bool()?;
         let std = r.f32()?;
         let kind = r.string()?;
         let input_shape = r.indices()?;
         let output_shape = r.indices()?;
         r.bool()?; // cublasEnable
+        let quantize = if quantized {
+            Some(DenseQuantize {
+                quantize: r.bool()?,
+                weight_bits: r.i32()?,
+                output_bits: r.i32()?,
+                input_bits: r.i32()?,
+                weight_scale: r.f32()?,
+                output_scale: r.f32()?,
+                input_scale: r.f32()?,
+            })
+        } else {
+            None
+        };
         let (_, weights) = r.tensor_any_f32()?;
         let (_, bias) = r.tensor_any_f32()?;
+        if input_shape.is_empty() {
+            // Saved before the input shape was set.
+            let mut fresh = Self::with_output_shape(output_shape)?;
+            fresh.initializer = format!("{kind}:{std}");
+            fresh.seed = self.seed;
+            fresh.quantize = quantize;
+            fresh.binary_mode = self.binary_mode;
+            fresh.parameter_lock = self.parameter_lock;
+            *self = fresh;
+            return Ok(());
+        }
         let input_size = crate::layers::node_size(&input_shape);
         let output_size = crate::layers::node_size(&output_shape);
         crate::layers::object::check_shape(
@@ -1230,6 +1466,7 @@ impl Layer for DenseAffine {
             ));
         }
         self.initializer = format!("{kind}:{std}");
+        self.quantize = quantize;
         self.output_size = output_size;
         self.output_shape = output_shape;
         self.initialize(input_size)?;
