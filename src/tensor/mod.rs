@@ -644,10 +644,18 @@ impl FrameBuffer {
     /// takes a BIT input.
     pub fn bit_to_f32_levels(&self, lo: f32, hi: f32) -> Result<Self, TensorError> {
         if self.data_type != DType::Bit {
-            return Err(TensorError::UnsupportedDType(format!("{:?}", self.data_type)));
+            return Err(TensorError::UnsupportedDType(format!(
+                "{:?}",
+                self.data_type
+            )));
         }
         let host_only = !self.is_device_available();
-        let output = Self::new(self.frame_size, self.node_shape.clone(), DType::F32, host_only)?;
+        let output = Self::new(
+            self.frame_size,
+            self.node_shape.clone(),
+            DType::F32,
+            host_only,
+        )?;
         #[cfg(feature = "cuda")]
         if !host_only {
             let (x, x_stride, _) = self.binary_device_ptr()?;
@@ -677,8 +685,11 @@ impl FrameBuffer {
             for node in 0..self.node_size {
                 let row = &bits[node * stride..];
                 for frame in 0..frames {
-                    y[node * y_stride + frame] =
-                        if (row[frame / 8] >> (frame % 8)) & 1 != 0 { hi } else { lo };
+                    y[node * y_stride + frame] = if (row[frame / 8] >> (frame % 8)) & 1 != 0 {
+                        hi
+                    } else {
+                        lo
+                    };
                 }
             }
         })?;

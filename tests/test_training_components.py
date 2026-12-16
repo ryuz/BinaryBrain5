@@ -398,3 +398,42 @@ def test_cifar10_style_binary_dense_cnn_trains_and_round_trips():
     other.loads(net.dumps())
     np.testing.assert_array_equal(other.forward(x, train=False).to_numpy(), y)
     assert other.dumps() == net.dumps()
+
+
+def test_lut_connection_and_table_lists():
+    # BinaryBrain4 SparseModel get/set_connection_list, get_lut_table_list.
+    lut = bb.DifferentiableLut([8], connection="random", N=4)
+    lut.set_input_shape([20])
+    conn = np.array(lut.get_connection_list())
+    assert conn.shape == (8, 4)
+    assert conn[3, 2] == lut.get_node_connection_index(3, 2)
+    tables = np.array(lut.get_lut_table_list())
+    assert tables.shape == (8, 16)
+    assert tables[5, 7] == lut.get_lut_table(5, 7)
+    conn[0] = [1, 2, 3, 4]
+    lut.set_connection_list(conn.tolist())
+    assert lut.get_connection_list()[0] == [1, 2, 3, 4]
+    try:
+        lut.set_connection_list([[0, 0, 0, 20]] * 8)
+        raise AssertionError("out of range input accepted")
+    except ValueError:
+        pass
+    ave = bb.AverageLut([2], connection="serial", N=4)
+    ave.set_input_shape([8])
+    assert ave.get_connection_list() == [[0, 1, 2, 3], [4, 5, 6, 7]]
+
+
+def test_convolution_keeps_filter_output_shape_in_dumps():
+    # BinaryBrain4 saves the filter output shape ([4, 1, 1]) in col2im.
+    def make():
+        net = bb.Convolution2d(bb.Sequential([bb.DifferentiableLut([4, 1, 1], connection="depthwise")]),
+                               filter_size=(3, 3))
+        net.set_input_shape([4, 5, 5])
+        return net
+    net = make()
+    data = net.dumps()
+    shape = np.array([3, 4, 1, 1], dtype=np.int64).tobytes()
+    assert shape in data
+    other = make()
+    other.loads(data)
+    assert other.dumps() == data

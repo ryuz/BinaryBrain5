@@ -159,6 +159,9 @@ pub struct Convolution2d {
     im2col_frames: (usize, usize),
     input_shape: Vec<usize>,
     output_channels: usize,
+    /// Output shape of the filter layer (BinaryBrain4 saves it as the
+    /// col2im input shape, e.g. `[36, 1, 1]`).
+    sub_output_shape: Vec<usize>,
     output_h: usize,
     output_w: usize,
     saved_frames: Option<usize>,
@@ -198,6 +201,7 @@ impl Convolution2d {
             im2col_frames: (1, 1),
             input_shape: Vec::new(),
             output_channels: 0,
+            sub_output_shape: Vec::new(),
             output_h: 0,
             output_w: 0,
             saved_frames: None,
@@ -549,6 +553,7 @@ impl Layer for Convolution2d {
         }
         let sub_output = self.layer.set_input_shape(&self.col_shape())?;
         self.output_channels = node_size(&sub_output);
+        self.sub_output_shape = sub_output;
         Ok(vec![self.output_channels, self.output_h, self.output_w])
     }
 
@@ -671,7 +676,11 @@ impl Layer for Convolution2d {
         w.model_base("");
         w.index(self.output_h);
         w.index(self.output_w);
-        w.indices(&[self.output_channels]);
+        if self.sub_output_shape.is_empty() {
+            w.indices(&[self.output_channels]);
+        } else {
+            w.indices(&self.sub_output_shape);
+        }
         w.bool(true);
         self.layer.dump_object(w)
     }

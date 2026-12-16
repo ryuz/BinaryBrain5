@@ -52,6 +52,10 @@ impl MetricsCategoricalAccuracy {
             return Err(MetricsError::ShapeMismatch);
         }
 
+        // BinaryBrain4: per pixel over the channels (the first axis); valid
+        // when some t > 0, correct when t > 0 at the first maximum of y.
+        let (channels, pixels) = crate::loss::channel_pixels(target);
+        let frames = y.frame_size();
         #[cfg(feature = "cuda")]
         if y.dtype() == crate::tensor::DType::F32
             && target.dtype() == crate::tensor::DType::F32
@@ -59,7 +63,7 @@ impl MetricsCategoricalAccuracy {
             && target.is_device_available()
         {
             let statistics =
-                FrameBuffer::new(y.frame_size(), vec![2], crate::tensor::DType::F32, false)?;
+                FrameBuffer::new(frames, vec![2 * pixels], crate::tensor::DType::F32, false)?;
             let code = y.with_f32_device_ptr(|logits, logits_stride| {
                 target.with_f32_device_ptr(|labels, labels_stride| {
                     statistics.with_f32_device_mut_ptr(|statistics_ptr, statistics_stride| {
@@ -70,8 +74,9 @@ impl MetricsCategoricalAccuracy {
                             labels_stride,
                             statistics_ptr,
                             statistics_stride,
-                            y.frame_size(),
-                            y.node_size(),
+                            frames,
+                            channels,
+                            pixels,
                         ))
                     })
                 })
@@ -80,36 +85,36 @@ impl MetricsCategoricalAccuracy {
                 return Err(MetricsError::Tensor(TensorError::Cuda { code }));
             }
             let values = statistics.to_vec()?;
-            for frame in 0..y.frame_size() {
-                self.correct += values[frame * 2] as usize;
-                self.count += values[frame * 2 + 1] as usize;
+            for frame in 0..frames {
+                let row = &values[frame * 2 * pixels..(frame + 1) * 2 * pixels];
+                self.correct += row[..pixels].iter().sum::<f64>() as usize;
+                self.count += row[pixels..].iter().sum::<f64>() as usize;
             }
             return Ok(());
         }
 
         let logits = y.to_vec()?;
         let labels = target.to_vec()?;
-        for frame in 0..y.frame_size() {
-            let offset = frame * y.node_size();
-            let (mut yi, mut ti) = (0, 0);
-            let (mut yv, mut tv) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-            let mut valid = false;
-            for node in 0..y.node_size() {
-                if logits[offset + node] > yv {
-                    yv = logits[offset + node];
-                    yi = node;
+        let nodes = y.node_size();
+        for frame in 0..frames {
+            for pixel in 0..pixels {
+                let index = |ch: usize| frame * nodes + ch * pixels + pixel;
+                let mut max_y = f64::from(f32::MIN);
+                let mut max_t = f64::from(f32::MIN);
+                let mut valid = false;
+                for ch in 0..channels {
+                    let (yv, tv) = (logits[index(ch)], labels[index(ch)]);
+                    valid |= tv > 0.0;
+                    if yv > max_y {
+                        max_y = yv;
+                        max_t = tv;
+                    }
                 }
-
-                if labels[offset + node] > tv {
-                    tv = labels[offset + node];
-                    ti = node;
-                }
-                valid |= labels[offset + node] > 0.0;
-            }
-            if valid {
-                self.count += 1;
-                if yi == ti {
-                    self.correct += 1;
+                if valid {
+                    self.count += 1;
+                    if max_t > 0.0 {
+                        self.correct += 1;
+                    }
                 }
             }
         }

@@ -13,7 +13,7 @@
 | Switcher / send_command | `Switcher`、`send_command`（`parameter_lock`、`switch_model`、`binary` など）、`name=`、Sequential のサブクラス化。Switcher の保存形式は BinaryBrain4 と同一。`parameter_lock` 時の forward は完全一致、backward は相対 1e-5（加算順序） |
 | Sigmoid / Softmax / AveragePooling / Reshape | CPU（CUDA 入力は host で計算） |
 | OptimizerAdam | BinaryBrain4 の更新式。host パラメータは CPU、device パラメータは CUDA で更新 |
-| Loss / Metrics | `LossSoftmaxCrossEntropy`、`LossMeanSquaredError`（`reduction`）、`LossSigmoidCrossEntropy`（CPU/CUDA）。`MetricsCategoricalAccuracy`、`MetricsBinaryCategoricalAccuracy`、`MetricsMeanSquaredError`（`get_metrics_string()` 付き）。BinaryBrain4 と数値比較済み（CPU は完全一致） |
+| Loss / Metrics | `LossSoftmaxCrossEntropy`、`LossMeanSquaredError`（`reduction`）、`LossSigmoidCrossEntropy`（CPU/CUDA）。`MetricsCategoricalAccuracy`、`MetricsBinaryCategoricalAccuracy`、`MetricsMeanSquaredError`（`get_metrics_string()` 付き）。BinaryBrain4 と数値比較済み（CPU は完全一致）。`LossSoftmaxCrossEntropy` と `MetricsCategoricalAccuracy` は BinaryBrain4 と同じく形状の先頭軸をチャネルとして画素ごとに計算し（`[C, H, W]` のセグメンテーション出力）、勾配は教師の和（one-hot なら frame 数）で割る。`mini_batch_size` を渡すと代わりにその値で割る（BinaryBrain5 の拡張） |
 | データローダ | MNIST IDX / gzip IDX の Rust/Python 読み込みを実装。CIFAR-10 はサンプル（`examples/cifar10_data.py`、バイナリ版）で読み込む |
 | Python / NumPy | PyO3/maturin と NumPy 変換。`bb.DType` は BinaryBrain4 と同じ値 |
 | BinaryLut | 推論用 LUT（N=1〜6）。`import_layer` / `from_sparse_model` のテーブルは BinaryBrain4 とバイト単位で一致。CPU/CUDA |

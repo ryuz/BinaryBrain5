@@ -41,7 +41,8 @@ unsafe extern "C" {
         statistics: *mut f32,
         statistics_stride: u64,
         frames: u64,
-        nodes: u64,
+        channels: u64,
+        pixels: u64,
         gradient_scale: f64,
     ) -> i32;
 }
@@ -56,7 +57,8 @@ pub fn softmax_cross_entropy(
     statistics: *mut f32,
     statistics_stride: usize,
     frames: usize,
-    nodes: usize,
+    channels: usize,
+    pixels: usize,
     gradient_scale: f64,
 ) -> i32 {
     unsafe {
@@ -70,7 +72,8 @@ pub fn softmax_cross_entropy(
             statistics,
             statistics_stride as u64,
             frames as u64,
-            nodes as u64,
+            channels as u64,
+            pixels as u64,
             gradient_scale,
         )
     }

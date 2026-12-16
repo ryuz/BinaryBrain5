@@ -123,6 +123,26 @@ fn lut_info(layer: &dyn Layer) -> PyResult<crate::layers::LutTable> {
         .ok_or_else(|| PyValueError::new_err("not a LUT layer"))
 }
 
+/// BinaryBrain4 `get_connection_list`: the inputs of every output node.
+fn connection_list(layer: &dyn Layer) -> PyResult<Vec<Vec<usize>>> {
+    let lut = lut_info(layer)?;
+    Ok(lut
+        .connections
+        .chunks(lut.n.max(1))
+        .map(<[usize]>::to_vec)
+        .collect())
+}
+
+/// BinaryBrain4 `get_lut_table_list`: the binary table of every output node.
+fn lut_table_list(layer: &dyn Layer) -> PyResult<Vec<Vec<bool>>> {
+    let lut = lut_info(layer)?;
+    Ok(lut
+        .table
+        .chunks(lut.table_size().max(1))
+        .map(<[bool]>::to_vec)
+        .collect())
+}
+
 /// Sets the instance name (BinaryBrain4 `name=`).
 fn named<T: Layer>(layer: Shared<T>, name: Option<&str>) -> Shared<T> {
     if let Some(name) = name {
@@ -297,6 +317,43 @@ layer_methods!(PyDifferentiableLut {
         self.inner.lock().connection_index(output_node, input_index)
     }
 
+    /// BinaryBrain4 `get_connection_list`: `[output node][input]` connections
+    /// (input and output nodes flattened).
+    fn get_connection_list(&self) -> PyResult<Vec<Vec<usize>>> {
+        connection_list(self.boxed().as_ref())
+    }
+
+    /// BinaryBrain4 `get_lut_table_list`: `[output node][pattern]` binary LUT
+    /// tables.
+    fn get_lut_table_list(&self) -> PyResult<Vec<Vec<bool>>> {
+        lut_table_list(self.boxed().as_ref())
+    }
+
+    /// BinaryBrain4 `set_connection_list`.
+    fn set_connection_list(&self, connection_list: Vec<Vec<usize>>) -> PyResult<()> {
+        let rows = self.get_output_node_size()?;
+        let inputs = self.get_input_node_size()?;
+        if connection_list.len() != rows {
+            return Err(PyValueError::new_err("connection list: wrong number of output nodes"));
+        }
+        for (node, row) in connection_list.iter().enumerate() {
+            if row.len() != self.get_node_connection_size(node)? {
+                return Err(PyValueError::new_err("connection list: wrong number of inputs"));
+            }
+            if let Some(&bad) = row.iter().find(|&&index| index >= inputs) {
+                return Err(PyValueError::new_err(format!(
+                    "connection list: input node {bad} out of range"
+                )));
+            }
+        }
+        for (node, row) in connection_list.iter().enumerate() {
+            for (i, &index) in row.iter().enumerate() {
+                self.set_node_connection_index(node, i, index)?;
+            }
+        }
+        Ok(())
+    }
+
     #[pyo3(name = "get_input_shape")]
     fn shape_of_input(&self) -> PyResult<Vec<usize>> {
         Ok(self.inner.lock().input_shape().to_vec())
@@ -424,6 +481,18 @@ layer_methods!(PyAverageLut {
 
     fn get_node_connection_index(&self, output_node: usize, input_index: usize) -> usize {
         self.inner.lock().connection_index(output_node, input_index)
+    }
+
+    /// BinaryBrain4 `get_connection_list`: `[output node][input]` connections
+    /// (input and output nodes flattened).
+    fn get_connection_list(&self) -> PyResult<Vec<Vec<usize>>> {
+        connection_list(self.boxed().as_ref())
+    }
+
+    /// BinaryBrain4 `get_lut_table_list`: `[output node][pattern]` binary LUT
+    /// tables.
+    fn get_lut_table_list(&self) -> PyResult<Vec<Vec<bool>>> {
+        lut_table_list(self.boxed().as_ref())
     }
 
     #[pyo3(name = "get_input_shape")]
@@ -1163,6 +1232,43 @@ layer_methods!(PyBinaryLut {
 
     fn get_node_connection_index(&self, output_node: usize, input_index: usize) -> usize {
         self.inner.lock().connection_index(output_node, input_index)
+    }
+
+    /// BinaryBrain4 `get_connection_list`: `[output node][input]` connections
+    /// (input and output nodes flattened).
+    fn get_connection_list(&self) -> PyResult<Vec<Vec<usize>>> {
+        connection_list(self.boxed().as_ref())
+    }
+
+    /// BinaryBrain4 `get_lut_table_list`: `[output node][pattern]` binary LUT
+    /// tables.
+    fn get_lut_table_list(&self) -> PyResult<Vec<Vec<bool>>> {
+        lut_table_list(self.boxed().as_ref())
+    }
+
+    /// BinaryBrain4 `set_connection_list`.
+    fn set_connection_list(&self, connection_list: Vec<Vec<usize>>) -> PyResult<()> {
+        let rows = self.get_output_node_size()?;
+        let inputs = self.get_input_node_size()?;
+        if connection_list.len() != rows {
+            return Err(PyValueError::new_err("connection list: wrong number of output nodes"));
+        }
+        for (node, row) in connection_list.iter().enumerate() {
+            if row.len() != self.get_node_connection_size(node)? {
+                return Err(PyValueError::new_err("connection list: wrong number of inputs"));
+            }
+            if let Some(&bad) = row.iter().find(|&&index| index >= inputs) {
+                return Err(PyValueError::new_err(format!(
+                    "connection list: input node {bad} out of range"
+                )));
+            }
+        }
+        for (node, row) in connection_list.iter().enumerate() {
+            for (i, &index) in row.iter().enumerate() {
+                self.set_node_connection_index(node, i, index)?;
+            }
+        }
+        Ok(())
     }
 
     #[pyo3(name = "get_input_shape")]
