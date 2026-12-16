@@ -12,17 +12,30 @@ from __future__ import annotations
 import binarybrain5 as bb
 
 
-def make_lut_cnn(frame_modulation_size: int = 7, bin_dtype=bb.DType.BIT):
+def make_lut_cnn(frame_modulation_size: int = 7, bin_dtype=bb.DType.BIT, variant: str = "notebook"):
     """Returns ``(net, luts)``; ``luts`` lists the DifferentiableLut layers in
-    network order (useful to inspect or copy parameters)."""
+    network order (useful to inspect or copy parameters).
+
+    ``variant="script"`` builds the network of BinaryBrain4's
+    ``MnistDifferentiableLutCnn.py`` instead: DifferentiableLut with the
+    default connections in place of every AverageLut and random connection.
+    """
+    if variant not in ("notebook", "script"):
+        raise ValueError(f"unknown variant: {variant}")
+    script = variant == "script"
     luts = []
 
     def dlut(size, connection="random"):
-        layer = bb.DifferentiableLut([size], connection=connection, bin_dtype=bin_dtype)
+        if script:
+            layer = bb.DifferentiableLut([size], bin_dtype=bin_dtype)
+        else:
+            layer = bb.DifferentiableLut([size], connection=connection, bin_dtype=bin_dtype)
         luts.append(layer)
         return layer
 
     def alut(size):
+        if script:
+            return dlut(size)
         return bb.AverageLut([size], connection="serial", bin_dtype=bin_dtype)
 
     def conv(layers, filter_size=(3, 3)):
