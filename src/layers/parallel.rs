@@ -8,6 +8,23 @@ use std::ops::Range;
 /// Minimum number of frames per worker; smaller jobs run on one thread.
 const MIN_FRAMES_PER_THREAD: usize = 1024;
 
+static THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Limits the host worker threads (BinaryBrain4 `omp_set_num_threads`);
+/// 0 uses every CPU.
+pub fn set_num_threads(threads: usize) {
+    THREADS.store(threads, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn num_threads() -> usize {
+    match THREADS.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => std::thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(1),
+        threads => threads,
+    }
+}
+
 /// Splits `0..frame_size` into contiguous ranges and runs `f` on each range
 /// in parallel, returning the per-range results in order.
 pub(crate) fn map_frame_ranges<T: Send>(
@@ -26,9 +43,7 @@ pub(crate) fn map_ranges<T: Send>(
     align: usize,
     f: impl Fn(Range<usize>) -> T + Sync,
 ) -> Vec<T> {
-    let available = std::thread::available_parallelism()
-        .map(|count| count.get())
-        .unwrap_or(1);
+    let available = num_threads();
     let threads = available.min(len.div_ceil(min_per_thread.max(1))).max(1);
     if threads <= 1 {
         return vec![f(0..len)];

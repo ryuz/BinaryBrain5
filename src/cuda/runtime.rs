@@ -28,6 +28,8 @@ unsafe extern "C" {
     pub fn bb5_cuda_synchronize() -> i32;
     pub fn bb5_cuda_device_name(device: i32, name: *mut u8, size: i32) -> i32;
     pub fn bb5_cuda_set_device(device: i32) -> i32;
+    pub fn bb5_cuda_device_properties(device: i32, text: *mut u8, size: i32) -> i32;
+    pub fn bb5_cuda_driver_version(version: *mut i32) -> i32;
 }
 
 /// `(free, total)` device memory in bytes.

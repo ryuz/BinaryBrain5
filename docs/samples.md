@@ -25,7 +25,12 @@
 | `examples/native_tensor.rs` | Rust native の Tensor と FrameBuffer | — |
 | `examples/numpy_operations.py` | NumPy と Tensor/FrameBuffer の変換・加算 | — |
 | `examples/lut_bench.rs` | LUT 層の CPU マイクロベンチマーク | — |
+| `examples/binarybrain_system.py` | バージョン・GPU 情報・デバイス選択・ホスト専用モード | `samples/python/introduction/binarybrain_system.ipynb` |
 | `examples/framebuffer.ipynb` | FrameBuffer の対話的確認 | — |
+
+`samples/python/introduction/google_colab.ipynb`（Google Colab での `pip install
+binarybrain`）は BinaryBrain5 が PyPI に無いため対応しない。後半の GPU 情報表示は
+`binarybrain_system.py` と同じ呼び出しで動く。
 
 Python サンプルは共通のオプションを持つ。
 
@@ -37,7 +42,7 @@ Python サンプルは共通のオプションを持つ。
 | `--smoke`、`--smoke-samples` | 少数データでの動作確認 |
 | `--progress N` | N ステップごとに途中経過を表示 |
 | `--save-path DIR`、`--load` | 各エポックの終わりに `DIR/<日時>/` へ保存（BinaryBrain4 の `save_networks` 形式）。`--load` は学習前に最新を読む |
-| `--epochs`、`--distill-epochs`、`--layer-epochs`、`--lut-layers`（セグメンテーション） | Dense 学習・層ごとの蒸留・層ごとの学習のエポック数と、LUT に置き換える層数。既定値は BinaryBrain4 と同じだが非常に長い（Simple 版で約 1 日） |
+| `--epochs`、`--distill-epochs`、`--layer-epochs`、`--lut-layers`（セグメンテーション。分類付きは `--post-distill-epochs`、`--post-epochs` も） | Dense 学習・層ごとの蒸留・層ごとの学習のエポック数と、LUT に置き換える層数。既定値は BinaryBrain4 と同じだが非常に長い（Simple 版で約 1 日） |
 | `--verilog FILE`（LUT 層のサンプル） | 学習後に Verilog を出力。`mnist_differentiable_lut_simple.py` は `--readmemb FILE` で RTL シミュレーション用データも出力（[fpga.md](fpga.md)） |
 
 ネットワークの書き方は BinaryBrain4 と同じで、`import binarybrain as bb` を
