@@ -12,7 +12,7 @@ categories = ["science", "hardware-support"]
 exclude = ["/examples/data", "/data", "/wheels", "/wheels-cuda"]
 
 [features]
-default = ["python"]
+default = []
 cuda = []
 python = ["dep:pyo3", "pyo3/extension-module"]
 

@@ -27,6 +27,9 @@ documented under `docs/`.
 
 ## Build
 
+Features: `cuda` (CUDA kernels; needs the CUDA Toolkit to build) and `python` (the PyO3
+extension; maturin enables it). Both are off by default (a CPU-only Rust library).
+
 CPU tests:
 
 ```bash
