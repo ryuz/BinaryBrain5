@@ -12,9 +12,9 @@ BinaryBrain4 の `.bb_net`（`BB_OBJ` オブジェクト形式）。
 | Python | Rust | 内容 |
 |---|---|---|
 | `net.dumps()` / `net.loads(data)` | `dump_layer` / `load_layer` | バイト列への変換と復元。`loads` は残りのバイト列を返す |
-| `bb.save_networks(path, net, name=None, *, backups=10)` | `save_networks` | `path/<日時>/Sequential.bb_net` に保存。古い日時ディレクトリは `backups` 個を残して削除（`__no_delete__` を置いたものは残す） |
+| `bb.save_networks(path, net, name=None, *, backups=10)` | `save_networks` | `path/<日時>/<ネット名>.bb_net` に保存（ネット名は BinaryBrain4 と同じく `get_name()`、つまり `set_name` の名前で、無ければ `Sequential`。読み込み時にその名前のファイルが無ければ、以前の BinaryBrain5 が書いた `Sequential.bb_net` を読む）。古い日時ディレクトリは `backups` 個を残して削除（`__no_delete__` を置いたものは残す） |
 | `bb.load_networks(path, net, name=None)` | `load_networks` | `name` を省略すると最新の日時ディレクトリから読む。見つからなければ `False` |
-| `bb.save_models(path, net)` / `bb.load_models(path, net)` | `save_models` / `load_models` | `path/Sequential.bb_net` の読み書き |
+| `bb.save_models(path, net)` / `bb.load_models(path, net)` | `save_models` / `load_models` | `path/<ネット名>.bb_net` の読み書き |
 | `bb.get_date_string()` / `bb.get_latest_path(path)` | 同名 | 日時文字列（`YYYYMMDD_hhmmss`）と最新ディレクトリ |
 
 ```python
