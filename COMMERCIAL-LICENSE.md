@@ -17,7 +17,7 @@ PolyForm Small Business License では、個人と小規模事業者が無償で
 商用ライセンスの条件は個別に相談のうえで決めます。次の連絡先にお問い合わせください。
 
 - 著作権者: Ryuji Fuchikami
-- 連絡先: ryuz@rtc-lab.com
+- 連絡先: ryufuchi@gmail.com
 
 ## English
 
@@ -38,4 +38,4 @@ license. The terms of a commercial license are agreed individually; please
 contact:
 
 - Copyright holder: Ryuji Fuchikami
-- Contact: ryuz@rtc-lab.com
+- Contact: ryufuchi@gmail.com
