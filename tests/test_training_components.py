@@ -109,7 +109,8 @@ def test_max_pooling_fp32_and_bit_backward():
     x = fb([[0.0, 0.0, 1.0, 1.0]], (1, 1, 2, 2))
     dy = fb([[5.0]], (1, 1, 1, 1))
     zero = fb([[0.0, 0.0, 0.0, 0.0]], (1, 1, 2, 2))
-    for dtype, expected in [(bb.DType.FP32, [5.0, 0, 0, 0]), (bb.DType.BIT, [0.0, 0, 0, 0])]:
+    # an all-zero window drops the gradient in both types
+    for dtype, expected in [(bb.DType.FP32, [0.0, 0, 0, 0]), (bb.DType.BIT, [0.0, 0, 0, 0])]:
         pool = bb.MaxPooling(filter_size=(2, 2), fw_dtype=dtype)
         assert pool.forward(x).to_numpy().ravel().tolist() == [1.0]
         assert pool.backward(dy).to_numpy().ravel().tolist() == [0.0, 0.0, 5.0, 0.0]

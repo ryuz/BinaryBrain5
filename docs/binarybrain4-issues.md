@@ -7,8 +7,8 @@ BinaryBrain5 への移植中に見つけた BinaryBrain4（4.3.2）の不具合�
 
 BinaryBrain4 リポジトリのブランチ `fix/b5-found-issues` で、1・3・4・8・10・12・13・
 15・16・17・19・20・21・22・23・24・25・26・28・29・30・31・32・33・34・35・36・37・38・
-39・40・2・27 を修正した（1 件 1 コミット）。修正後の BinaryBrain4 で各現象が解消することを確認済み。
-5・6・7・9・11・14・18 は設計の判断や大きな変更が必要なため修正していない。20・21 の修正後は、`MnistStochasticLutCnn` を
+39・40・2・27・5・6・7 を修正した（1 件 1 コミット）。修正後の BinaryBrain4 で各現象が解消することを確認済み。
+9・11 は動作を変える判断が必要なため、14・18 は大きな変更が必要なため修正していない。20・21 の修正後は、`MnistStochasticLutCnn` を
 同じ初期値から学習すると BinaryBrain4（GPU）と BinaryBrain5 の経過が一致する。
 
 ## 不具合
@@ -70,6 +70,8 @@ BinaryBrain5 の `HardTanh(hardtanh_min=-1.0, hardtanh_max=1.0)` は引数なし
 CPU と BIT 型 CUDA は出力を 2 値化する。一方、FP32 型 CUDA
 （`bbcu_fp32_StochasticLut_Forward`）は `[0, 1]` にクリップするだけで 2 値化しない。
 
+修正版では FP32 型 CUDA でも、カーネルの後に出力を `0.5` で 2 値化する。
+
 BinaryBrain5 は CPU・BIT 型の仕様に従う。
 
 ### 6. FP32 型での 2 値の表現が層によって違う
@@ -77,19 +79,31 @@ BinaryBrain5 は CPU・BIT 型の仕様に従う。
 FP32 型では `RealToBinary`・`AverageLut` は 2 値を `±1` で扱うが、
 `DifferentiableLut` は `0/1` を出力する。そのため FP32 型で
 `DifferentiableLut → AverageLut` とつなぐと、多数決ではなく実質 OR になる。
-BIT 型では整合している。
+BIT 型では整合している。`BitEncode`・`MaxLut` の FP32 型も `±1` を出力する。
 
-BinaryBrain5 は LUT 層の 2 値を BIT 型の仕様（`0/1`、多数決）にそろえる。
-FP32 型の `RealToBinary` も `0/1` を出力するため、その直後に `DenseAffine` を
-置くと、`±1` を受け取る BinaryBrain4 とは結果が異なる。BIT 型では
-BinaryBrain4 と同じく `DenseAffine` などの FP32 層が BIT を `±1` に展開する
-ため一致する（Cifar10DenseCnn の 2 値パターンは BIT 型）。
+修正版では FP32 型の `RealToBinary`・`AverageLut`・`MaxLut`・`BitEncode` を
+`0/1`（しきい値 `0.5`）にそろえた。`AverageLut` は出力を 2 値化するとき入力も
+2 値化して 1 の数で多数決をとり（同数は 0）、host 版も CUDA 版と同じく平均を
+出力する（修正前の host 版は合計を出力していた）。`Binarize`（と 2 値化した
+`ReLU`）の既定の出力レベルは `±1` のまま。BIT 型を FP32 型に変換したときの
+`±1` 展開（`DenseAffine` などが BIT 入力を受けるとき）も変えていない。
+
+BinaryBrain5 も同じく LUT 層の 2 値を BIT 型の仕様（`0/1`、多数決）にそろえる。
+修正前の BinaryBrain4 とは、FP32 型の `RealToBinary` の直後に `DenseAffine` を
+置くと結果が異なる（修正前は `±1` を受け取る）。BIT 型ではどちらも
+`DenseAffine` などの FP32 層が BIT を `±1` に展開するため一致する
+（Cifar10DenseCnn の 2 値パターンは BIT 型）。
 
 ### 7. `MaxPooling` の backward が型で異なる
 
 窓内がすべて 0 のとき、BIT 型は勾配を捨て、FP32 型は先頭要素に渡す。
 
-BinaryBrain5 は `fw_dtype` に応じて両方を実装する（既定は FP32 型）。
+修正版では FP32 型も、窓内がすべて 0 なら勾配を捨てる（forward で argmax を
+`-1` にする）。
+
+BinaryBrain5 も同じく、どちらの型でも窓内がすべて 0 なら勾配を捨てる。それ以外は
+`fw_dtype` に応じて、FP32 型は最初の最大値、BIT 型は最初の 1 に勾配を渡す
+（既定は FP32 型）。
 
 ### 8. `BatchNormalization` の `rstd` が CUDA と host で異なる
 

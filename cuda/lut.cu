@@ -846,19 +846,23 @@ __global__ void max_pooling_backward_kernel(
     const u64 ox = out_node % s.ow;
     const float g = dy[out_node * dy_stride + frame];
     // FP32: the first maximum (raster order) takes the gradient.
-    // BIT: the first 1 takes it; an all-zero window drops it.
+    // BIT: the first 1 takes it.
+    // Both drop it when every input of the window is 0.
     u64 arg_node = ~0ull;
     float best = -3.402823466e+38f;
+    bool all_zero = true;
     for (u64 iy = oy * s.fh; iy < min((oy + 1) * s.fh, s.h); ++iy) {
         for (u64 ix = ox * s.fw; ix < min((ox + 1) * s.fw, s.w); ++ix) {
             const u64 node = (c * s.h + iy) * s.w + ix;
             const float v = value_get(x, x_stride, x_bit, node, frame);
+            if (v != 0.0f) all_zero = false;
             if (binary ? (arg_node == ~0ull && v > 0.5f) : (v > best)) {
                 best = v;
                 arg_node = node;
             }
         }
     }
+    if (all_zero) arg_node = ~0ull;
     // Every input pixel belongs to exactly one window, so all of dx is written.
     for (u64 iy = oy * s.fh; iy < min((oy + 1) * s.fh, s.h); ++iy) {
         for (u64 ix = ox * s.fw; ix < min((ox + 1) * s.fw, s.w); ++ix) {
