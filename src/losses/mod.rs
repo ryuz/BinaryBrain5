@@ -249,8 +249,18 @@ pub(crate) fn channel_pixels(buffer: &FrameBuffer) -> (usize, usize) {
 /// Element-wise losses of BinaryBrain4 (`[node][frame]` independent).
 #[derive(Clone, Copy)]
 enum ElementLoss {
-    MeanSquared { grad_scale: f32, loss_scale: f64 },
-    SigmoidCrossEntropy { batch: f32 },
+    MeanSquared {
+        grad_scale: f32,
+        loss_scale: f64,
+    },
+    SigmoidCrossEntropy {
+        batch: f32,
+    },
+    /// `binary`: BinaryBrain4 `LossBinaryCrossEntropy`, else `LossCrossEntropy`.
+    CrossEntropy {
+        batch: f32,
+        binary: bool,
+    },
 }
 
 impl ElementLoss {
@@ -277,6 +287,20 @@ impl ElementLoss {
                     ((s - 1.0) / batch, -(1.0e-7f32.max(s).ln() as f64))
                 } else {
                     (s / batch, -(1.0e-7f32.max(1.0 - s).ln() as f64))
+                }
+            }
+            Self::CrossEntropy { batch, binary } => {
+                if t > 0.0 {
+                    if binary {
+                        ((-1.0 / y) / batch, -(y.ln() as f64))
+                    } else {
+                        ((-1.0 / y) * t / batch, -(t as f64) * (y.ln() as f64))
+                    }
+                } else if binary {
+                    let y = 1.0 - y;
+                    ((1.0 / y) / batch, -(y.ln() as f64))
+                } else {
+                    (0.0 / batch, 0.0)
                 }
             }
         }
@@ -337,6 +361,21 @@ fn element_loss(
                                     frames as u64,
                                     nodes as u64,
                                     batch,
+                                )
+                            }
+                            ElementLoss::CrossEntropy { batch, binary } => {
+                                cuda::bb5_cross_entropy_f32(
+                                    yp,
+                                    ys as u64,
+                                    tp,
+                                    ts as u64,
+                                    dp,
+                                    ds as u64,
+                                    lp,
+                                    frames as u64,
+                                    nodes as u64,
+                                    batch,
+                                    i32::from(binary),
                                 )
                             }
                         }
@@ -536,6 +575,96 @@ impl LossSigmoidCrossEntropy {
         Ok(dy)
     }
 }
+
+macro_rules! cross_entropy_loss {
+    ($(#[$doc:meta])* $name:ident, $binary:expr) => {
+        $(#[$doc])*
+        #[derive(Default)]
+        pub struct $name {
+            loss: f64,
+            frames: f64,
+        }
+
+        impl $name {
+            pub fn new() -> Self {
+                Self::default()
+            }
+
+            pub fn clear(&mut self) {
+                self.loss = 0.0;
+                self.frames = 0.0;
+            }
+
+            /// The summed loss divided by the number of frames.
+            pub fn get(&self) -> f64 {
+                if self.frames == 0.0 {
+                    0.0
+                } else {
+                    self.loss / self.frames
+                }
+            }
+
+            pub fn calculate(
+                &mut self,
+                y: &FrameBuffer,
+                target: &FrameBuffer,
+            ) -> Result<FrameBuffer, LossError> {
+                self.calculate_with_mini_batch_size(y, target, y.frame_size())
+            }
+
+            /// Python `calculate(y, t, mini_batch_size=None)` (default: frame size).
+            pub fn calculate_optional(
+                &mut self,
+                y: &FrameBuffer,
+                target: &FrameBuffer,
+                mini_batch_size: Option<usize>,
+            ) -> Result<FrameBuffer, LossError> {
+                self.calculate_with_mini_batch_size(
+                    y,
+                    target,
+                    mini_batch_size.unwrap_or(target.frame_size()),
+                )
+            }
+
+            pub fn calculate_with_mini_batch_size(
+                &mut self,
+                y: &FrameBuffer,
+                target: &FrameBuffer,
+                mini_batch_size: usize,
+            ) -> Result<FrameBuffer, LossError> {
+                if mini_batch_size == 0 {
+                    return Err(LossError::InvalidMiniBatchSize);
+                }
+                let (dy, loss) = element_loss(
+                    y,
+                    target,
+                    ElementLoss::CrossEntropy {
+                        batch: mini_batch_size as f32,
+                        binary: $binary,
+                    },
+                )?;
+                self.loss += loss;
+                self.frames += y.frame_size() as f64;
+                Ok(dy)
+            }
+        }
+    };
+}
+
+cross_entropy_loss!(
+    /// BinaryBrain4 `LossCrossEntropy` for probabilities `y` (e.g. after
+    /// `Softmax`): the loss is `-sum(t log y)` averaged over frames and
+    /// `dy = -t / y / mini_batch_size`. Nodes with `t <= 0` are skipped.
+    LossCrossEntropy,
+    false
+);
+cross_entropy_loss!(
+    /// BinaryBrain4 `LossBinaryCrossEntropy` for probabilities `y` (e.g.
+    /// after `Sigmoid`), with binary targets (`t > 0` is 1): the loss is
+    /// `-log(y)` or `-log(1 - y)` summed over nodes and averaged over frames.
+    LossBinaryCrossEntropy,
+    true
+);
 
 #[cfg(test)]
 mod tests {
@@ -771,6 +900,51 @@ mod element_tests {
         }
         if results.len() == 2 {
             assert!((results[0] - results[1]).abs() < 1e-7);
+        }
+    }
+    #[test]
+    fn cross_entropy_losses_match_binarybrain4() {
+        // Probabilities in (0, 1); one-hot style 0/1 targets.
+        let y: Vec<f64> = (0..21 * 4)
+            .map(|i| 0.05 + 0.9 * ((i * 37 % 23) as f64) / 22.0)
+            .collect();
+        let (_, t) = data();
+        for binary in [false, true] {
+            let mut results = Vec::new();
+            for host_only in sides() {
+                let yb = FrameBuffer::from_values(21, vec![4], DType::F32, y.clone(), host_only)
+                    .unwrap();
+                let tb = FrameBuffer::from_values(21, vec![4], DType::F32, t.clone(), host_only)
+                    .unwrap();
+                let (dy, loss) = if binary {
+                    let mut loss = LossBinaryCrossEntropy::new();
+                    let dy = loss.calculate_with_mini_batch_size(&yb, &tb, 32).unwrap();
+                    (dy, loss.get())
+                } else {
+                    let mut loss = LossCrossEntropy::new();
+                    let dy = loss.calculate_with_mini_batch_size(&yb, &tb, 32).unwrap();
+                    (dy, loss.get())
+                };
+                let dy = dy.to_vec().unwrap();
+                let mut expected = 0.0f64;
+                for i in 0..y.len() {
+                    let yv = y[i] as f32;
+                    let (d, l) = if t[i] > 0.0 {
+                        (-1.0f32 / yv, -(yv.ln() as f64))
+                    } else if binary {
+                        (1.0f32 / (1.0 - yv), -((1.0 - yv).ln() as f64))
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    assert_eq!(dy[i] as f32, d / 32.0, "binary {binary} [{i}]");
+                    expected += l;
+                }
+                assert!((loss - expected / 21.0).abs() < 1e-6);
+                results.push(loss);
+            }
+            if results.len() == 2 {
+                assert!((results[0] - results[1]).abs() < 1e-6);
+            }
         }
     }
 }

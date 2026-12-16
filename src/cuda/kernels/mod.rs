@@ -14,3 +14,4 @@ pub(crate) mod lut;
 pub(crate) mod metrics;
 pub(crate) mod models;
 pub(crate) mod tensor;
+pub(crate) mod utility;

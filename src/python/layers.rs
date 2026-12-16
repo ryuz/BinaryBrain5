@@ -17,10 +17,12 @@
 use super::{PyFrameBuffer, convert_error};
 use crate::FrameBuffer;
 use crate::layers::{
-    AverageLut, BatchNormalization, Binarize, BinaryLut, BinaryToReal, BorderMode, Connection,
-    Convolution2d, DepthwiseDenseAffineQuantize, DepthwiseDenseAffineQuantizeConfig,
-    DifferentiableLut, HardTanh, Layer, MaxPooling, OptimizerAdam, RealToBinary, Reduce,
-    Sequential, Shared, StochasticMaxPooling, Switcher, UpSampling, dump_layer, load_layer,
+    AverageLut, BatchNormalization, Binarize, BinaryLut, BinaryToReal, BitEncode, BorderMode,
+    Concatenate, Connection, Convolution2d, DepthwiseDenseAffineQuantize,
+    DepthwiseDenseAffineQuantizeConfig, DifferentiableLut, Dropout, HardTanh, InsertBitError,
+    Layer, MaxPooling, OptimizerAdaGrad, OptimizerAdam, OptimizerSgd, RealToBinary, Reduce,
+    Sequential, Shared, Shuffle, StochasticMaxPooling, Switcher, UpSampling, dump_layer,
+    load_layer,
 };
 use crate::models::{AveragePooling2d, DenseAffine, ReLU, Reshape, Sigmoid, Softmax};
 use pyo3::exceptions::PyValueError;
@@ -62,7 +64,12 @@ fn extract_layer(object: &Bound<'_, PyAny>) -> PyResult<Box<dyn Layer>> {
         PyBatchNormalization,
         PyBinarize,
         PyHardTanh,
-        PyBinaryLut
+        PyBinaryLut,
+        PyDropout,
+        PyShuffle,
+        PyBitEncode,
+        PyInsertBitError,
+        PyConcatenate
     );
     Err(PyValueError::new_err(format!(
         "not a binarybrain5 layer: {}",
@@ -161,6 +168,28 @@ fn named<T: Layer>(layer: Shared<T>, name: Option<&str>) -> Shared<T> {
 
 macro_rules! layer_methods {
     ($ty:ty { $($extra:tt)* }) => {
+        layer_methods!(@base $ty {
+            #[pyo3(signature = (x, train=true))]
+            fn forward(&self, py: Python<'_>, x: &PyFrameBuffer, train: bool) -> PyResult<PyFrameBuffer> {
+                let mut layer = self.inner.clone();
+                run_forward(py, &mut layer, x, train)
+            }
+
+            fn backward(&self, py: Python<'_>, dy: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
+                let mut layer = self.inner.clone();
+                run_backward(py, &mut layer, dy)
+            }
+
+            #[pyo3(signature = (x, train=true))]
+            fn __call__(&self, py: Python<'_>, x: &PyFrameBuffer, train: bool) -> PyResult<PyFrameBuffer> {
+                self.forward(py, x, train)
+            }
+
+            $($extra)*
+        });
+    };
+    // Everything but forward / backward / __call__.
+    (@base $ty:ty { $($extra:tt)* }) => {
         impl LayerHandle for $ty {
             fn boxed(&self) -> Box<dyn Layer> {
                 Box::new(self.inner.clone())
@@ -191,17 +220,6 @@ macro_rules! layer_methods {
                 crate::layers::info_string(&self.inner, depth, columns, nest)
             }
 
-            #[pyo3(signature = (x, train=true))]
-            fn forward(&self, py: Python<'_>, x: &PyFrameBuffer, train: bool) -> PyResult<PyFrameBuffer> {
-                let mut layer = self.inner.clone();
-                run_forward(py, &mut layer, x, train)
-            }
-
-            fn backward(&self, py: Python<'_>, dy: &PyFrameBuffer) -> PyResult<PyFrameBuffer> {
-                let mut layer = self.inner.clone();
-                run_backward(py, &mut layer, dy)
-            }
-
             /// BinaryBrain4 compatible: pass the result to
             /// `OptimizerAdam.set_variables`.
             fn get_parameters(&self) -> PyVariables {
@@ -211,11 +229,6 @@ macro_rules! layer_methods {
             /// BinaryBrain4 compatible counterpart of `get_parameters`.
             fn get_gradients(&self) -> PyVariables {
                 self.get_parameters()
-            }
-
-            #[pyo3(signature = (x, train=true))]
-            fn __call__(&self, py: Python<'_>, x: &PyFrameBuffer, train: bool) -> PyResult<PyFrameBuffer> {
-                self.forward(py, x, train)
             }
 
             /// BinaryBrain4 `send_command`: e.g. `"parameter_lock true"`,
@@ -1524,6 +1537,240 @@ layer_methods!(PyUpSampling {
     }
 });
 
+#[pyclass(name = "Dropout")]
+pub struct PyDropout {
+    inner: Shared<Dropout>,
+}
+
+layer_methods!(PyDropout {
+    /// BinaryBrain4 `Dropout`: drops whole nodes with probability `rate` in
+    /// training and scales by `1 - rate` in inference.
+    #[new]
+    #[pyo3(signature = (
+        *,
+        rate=0.5,
+        input_shape=None,
+        seed=1,
+        name=None,
+        fw_dtype=None,
+        bw_dtype=None,
+    ))]
+    fn new(
+        rate: f64,
+        input_shape: Option<Vec<usize>>,
+        seed: u64,
+        name: Option<String>,
+        fw_dtype: Option<&Bound<'_, PyAny>>,
+        bw_dtype: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let bit = binary_dtype_arg(fw_dtype)?.unwrap_or(false);
+        real_dtype_arg(bw_dtype)?;
+        let mut layer = Dropout::new(rate, seed)
+            .map_err(convert_error)?
+            .with_bit_dtype(bit);
+        if let Some(shape) = input_shape {
+            layer.set_input_shape(&shape).map_err(convert_error)?;
+        }
+        Ok(Self {
+            inner: named(Shared::new(layer), name.as_deref()),
+        })
+    }
+});
+
+#[pyclass(name = "Shuffle")]
+pub struct PyShuffle {
+    inner: Shared<Shuffle>,
+}
+
+layer_methods!(PyShuffle {
+    /// BinaryBrain4 `Shuffle`: interleaves `shuffle_unit` node groups.
+    #[new]
+    #[pyo3(signature = (shuffle_unit, *, output_shape=None, input_shape=None, name=None))]
+    fn new(
+        shuffle_unit: usize,
+        output_shape: Option<Vec<usize>>,
+        input_shape: Option<Vec<usize>>,
+        name: Option<String>,
+    ) -> PyResult<Self> {
+        let mut layer =
+            Shuffle::new(shuffle_unit, output_shape.unwrap_or_default()).map_err(convert_error)?;
+        if let Some(shape) = input_shape {
+            layer.set_input_shape(&shape).map_err(convert_error)?;
+        }
+        Ok(Self {
+            inner: named(Shared::new(layer), name.as_deref()),
+        })
+    }
+});
+
+#[pyclass(name = "BitEncode")]
+pub struct PyBitEncode {
+    inner: Shared<BitEncode>,
+}
+
+layer_methods!(PyBitEncode {
+    /// BinaryBrain4 `BitEncode`: real values in `[0, 1]` to `bit_size` bits
+    /// along the depth.
+    #[new]
+    #[pyo3(signature = (
+        bit_size=1,
+        *,
+        output_shape=None,
+        input_shape=None,
+        name=None,
+        bin_dtype=None,
+        real_dtype=None,
+    ))]
+    fn new(
+        bit_size: usize,
+        output_shape: Option<Vec<usize>>,
+        input_shape: Option<Vec<usize>>,
+        name: Option<String>,
+        bin_dtype: Option<&Bound<'_, PyAny>>,
+        real_dtype: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let bit = binary_dtype_arg(bin_dtype)?.unwrap_or(false);
+        real_dtype_arg(real_dtype)?;
+        let mut layer = BitEncode::new(bit_size, output_shape.unwrap_or_default())
+            .map_err(convert_error)?
+            .with_bit_dtype(bit);
+        if let Some(shape) = input_shape {
+            layer.set_input_shape(&shape).map_err(convert_error)?;
+        }
+        Ok(Self {
+            inner: named(Shared::new(layer), name.as_deref()),
+        })
+    }
+});
+
+#[pyclass(name = "InsertBitError")]
+pub struct PyInsertBitError {
+    inner: Shared<InsertBitError>,
+}
+
+layer_methods!(PyInsertBitError {
+    /// BinaryBrain4 `InsertBitError`: flips binary values (or zeroes them
+    /// with `mask_mode`) with probability `error_rate` in training.
+    #[new]
+    #[pyo3(signature = (
+        error_rate,
+        mask_mode=false,
+        *,
+        input_shape=None,
+        name=None,
+        bin_dtype=None,
+        real_dtype=None,
+    ))]
+    fn new(
+        error_rate: f64,
+        mask_mode: bool,
+        input_shape: Option<Vec<usize>>,
+        name: Option<String>,
+        bin_dtype: Option<&Bound<'_, PyAny>>,
+        real_dtype: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let bit = binary_dtype_arg(bin_dtype)?.unwrap_or(false);
+        real_dtype_arg(real_dtype)?;
+        let mut layer = InsertBitError::new(error_rate, mask_mode)
+            .map_err(convert_error)?
+            .with_bit_dtype(bit);
+        if let Some(shape) = input_shape {
+            layer.set_input_shape(&shape).map_err(convert_error)?;
+        }
+        Ok(Self {
+            inner: named(Shared::new(layer), name.as_deref()),
+        })
+    }
+});
+
+#[pyclass(name = "Concatenate")]
+pub struct PyConcatenate {
+    inner: Shared<Concatenate>,
+}
+
+layer_methods!(@base PyConcatenate {
+    /// BinaryBrain4 `Concatenate`: `forward([x0, x1, ...])` joins the
+    /// inputs along the first shape dimension; `backward(dy)` returns the
+    /// list of input gradients.
+    #[new]
+    #[pyo3(signature = (*, input_shape=None, name=None))]
+    fn new(input_shape: Option<&Bound<'_, PyAny>>, name: Option<String>) -> PyResult<Self> {
+        let layer = Shared::new(Concatenate::new());
+        let this = Self {
+            inner: named(layer, name.as_deref()),
+        };
+        if let Some(shape) = input_shape {
+            this.set_input_shape_multi(shape)?;
+        }
+        Ok(this)
+    }
+
+    /// `[[c0, h, w], [c1, h, w], ...]` -> `[c0 + c1 + ..., h, w]`.
+    fn set_input_shape_multi(&self, shapes: &Bound<'_, PyAny>) -> PyResult<Vec<usize>> {
+        let shapes: Vec<Vec<usize>> = match shapes.extract::<Vec<Vec<usize>>>() {
+            Ok(shapes) => shapes,
+            Err(_) => vec![shape_arg(shapes)?],
+        };
+        self.inner
+            .lock()
+            .set_input_shape_multi(&shapes)
+            .map_err(convert_error)
+    }
+
+    #[pyo3(signature = (x, train=true))]
+    fn forward(&self, py: Python<'_>, x: &Bound<'_, PyAny>, train: bool) -> PyResult<PyFrameBuffer> {
+        let inputs: Vec<FrameBuffer> = match x.extract::<PyRef<'_, PyFrameBuffer>>() {
+            Ok(buffer) => vec![buffer.inner.clone()],
+            Err(_) => x
+                .try_iter()?
+                .map(|item| Ok(item?.extract::<PyRef<'_, PyFrameBuffer>>()?.inner.clone()))
+                .collect::<PyResult<_>>()?,
+        };
+        let layer = self.inner.clone();
+        let output = py
+            .detach(|| layer.lock().forward_multi(&inputs, train))
+            .map_err(convert_error)?;
+        Ok(PyFrameBuffer { inner: output })
+    }
+
+    #[pyo3(signature = (x, train=true))]
+    fn forward_multi(&self, py: Python<'_>, x: &Bound<'_, PyAny>, train: bool) -> PyResult<Vec<PyFrameBuffer>> {
+        Ok(vec![self.forward(py, x, train)?])
+    }
+
+    /// The input gradients: a list, or one buffer for a single input.
+    fn backward(&self, py: Python<'_>, dy: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        let grads = self.backward_multi(py, dy)?;
+        if grads.len() == 1 {
+            return Ok(grads.into_iter().next().expect("one gradient").into_pyobject(py)?.into_any().unbind());
+        }
+        Ok(grads.into_pyobject(py)?.into_any().unbind())
+    }
+
+    fn backward_multi(&self, py: Python<'_>, dy: &Bound<'_, PyAny>) -> PyResult<Vec<PyFrameBuffer>> {
+        let dy = match dy.extract::<PyRef<'_, PyFrameBuffer>>() {
+            Ok(buffer) => buffer.inner.clone(),
+            Err(_) => {
+                let list: Vec<PyRef<'_, PyFrameBuffer>> = dy.extract()?;
+                if list.len() != 1 {
+                    return Err(PyValueError::new_err("Concatenate.backward takes one gradient"));
+                }
+                list[0].inner.clone()
+            }
+        };
+        let layer = self.inner.clone();
+        let grads = py
+            .detach(|| layer.lock().backward_multi(&dy))
+            .map_err(convert_error)?;
+        Ok(grads.into_iter().map(|inner| PyFrameBuffer { inner }).collect())
+    }
+
+    #[pyo3(signature = (x, train=true))]
+    fn __call__(&self, py: Python<'_>, x: &Bound<'_, PyAny>, train: bool) -> PyResult<PyFrameBuffer> {
+        self.forward(py, x, train)
+    }
+});
+
 #[pyclass(name = "Reshape")]
 pub struct PyReshape {
     inner: Shared<Reshape>,
@@ -1775,66 +2022,135 @@ pub struct PyVariables {
     model: std::sync::Mutex<Option<Box<dyn Layer>>>,
 }
 
-#[pyclass(name = "OptimizerAdam")]
-pub struct PyOptimizerAdam {
-    inner: OptimizerAdam,
-    model: Option<std::sync::Mutex<Box<dyn Layer>>>,
-}
-
-#[pymethods]
-impl PyOptimizerAdam {
-    #[new]
-    #[pyo3(signature = (learning_rate=0.001, beta1=0.9, beta2=0.999))]
-    fn new(learning_rate: f32, beta1: f32, beta2: f32) -> Self {
-        Self {
-            inner: OptimizerAdam::new(learning_rate, beta1, beta2),
-            model: None,
-        }
-    }
-
-    /// Registers the model whose parameters are updated by [`update`].
-    fn set_model(&mut self, model: &Bound<'_, PyAny>) -> PyResult<()> {
-        self.model = Some(std::sync::Mutex::new(extract_layer(model)?));
-        Ok(())
-    }
-
-    /// BinaryBrain4 compatible:
-    /// `set_variables(net.get_parameters(), net.get_gradients())`.
-    fn set_variables(&mut self, params: &PyVariables, grads: &PyVariables) -> PyResult<()> {
-        let _ = grads;
-        let model = params
-            .model
+impl PyVariables {
+    fn take_model(&self) -> PyResult<Box<dyn Layer>> {
+        self.model
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take()
-            .ok_or_else(|| PyValueError::new_err("variables were already used"))?;
-        self.model = Some(std::sync::Mutex::new(model));
-        Ok(())
-    }
-
-    /// Applies one Adam step to the registered model and clears its gradients.
-    fn update(&mut self, py: Python<'_>) -> PyResult<()> {
-        let model = self.model.as_mut().ok_or_else(|| {
-            PyValueError::new_err("call set_model() or set_variables() before update()")
-        })?;
-        let model = model
-            .get_mut()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let optimizer = &mut self.inner;
-        py.detach(|| optimizer.update(model.as_mut()))
-            .map_err(convert_error)
-    }
-
-    #[getter]
-    fn learning_rate(&self) -> f32 {
-        self.inner.learning_rate()
-    }
-
-    #[setter]
-    fn set_learning_rate(&mut self, learning_rate: f32) {
-        self.inner.set_learning_rate(learning_rate);
+            .ok_or_else(|| PyValueError::new_err("variables were already used"))
     }
 }
+
+/// BinaryBrain4 optimizer classes: `set_variables(params, grads)` (or
+/// `set_model(net)`), `update()` (= `step()` + `zero_grad()`),
+/// `set_learning_rate(lr)`.
+macro_rules! py_optimizer {
+    ($py:ident, $name:literal, $ty:ty, ($($sig:tt)*), ($($param:ident: $pty:ty),*), $new:expr) => {
+        #[pyclass(name = $name, extends = PyOptimizer)]
+        pub struct $py {
+            inner: $ty,
+            model: Option<std::sync::Mutex<Box<dyn Layer>>>,
+        }
+
+        impl $py {
+            fn with_model<R>(
+                &mut self,
+                py: Python<'_>,
+                f: impl FnOnce(&mut $ty, &mut dyn Layer) -> Result<R, crate::layers::LayerError> + Send,
+            ) -> PyResult<R>
+            where
+                R: Send,
+            {
+                let model = self.model.as_mut().ok_or_else(|| {
+                    PyValueError::new_err("call set_model() or set_variables() first")
+                })?;
+                let model = model
+                    .get_mut()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let optimizer = &mut self.inner;
+                py.detach(|| f(optimizer, model.as_mut())).map_err(convert_error)
+            }
+        }
+
+        #[pymethods]
+        impl $py {
+            #[new]
+            #[pyo3(signature = ($($sig)*))]
+            #[allow(unused_variables)]
+            fn new($($param: $pty),*) -> PyResult<PyClassInitializer<Self>> {
+                Ok(PyClassInitializer::from(PyOptimizer).add_subclass(Self {
+                    inner: $new,
+                    model: None,
+                }))
+            }
+
+            /// Registers the model whose parameters are updated.
+            fn set_model(&mut self, model: &Bound<'_, PyAny>) -> PyResult<()> {
+                self.model = Some(std::sync::Mutex::new(extract_layer(model)?));
+                Ok(())
+            }
+
+            /// BinaryBrain4 compatible:
+            /// `set_variables(net.get_parameters(), net.get_gradients())`.
+            fn set_variables(&mut self, params: &PyVariables, grads: &PyVariables) -> PyResult<()> {
+                let _ = grads;
+                self.model = Some(std::sync::Mutex::new(params.take_model()?));
+                Ok(())
+            }
+
+            /// Applies one step to the registered model and clears its gradients.
+            fn update(&mut self, py: Python<'_>) -> PyResult<()> {
+                self.with_model(py, |o, m| o.update(m))
+            }
+
+            /// Applies the gradients without clearing them.
+            fn step(&mut self, py: Python<'_>) -> PyResult<()> {
+                self.with_model(py, |o, m| o.step(m))
+            }
+
+            /// Clears the gradients of the registered model.
+            fn zero_grad(&mut self, py: Python<'_>) -> PyResult<()> {
+                self.with_model(py, |_, m| crate::layers::zero_grad(m))
+            }
+
+            /// BinaryBrain4 `set_learning_rate(learning_rate)`.
+            #[pyo3(name = "set_learning_rate")]
+            fn set_learning_rate_method(&mut self, learning_rate: f32) {
+                self.inner.set_learning_rate(learning_rate);
+            }
+
+            #[getter]
+            fn learning_rate(&self) -> f32 {
+                self.inner.learning_rate()
+            }
+
+            #[setter]
+            fn set_learning_rate(&mut self, learning_rate: f32) {
+                self.inner.set_learning_rate(learning_rate);
+            }
+        }
+    };
+}
+
+/// Base class of the optimizers (BinaryBrain4 `Optimizer`), for `isinstance`.
+#[pyclass(name = "Optimizer", subclass)]
+pub struct PyOptimizer;
+
+py_optimizer!(
+    PyOptimizerAdam,
+    "OptimizerAdam",
+    OptimizerAdam,
+    (learning_rate=0.001, beta1=0.9, beta2=0.999, dtype=None),
+    (learning_rate: f32, beta1: f32, beta2: f32, dtype: Option<&Bound<'_, PyAny>>),
+    OptimizerAdam::new(learning_rate, beta1, beta2)
+);
+py_optimizer!(
+    PyOptimizerSgd,
+    "OptimizerSgd",
+    OptimizerSgd,
+    (learning_rate=0.001, dtype=None),
+    (learning_rate: f32, dtype: Option<&Bound<'_, PyAny>>),
+    OptimizerSgd::new(learning_rate)
+);
+py_optimizer!(
+    PyOptimizerAdaGrad,
+    "OptimizerAdaGrad",
+    OptimizerAdaGrad,
+    (learning_rate=0.01, dtype=None),
+    (learning_rate: f32, dtype: Option<&Bound<'_, PyAny>>),
+    OptimizerAdaGrad::new(learning_rate)
+);
 
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyDType>()?;
@@ -1857,11 +2173,19 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyAveragePooling>()?;
     module.add_class::<PyUpSampling>()?;
     module.add_class::<PyReshape>()?;
+    module.add_class::<PyDropout>()?;
+    module.add_class::<PyShuffle>()?;
+    module.add_class::<PyBitEncode>()?;
+    module.add_class::<PyInsertBitError>()?;
+    module.add_class::<PyConcatenate>()?;
     module.add_class::<PyBatchNormalization>()?;
     module.add_class::<PyBinarize>()?;
     module.add_class::<PyHardTanh>()?;
     module.add_class::<PyBinaryLut>()?;
+    module.add_class::<PyOptimizer>()?;
     module.add_class::<PyOptimizerAdam>()?;
+    module.add_class::<PyOptimizerSgd>()?;
+    module.add_class::<PyOptimizerAdaGrad>()?;
     module.add_function(wrap_pyfunction!(save_networks, module)?)?;
     module.add_function(wrap_pyfunction!(load_networks, module)?)?;
     module.add_function(wrap_pyfunction!(save_models, module)?)?;

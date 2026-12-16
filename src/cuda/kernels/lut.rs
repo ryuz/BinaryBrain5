@@ -325,15 +325,17 @@ unsafe extern "C" {
         frames: u64,
         lut_binarize: i32,
     ) -> i32;
-    pub(crate) fn bb5_layers_adam_update(
+    pub(crate) fn bb5_layers_optimizer_update(
+        kind: i32,
         params: *mut f32,
         grads: *mut f32,
-        m: *mut f32,
-        v: *mut f32,
+        s0: *mut f32,
+        s1: *mut f32,
         n: u64,
-        lr_t: f32,
+        lr: f32,
         beta1: f32,
         beta2: f32,
+        clear: i32,
     ) -> i32;
     pub(crate) fn bb5_lut_im2col_forward(
         x: *const c_void,

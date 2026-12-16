@@ -7,7 +7,10 @@
 // --------------------------------------------------------------------------
 
 use crate::data::MnistDataset;
-use crate::loss::{LossMeanSquaredError, LossSigmoidCrossEntropy, LossSoftmaxCrossEntropy};
+use crate::loss::{
+    LossBinaryCrossEntropy, LossCrossEntropy, LossMeanSquaredError, LossSigmoidCrossEntropy,
+    LossSoftmaxCrossEntropy,
+};
 use crate::metrics::{
     MetricsBinaryCategoricalAccuracy, MetricsCategoricalAccuracy, MetricsMeanSquaredError,
 };
@@ -466,11 +469,20 @@ impl PyFrameBuffer {
     }
 }
 
+/// Base class of the loss functions (BinaryBrain4 `LossFunction`), for
+/// `isinstance`.
+#[pyclass(name = "LossFunction", subclass)]
+pub struct PyLossFunction;
+
+/// Base class of the metrics (BinaryBrain4 `Metrics`), for `isinstance`.
+#[pyclass(name = "Metrics", subclass)]
+pub struct PyMetrics;
+
 /// BinaryBrain4 loss classes: `clear()`, `get()` and
 /// `calculate(y, t, mini_batch_size=None) -> dy`.
 macro_rules! py_loss {
     ($py:ident, $name:literal, $ty:ty, |$args:ident| $new:expr, ($($sig:tt)*), ($($param:ident: $pty:ty),*)) => {
-        #[pyclass(name = $name)]
+        #[pyclass(name = $name, extends = PyLossFunction)]
         pub struct $py {
             inner: $ty,
         }
@@ -479,9 +491,9 @@ macro_rules! py_loss {
             #[new]
             #[pyo3(signature = ($($sig)*))]
             #[allow(unused_variables)]
-            fn new($($param: $pty),*) -> PyResult<Self> {
+            fn new($($param: $pty),*) -> PyResult<PyClassInitializer<Self>> {
                 let $args = ($($param),*);
-                Ok(Self { inner: $new })
+                Ok(PyClassInitializer::from(PyLossFunction).add_subclass(Self { inner: $new }))
             }
             fn clear(&mut self) {
                 self.inner.clear();
@@ -511,7 +523,7 @@ macro_rules! py_loss {
 /// `get_metrics_string()`.
 macro_rules! py_metrics {
     ($py:ident, $name:literal, $ty:ty, $string:literal) => {
-        #[pyclass(name = $name)]
+        #[pyclass(name = $name, extends = PyMetrics)]
         pub struct $py {
             inner: $ty,
         }
@@ -520,10 +532,10 @@ macro_rules! py_metrics {
             #[new]
             #[pyo3(signature = (dtype=None))]
             #[allow(unused_variables)]
-            fn new(dtype: Option<&Bound<'_, PyAny>>) -> Self {
-                Self {
+            fn new(dtype: Option<&Bound<'_, PyAny>>) -> PyClassInitializer<Self> {
+                PyClassInitializer::from(PyMetrics).add_subclass(Self {
                     inner: <$ty>::new(),
-                }
+                })
             }
             fn clear(&mut self) {
                 self.inner.clear();
@@ -564,6 +576,22 @@ py_loss!(
     "LossSigmoidCrossEntropy",
     LossSigmoidCrossEntropy,
     |_a| LossSigmoidCrossEntropy::new(),
+    (dtype = None),
+    (dtype: Option<&Bound<'_, PyAny>>)
+);
+py_loss!(
+    PyLossCrossEntropy,
+    "LossCrossEntropy",
+    LossCrossEntropy,
+    |_a| LossCrossEntropy::new(),
+    (dtype = None),
+    (dtype: Option<&Bound<'_, PyAny>>)
+);
+py_loss!(
+    PyLossBinaryCrossEntropy,
+    "LossBinaryCrossEntropy",
+    LossBinaryCrossEntropy,
+    |_a| LossBinaryCrossEntropy::new(),
     (dtype = None),
     (dtype: Option<&Bound<'_, PyAny>>)
 );
@@ -639,7 +667,11 @@ fn binarybrain5(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyTensor>()?;
     m.add_class::<PyMnistDataset>()?;
     m.add_class::<PyFrameBuffer>()?;
+    m.add_class::<PyLossFunction>()?;
+    m.add_class::<PyMetrics>()?;
     m.add_class::<PyLossSoftmaxCrossEntropy>()?;
+    m.add_class::<PyLossCrossEntropy>()?;
+    m.add_class::<PyLossBinaryCrossEntropy>()?;
     m.add_class::<PyLossMeanSquaredError>()?;
     m.add_class::<PyLossSigmoidCrossEntropy>()?;
     m.add_class::<PyMetricsCategoricalAccuracy>()?;

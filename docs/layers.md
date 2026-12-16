@@ -34,7 +34,14 @@ BinaryBrain5 の層は、BinaryBrain4 と同じモデルインターフェース
 | `Switcher` | `Switcher` | 名前付きモデルの辞書（`Switcher({"dense": ..., "lut": ...}, init_model_name="dense")`）。forward・backward・パラメータは現在のモデルのもの。全モデルの出力形状は一致している必要がある。`switch_model(name)` か `send_command("switch_model name")` で切り替える。保存形式は BinaryBrain4 の Python 版と同じ |
 | `Convolution2d` | `Convolution2d` | im2col → 任意のサブネットワーク（LUT でも DenseAffine でもよい）→ col2im。引数は BinaryBrain4 と同じ（`filter_size=(1, 1)`、`stride`、`padding="valid"`/`"same"`、`border_mode="reflect_101"`/`"reflect"`/`"replicate"`/`"wrap"`/`"constant"`、`border_value`）。`"same"` の出力は `ceil(入力 / stride)`、窓の起点は `(filter - 1) / 2` だけ左上にずらす。画像の外は境界モードで読み、その位置には勾配を返さない（BinaryBrain4 と同じ） |
 | `MaxPooling` | `MaxPooling` | 重なりなし窓、出力サイズは切り上げ。forward は窓内最大（0/1 なら OR）。backward は FP32 型（既定）では窓内で最初の最大値へ、`fw_dtype=DType.BIT` では最初の 1 へ勾配を渡し、全 0 の窓では捨てる |
-| `OptimizerAdam` | `OptimizerAdam` | `lr_t = lr*sqrt(1-β2^t)/(1-β1^t)`、`p -= lr_t*m/(sqrt(v)+1e-7)`。更新後に勾配をクリア。host のパラメータは CPU で、device のパラメータは CUDA カーネルで更新 |
+| `OptimizerAdam` | `OptimizerAdam` | `lr_t = lr*sqrt(1-β2^t)/(1-β1^t)`、`p -= lr_t*m/(sqrt(v)+1e-7)`。`update()` は更新後に勾配をクリア（`step()` + `zero_grad()`）。host のパラメータは CPU で、device のパラメータは CUDA カーネルで更新 |
+| `OptimizerSgd` | `OptimizerSgd` | `p -= lr*g`（既定 `learning_rate=0.001`） |
+| `OptimizerAdaGrad` | `OptimizerAdaGrad` | `h += g*g`、`p -= lr*g/(sqrt(h)+1e-7)`（既定 `learning_rate=0.01`） |
+| `Dropout` | `Dropout` | 学習時はノードごとに確率 `rate` で 0 にする（ミニバッチの全フレームで同じマスク。BinaryBrain4 と同じ）。推論時は `1 - rate` 倍（BIT 入力はそのまま）。backward は同じマスクを掛ける |
+| `Shuffle` | `Shuffle` | ノードを `shuffle_unit` 個のグループに分けて交互に並べる（`y[i*unit + j] = x[j*(n/unit) + i]`）。型を問わない |
+| `BitEncode` | `BitEncode` | `[0, 1]` の実数を `(int)(x*(2^bit_size-1))` の `bit_size` ビットにし、ビット `b` をノード `b*n + node` に出す（先頭軸が `bit_size` 倍）。`bin_dtype=BIT` で BIT 出力。勾配は 0 |
+| `InsertBitError` | `InsertBitError` | 学習時に各 2 値を確率 `error_rate` で反転（`mask_mode=True` は 0 に）し、その位置の勾配を反転（0 に）する。乱数は BinaryBrain4 と同じ要素ごとのハッシュ（シード列は異なる）。推論時は素通し |
+| `Concatenate` | `Concatenate` | 複数入力を先頭軸（`[C, H, W]` のチャネル）で連結。Python は `forward([x0, x1])`、`backward(dy)` が入力勾配のリスト。Rust は `forward_multi` / `backward_multi` |
 
 ### FP32 層
 

@@ -56,6 +56,7 @@ mod stochastic;
 mod storage;
 mod switcher;
 mod upsampling;
+mod utility;
 pub mod verilog;
 
 pub use activation::{Binarize, HardTanh};
@@ -70,7 +71,7 @@ pub use differentiable_lut::DifferentiableLut;
 pub use modulation::{BinaryToReal, RealToBinary};
 pub use normalization::BatchNormalization;
 pub use object::{ObjectReader, ObjectWriter};
-pub use optimizer::OptimizerAdam;
+pub use optimizer::{OptimizerAdaGrad, OptimizerAdam, OptimizerSgd, zero_grad};
 pub use pooling::MaxPooling;
 pub use sequential::{Sequential, Shared};
 pub use stochastic::{Reduce, StochasticMaxPooling};
@@ -80,6 +81,7 @@ pub use storage::{
 };
 pub use switcher::Switcher;
 pub use upsampling::UpSampling;
+pub use utility::{BitEncode, Concatenate, Dropout, InsertBitError, Shuffle};
 
 pub(crate) use random::Rng;
 
@@ -406,6 +408,8 @@ mod bit_tests;
 mod serialization_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod utility_tests;
 
 /// The number of CUDA devices (`0` without CUDA).
 pub fn get_device_count() -> usize {

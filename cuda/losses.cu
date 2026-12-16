@@ -156,3 +156,54 @@ extern "C" int bb5_sigmoid_cross_entropy_f32(
         y, y_stride, t, t_stride, dy, dy_stride, frame_loss, frames, nodes, batch);
     return static_cast<int>(cudaGetLastError());
 }
+
+// BinaryBrain4 LossCrossEntropy (binary = 0): t > 0 adds -t log(y) and
+// dy = (-1 / y) t / batch, otherwise dy = 0. BinaryBrain4 adds -log(y)
+// without the factor t (a mismatch with its gradient for soft targets).
+// LossBinaryCrossEntropy (binary = 1): t > 0 adds -log(y) and
+// dy = (-1 / y) / batch, otherwise -log(1 - y) and dy = (1 / (1 - y)) / batch.
+__global__ void bb5_cross_entropy_kernel(
+    const float* y, unsigned long long y_stride, const float* t, unsigned long long t_stride,
+    float* dy, unsigned long long dy_stride, double* frame_loss,
+    unsigned long long frames, unsigned long long nodes, float batch, int binary)
+{
+    const unsigned long long frame =
+        static_cast<unsigned long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (frame >= frames) return;
+    double loss = 0.0;
+    for (unsigned long long node = 0; node < nodes; ++node) {
+        float yv = y[node * y_stride + frame];
+        const float tv = t[node * t_stride + frame];
+        float d = 0.0f;
+        if (tv > 0.0f) {
+            if (binary) {
+                loss -= static_cast<double>(logf(yv));
+                d = -1.0f / yv;
+            } else {
+                loss -= static_cast<double>(tv) * static_cast<double>(logf(yv));
+                d = -1.0f / yv;
+                d *= tv;
+            }
+        } else if (binary) {
+            yv = 1.0f - yv;
+            loss -= static_cast<double>(logf(yv));
+            d = 1.0f / yv;
+        }
+        dy[node * dy_stride + frame] = d / batch;
+    }
+    frame_loss[frame] = loss;
+}
+
+extern "C" int bb5_cross_entropy_f32(
+    const float* y, unsigned long long y_stride, const float* t, unsigned long long t_stride,
+    float* dy, unsigned long long dy_stride, double* frame_loss,
+    unsigned long long frames, unsigned long long nodes, float batch, int binary)
+{
+    if (frames == 0) return 0;
+    const unsigned int block_size = 128;
+    const unsigned int grid_size =
+        static_cast<unsigned int>((frames + block_size - 1) / block_size);
+    bb5_cross_entropy_kernel<<<grid_size, block_size, 0, bb5_cuda_stream()>>>(
+        y, y_stride, t, t_stride, dy, dy_stride, frame_loss, frames, nodes, batch, binary);
+    return static_cast<int>(cudaGetLastError());
+}

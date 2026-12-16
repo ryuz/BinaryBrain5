@@ -233,3 +233,59 @@ BinaryBrain5 は CPU・GPU とも host 版の式で丸める。
 BinaryBrain5 の `examples/cifar10_dense_cnn.py` は `depth=D` を
 `depth_modulation_size=D`、`frame_modulation_size=1` として実行する。
 
+
+### 24. `LossCrossEntropy` の損失に教師値 `t` が掛からない
+
+`t > 0` のノードで、勾配は `dy = -t / y` なのに、損失は `-log(y)` を足す（`t` を
+掛けない）。one-hot の教師では同じだが、ソフトラベルでは損失と勾配が食い違う。
+
+BinaryBrain5 は損失を `-t log(y)` にする（one-hot では BinaryBrain4 と一致）。
+
+### 25. `BitEncode` の CPU 版が入力を `[0, 1]` にクリップしない
+
+CUDA 版（`bbcu_bit_BitEncode`）は `[0, 1]` にクリップしてから
+`(int)(x * (2^bit_size - 1))` を求めるが、CPU 版はクリップしない。範囲外の入力では
+`int` への変換結果が負や桁あふれになり、CPU と GPU で出力が違う。
+
+BinaryBrain5 は CPU・GPU ともクリップする。
+
+### 26. `InsertBitError` が入力バッファを書き換える（確認済み）
+
+forward は受け取った `x_buf` をその場で書き換えて返し、backward も `dy_buf` を
+書き換える。呼び出し元が持つ入力（前の層の出力や、別の層にも渡すバッファ）まで
+ビット誤りが入る。`InsertBitError(1.0)` に `[1, 0, 1]` を通すと、元の
+FrameBuffer が `[0, 1, 0]` になる。
+
+BinaryBrain5 は新しいバッファに書き、入力は変えない。
+
+### 27. `InsertBitError` が `mask_mode` を保存しない
+
+`DumpObjectData` は `error_rate` だけを書くため、読み込んだ層は `mask_mode` が
+生成時の値のまま残る（既定は `false`）。
+
+BinaryBrain5 は互換のため同じ形式で保存する（`mask_mode` は生成時に指定する）。
+
+### 28. `Concatenate` が入力形状のリストをポインタごと保存する（確認済み）
+
+`SaveValue(os, std::vector<indices_t>)` は汎用の `std::vector<T>` 版が選ばれ、
+`std::vector` オブジェクト自体（ポインタ 3 つ、24 バイト）を生のまま書く。保存
+データにはヒープのアドレスが入り、読み込むと不正なポインタを持つ vector になる
+（未定義動作）。
+
+BinaryBrain5 は同じバイト配置で、その 24 バイトを 0 で書く（BinaryBrain4 では空の
+vector として読める）。読み込み時はこの部分を読み飛ばし、入力形状は次の forward で
+決める。
+
+### 29. `Concatenate` の host 版 backward が `cudaMemcpy` を使う
+
+host 版（`汎用版`）の backward も `cudaMemcpy(..., cudaMemcpyDeviceToDevice)` で
+コピーする。host メモリに対しては失敗し、CUDA なしのビルドではコンパイルできない。
+
+BinaryBrain5 は host では memcpy、device では CUDA でコピーする。
+
+### 30. Python の `Model.forward` にリストを渡すと `train` が無視される
+
+`forward(x_buf, train)` は、`x_buf` がリストのとき `forward_multi(x_buf)` を
+`train` なしで呼ぶため、常に学習モード（`train=True`）になる。
+
+BinaryBrain5 の `Concatenate.forward` は `train` を渡す。

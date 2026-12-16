@@ -870,18 +870,28 @@ __global__ void max_pooling_backward_kernel(
 // Adam (BinaryBrain4 update rule); clears the gradient
 // ---------------------------------------------------------------------------
 
-__global__ void adam_kernel(float* p, float* g, float* m, float* v, u64 n, float lr_t,
-                            float beta1, float beta2)
+// Optimizer update: kind 0 SGD, 1 AdaGrad (s0 = h), 2 Adam (s0 = m, s1 = v).
+// `clear` zeroes the gradient afterwards (BinaryBrain4 Optimizer::Update).
+__global__ void optimizer_kernel(int kind, float* p, float* g, float* s0, float* s1, u64 n,
+                                 float lr, float beta1, float beta2, int clear)
 {
     const u64 i = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i >= n) return;
     const float grad = g[i];
-    const float mi = m[i] + (1.0f - beta1) * (grad - m[i]);
-    const float vi = v[i] + (1.0f - beta2) * (grad * grad - v[i]);
-    m[i] = mi;
-    v[i] = vi;
-    p[i] -= lr_t * mi / (sqrtf(vi) + 1.0e-7f);
-    g[i] = 0.0f;
+    if (kind == 0) {
+        p[i] -= lr * grad;
+    } else if (kind == 1) {
+        const float h = s0[i] + grad * grad;
+        s0[i] = h;
+        p[i] -= lr * grad / (sqrtf(h) + 1.0e-7f);
+    } else {
+        const float mi = s0[i] + (1.0f - beta1) * (grad - s0[i]);
+        const float vi = s1[i] + (1.0f - beta2) * (grad * grad - s1[i]);
+        s0[i] = mi;
+        s1[i] = vi;
+        p[i] -= lr * mi / (sqrtf(vi) + 1.0e-7f);
+    }
+    if (clear) g[i] = 0.0f;
 }
 
 // ---------------------------------------------------------------------------
@@ -1398,12 +1408,13 @@ int bb5_lut_node_backward(const float* w, const float* table, const float* mean,
     return launch_status();
 }
 
-int bb5_layers_adam_update(float* params, float* grads, float* m, float* v, u64 n, float lr_t,
-                           float beta1, float beta2)
+int bb5_layers_optimizer_update(int kind, float* params, float* grads, float* s0, float* s1,
+                                u64 n, float lr, float beta1, float beta2, int clear)
 {
     if (n == 0) return 0;
-    adam_kernel<<<static_cast<unsigned>((n + kThreads - 1) / kThreads), kThreads, 0,
-                  bb5_cuda_stream()>>>(params, grads, m, v, n, lr_t, beta1, beta2);
+    optimizer_kernel<<<static_cast<unsigned>((n + kThreads - 1) / kThreads), kThreads, 0,
+                       bb5_cuda_stream()>>>(kind, params, grads, s0, s1, n, lr, beta1, beta2,
+                                            clear);
     return launch_status();
 }
 
@@ -1539,6 +1550,115 @@ int bb5_reduce_backward(const float* dy, u64 dy_stride, float* dx, u64 dx_stride
     if (frames == 0 || outputs == 0) return 0;
     reduce_backward_kernel<<<grid_2d(frames, outputs), kThreads, 0, bb5_cuda_stream()>>>(
         dy, dy_stride, dx, dx_stride, outputs, mux, frames);
+    return launch_status();
+}
+
+}  // extern "C"
+
+// ---------------------------------------------------------------------------
+// Dropout, BitEncode and InsertBitError
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Dropout: destination node = source node where mask[node] != 0, else 0
+// (any type: `words` 32-bit words per node).
+__global__ void mask_nodes_kernel(const unsigned* x, unsigned* y, const unsigned char* mask,
+                                  u64 nodes, u64 words)
+{
+    const u64 i = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i >= nodes * words) return;
+    y[i] = mask[i / words] ? x[i] : 0u;
+}
+
+// BitEncode: output node (bit * nodes + node) is bit `bit` of
+// (int)(clamp(x, 0, 1) * scale), scale = 2^bit_size - 1.
+__global__ void bit_encode_kernel(const float* x, u64 x_stride, void* y, u64 y_stride, int y_bit,
+                                  int bit_size, float scale, u64 nodes, u64 frames)
+{
+    const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const u64 node = bb5_grid_node();
+    int v = 0;
+    if (frame < frames) {
+        v = static_cast<int>(fminf(1.0f, fmaxf(0.0f, x[node * x_stride + frame])) * scale);
+    }
+    for (int bit = 0; bit < bit_size; ++bit) {
+        bin_put(y, y_stride, y_bit, nodes * bit + node, frame, frames, (v >> bit) & 1);
+    }
+}
+
+// BinaryBrain4 InsertBitError::GenRand (16-bit LCG of seed + node * frames + frame).
+__device__ __forceinline__ int bit_error_rand(int seed, u64 node, u64 frame, u64 frames)
+{
+    const unsigned s = static_cast<unsigned>(seed) + static_cast<unsigned>(frames * node + frame);
+    return static_cast<int>((1103515245u * s + 12345u) & 0xffffu);
+}
+
+__global__ void bit_error_forward_kernel(const void* x, u64 x_stride, void* y, u64 y_stride,
+                                         int bit, int seed, int error_th, int mask_mode,
+                                         u64 frames)
+{
+    const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const u64 node = bb5_grid_node();
+    float v = frame < frames ? value_get(x, x_stride, bit, node, frame) : 0.0f;
+    if (frame < frames && bit_error_rand(seed, node, frame, frames) < error_th) {
+        v = mask_mode ? 0.0f : 1.0f - v;
+    }
+    value_put(y, y_stride, bit, node, frame, frames, v);
+}
+
+__global__ void bit_error_backward_kernel(const float* dy, u64 dy_stride, float* dx,
+                                          u64 dx_stride, int seed, int error_th, int mask_mode,
+                                          u64 frames)
+{
+    const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const u64 node = bb5_grid_node();
+    if (frame >= frames) return;
+    float g = dy[node * dy_stride + frame];
+    if (bit_error_rand(seed, node, frame, frames) < error_th) {
+        g = mask_mode ? 0.0f : -g;
+    }
+    dx[node * dx_stride + frame] = g;
+}
+
+}  // namespace
+
+extern "C" {
+
+int bb5_mask_nodes(const void* x, void* y, const unsigned char* mask, u64 nodes, u64 words)
+{
+    const u64 n = nodes * words;
+    if (n == 0) return 0;
+    mask_nodes_kernel<<<static_cast<unsigned>((n + kThreads - 1) / kThreads), kThreads, 0,
+                        bb5_cuda_stream()>>>(static_cast<const unsigned*>(x),
+                                             static_cast<unsigned*>(y), mask, nodes, words);
+    return launch_status();
+}
+
+int bb5_bit_encode(const float* x, u64 x_stride, void* y, u64 y_stride, int y_bit, int bit_size,
+                   float scale, u64 nodes, u64 frames)
+{
+    if (frames == 0 || nodes == 0) return 0;
+    bit_encode_kernel<<<grid_2d(frames, nodes), kThreads, 0, bb5_cuda_stream()>>>(
+        x, x_stride, y, y_stride, y_bit, bit_size, scale, nodes, frames);
+    return launch_status();
+}
+
+int bb5_bit_error_forward(const void* x, u64 x_stride, void* y, u64 y_stride, int bit, int seed,
+                          int error_th, int mask_mode, u64 nodes, u64 frames)
+{
+    if (frames == 0 || nodes == 0) return 0;
+    bit_error_forward_kernel<<<grid_2d(frames, nodes), kThreads, 0, bb5_cuda_stream()>>>(
+        x, x_stride, y, y_stride, bit, seed, error_th, mask_mode, frames);
+    return launch_status();
+}
+
+int bb5_bit_error_backward(const float* dy, u64 dy_stride, float* dx, u64 dx_stride, int seed,
+                           int error_th, int mask_mode, u64 nodes, u64 frames)
+{
+    if (frames == 0 || nodes == 0) return 0;
+    bit_error_backward_kernel<<<grid_2d(frames, nodes), kThreads, 0, bb5_cuda_stream()>>>(
+        dy, dy_stride, dx, dx_stride, seed, error_th, mask_mode, frames);
     return launch_status();
 }
 

@@ -79,3 +79,33 @@ extern "C" int bb5_arith_f32(
     cudaError_t error = cudaGetLastError();
     return error == cudaSuccess ? 0 : static_cast<int>(error);
 }
+
+// Node gather of a node-major frame buffer of any type: destination node k
+// (`words` 32-bit words each) is source node table[k], or source node k when
+// `table` is null.
+extern "C" __global__ void bb5_gather_nodes_kernel(
+    const unsigned int* source, unsigned int* destination,
+    const unsigned long long* table, unsigned long long nodes, unsigned long long words)
+{
+    const unsigned long long index =
+        static_cast<unsigned long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (index >= nodes * words) return;
+    const unsigned long long node = index / words;
+    const unsigned long long word = index % words;
+    const unsigned long long from = table ? table[node] : node;
+    destination[node * words + word] = source[from * words + word];
+}
+
+extern "C" int bb5_gather_nodes(
+    const void* source, void* destination, const unsigned long long* table,
+    unsigned long long nodes, unsigned long long words)
+{
+    const unsigned long long size = nodes * words;
+    if (size == 0) return 0;
+    const unsigned int block_size = 256;
+    const unsigned int grid_size = static_cast<unsigned int>((size + block_size - 1) / block_size);
+    bb5_gather_nodes_kernel<<<grid_size, block_size, 0, bb5_cuda_stream()>>>(
+        static_cast<const unsigned int*>(source), static_cast<unsigned int*>(destination), table,
+        nodes, words);
+    return static_cast<int>(cudaGetLastError());
+}

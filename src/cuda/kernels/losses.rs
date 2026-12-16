@@ -39,6 +39,19 @@ unsafe extern "C" {
         nodes: u64,
         batch: f32,
     ) -> i32;
+    pub(crate) fn bb5_cross_entropy_f32(
+        y: *const f32,
+        y_stride: u64,
+        t: *const f32,
+        t_stride: u64,
+        dy: *mut f32,
+        dy_stride: u64,
+        frame_loss: *mut f64,
+        frames: u64,
+        nodes: u64,
+        batch: f32,
+        binary: i32,
+    ) -> i32;
     fn bb5_softmax_cross_entropy_f32(
         logits: *const f32,
         logits_stride: u64,

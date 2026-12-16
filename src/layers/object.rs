@@ -65,6 +65,10 @@ impl ObjectWriter {
         self.bytes(&value.to_le_bytes());
     }
 
+    pub fn f64(&mut self, value: f64) {
+        self.bytes(&value.to_le_bytes());
+    }
+
     pub fn bool(&mut self, value: bool) {
         self.data.push(value as u8);
     }
@@ -175,6 +179,13 @@ impl ObjectWriter {
         self.tensor_body(shape, 4, &data);
     }
 
+    /// `Tensor_<int8_t>::DumpObject`.
+    pub fn tensor_i8(&mut self, shape: &[usize], values: &[i8]) {
+        self.header("Tensor_int8");
+        let data: Vec<u8> = values.iter().map(|&v| v as u8).collect();
+        self.tensor_body(shape, 1, &data);
+    }
+
     /// `Tensor::DumpObject` of an FP32 tensor (the typed tensor without its
     /// own header follows the type code).
     pub fn tensor_any_f32(&mut self, shape: &[usize], values: &[f32]) {
@@ -255,6 +266,10 @@ impl<'a> ObjectReader<'a> {
 
     pub fn f32(&mut self) -> Result<f32, LayerError> {
         Ok(f32::from_le_bytes(self.array()?))
+    }
+
+    pub fn f64(&mut self) -> Result<f64, LayerError> {
+        Ok(f64::from_le_bytes(self.array()?))
     }
 
     pub fn bool(&mut self) -> Result<bool, LayerError> {
@@ -376,6 +391,13 @@ impl<'a> ObjectReader<'a> {
                 .map(|b| i32::from_le_bytes(*b))
                 .collect(),
         ))
+    }
+
+    /// `Tensor_<int8_t>::LoadObject`.
+    pub fn tensor_i8(&mut self) -> Result<(Vec<usize>, Vec<i8>), LayerError> {
+        self.expect_header(&["Tensor_int8"])?;
+        let (shape, data) = self.tensor_body(1)?;
+        Ok((shape, data.iter().map(|&b| b as i8).collect()))
     }
 
     /// `Tensor::LoadObject` holding FP32 values.
