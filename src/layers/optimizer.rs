@@ -6,60 +6,315 @@
 //                                ryufuchi@gmail.com
 // --------------------------------------------------------------------------
 
-//! Adam optimizer with BinaryBrain4's update rule.
+//! Optimizers with BinaryBrain4's update rules.
 //!
 //! ```text
-//! lr_t = lr * sqrt(1 - beta2^t) / (1 - beta1^t)
-//! m += (1 - beta1) * (g - m)
-//! v += (1 - beta2) * (g * g - v)
-//! p -= lr_t * m / (sqrt(v) + 1e-7)
+//! SGD:     p -= lr * g
+//! AdaGrad: h += g * g
+//!          p -= lr * g / (sqrt(h) + 1e-7)
+//! Adam:    lr_t = lr * sqrt(1 - beta2^t) / (1 - beta1^t)
+//!          m += (1 - beta1) * (g - m)
+//!          v += (1 - beta2) * (g * g - v)
+//!          p -= lr_t * m / (sqrt(v) + 1e-7)
 //! ```
 //!
-//! Like BinaryBrain4's `Optimizer::Update`, gradients are cleared after each
-//! update. Host parameters are updated on the CPU and device parameters
-//! (see [`Parameter::Device`]) with a CUDA kernel.
+//! Like BinaryBrain4's `Optimizer::Update`, [`update`](OptimizerAdam::update)
+//! is `step` followed by `zero_grad`. Host parameters are updated on the CPU
+//! and device parameters (see [`Parameter::Device`]) with CUDA kernels.
 
 use super::{Layer, LayerError, Parameter};
 
-/// Adam moments of one parameter array, kept where the parameter lives.
-enum Moments {
-    Host {
-        m: Vec<f32>,
-        v: Vec<f32>,
-    },
+/// Per-parameter state arrays (AdaGrad `h`, Adam `m` / `v`), kept where the
+/// parameter lives.
+enum Slots {
+    Host(Vec<Vec<f32>>),
     #[cfg(feature = "cuda")]
-    Device {
-        m: super::device::DeviceArray,
-        v: super::device::DeviceArray,
-        len: usize,
-    },
+    Device(Vec<super::device::DeviceArray>, usize),
 }
 
-impl Moments {
-    fn len(&self) -> usize {
+impl Slots {
+    fn zeros(count: usize, len: usize) -> Self {
+        Self::Host(vec![vec![0.0; len]; count])
+    }
+
+    fn len(&self) -> Option<usize> {
         match self {
-            Self::Host { m, .. } => m.len(),
+            Self::Host(slots) => slots.first().map(Vec::len),
             #[cfg(feature = "cuda")]
-            Self::Device { len, .. } => *len,
+            Self::Device(_, len) => Some(*len),
         }
     }
 
-    fn into_host(self) -> Result<(Vec<f32>, Vec<f32>), LayerError> {
+    #[cfg(feature = "cuda")]
+    fn move_to_host(&mut self) -> Result<(), LayerError> {
+        if let Self::Device(slots, len) = self {
+            let host = slots
+                .iter()
+                .map(|slot| slot.to_vec(*len))
+                .collect::<Result<_, _>>()?;
+            *self = Self::Host(host);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "cuda")]
+    fn move_to_device(&mut self, len: usize) -> Result<(), LayerError> {
+        if let Self::Host(slots) = self {
+            let device = slots
+                .iter()
+                .map(|slot| super::device::DeviceArray::from_slice(slot))
+                .collect::<Result<_, _>>()?;
+            *self = Self::Device(device, len);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Rule {
+    Sgd { lr: f32 },
+    AdaGrad { lr: f32 },
+    Adam { lr_t: f32, beta1: f32, beta2: f32 },
+}
+
+impl Rule {
+    fn slot_count(self) -> usize {
         match self {
-            Self::Host { m, v } => Ok((m, v)),
-            #[cfg(feature = "cuda")]
-            Self::Device { m, v, len } => Ok((m.to_vec(len)?, v.to_vec(len)?)),
+            Self::Sgd { .. } => 0,
+            Self::AdaGrad { .. } => 1,
+            Self::Adam { .. } => 2,
         }
     }
 }
 
+/// Visits every parameter of `model` with its state slots.
+fn apply(
+    slots: &mut Vec<Slots>,
+    model: &mut dyn Layer,
+    rule: Rule,
+    clear: bool,
+) -> Result<(), LayerError> {
+    let mut index = 0;
+    let mut result = Ok(());
+    model.visit_parameters(&mut |parameter| {
+        if result.is_ok() {
+            result = apply_one(slots, index, parameter, rule, clear);
+        }
+        index += 1;
+    });
+    result?;
+    model.after_update();
+    Ok(())
+}
+
+#[allow(irrefutable_let_patterns)] // only the host variant exists without CUDA
+fn apply_one(
+    slots: &mut Vec<Slots>,
+    index: usize,
+    parameter: Parameter<'_>,
+    rule: Rule,
+    clear: bool,
+) -> Result<(), LayerError> {
+    let len = parameter.len();
+    let count = rule.slot_count();
+    if slots.len() <= index {
+        slots.push(Slots::zeros(count, len));
+    }
+    if count > 0 && slots[index].len() != Some(len) {
+        slots[index] = Slots::zeros(count, len);
+    }
+    match parameter {
+        Parameter::Host { value, grad } => {
+            #[cfg(feature = "cuda")]
+            slots[index].move_to_host()?;
+            let Slots::Host(state) = &mut slots[index] else {
+                unreachable!("host slots were just installed");
+            };
+            match rule {
+                Rule::Sgd { lr } => {
+                    for (p, &g) in value.iter_mut().zip(grad.iter()) {
+                        *p -= lr * g;
+                    }
+                }
+                Rule::AdaGrad { lr } => {
+                    let h = &mut state[0];
+                    for i in 0..value.len() {
+                        let g = grad[i];
+                        h[i] += g * g;
+                        value[i] -= lr * g / (h[i].sqrt() + 1.0e-7);
+                    }
+                }
+                Rule::Adam { lr_t, beta1, beta2 } => {
+                    let (m, v) = state.split_at_mut(1);
+                    let (m, v) = (&mut m[0], &mut v[0]);
+                    for i in 0..value.len() {
+                        let g = grad[i];
+                        m[i] += (1.0 - beta1) * (g - m[i]);
+                        v[i] += (1.0 - beta2) * (g * g - v[i]);
+                        value[i] -= lr_t * m[i] / (v[i].sqrt() + 1.0e-7);
+                    }
+                }
+            }
+            if clear {
+                grad.fill(0.0);
+            }
+        }
+        #[cfg(feature = "cuda")]
+        Parameter::Device { value, grad, len } => {
+            slots[index].move_to_device(len)?;
+            let Slots::Device(state, _) = &slots[index] else {
+                unreachable!("device slots were just installed");
+            };
+            let (kind, lr, beta1, beta2) = match rule {
+                Rule::Sgd { lr } => (0, lr, 0.0, 0.0),
+                Rule::AdaGrad { lr } => (1, lr, 0.0, 0.0),
+                Rule::Adam { lr_t, beta1, beta2 } => (2, lr_t, beta1, beta2),
+            };
+            let s0 = match state.first() {
+                Some(slot) => slot.mut_ptr_keep()?,
+                None => std::ptr::null_mut(),
+            };
+            let s1 = match state.get(1) {
+                Some(slot) => slot.mut_ptr_keep()?,
+                None => std::ptr::null_mut(),
+            };
+            super::device::check(unsafe {
+                crate::cuda::kernels::lut::bb5_layers_optimizer_update(
+                    kind,
+                    value,
+                    grad,
+                    s0,
+                    s1,
+                    len as u64,
+                    lr,
+                    beta1,
+                    beta2,
+                    i32::from(clear),
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Clears every gradient of `model` (BinaryBrain4 `Optimizer::ZeroGrad`).
+pub fn zero_grad(model: &mut dyn Layer) -> Result<(), LayerError> {
+    let mut result = Ok(());
+    model.visit_parameters(&mut |parameter| {
+        if result.is_err() {
+            return;
+        }
+        match parameter {
+            Parameter::Host { grad, .. } => grad.fill(0.0),
+            #[cfg(feature = "cuda")]
+            Parameter::Device { grad, len, .. } => {
+                result = super::device::check(unsafe {
+                    crate::cuda::runtime::bb5_cuda_memset(grad.cast(), 0, (len * 4) as u64)
+                });
+            }
+        }
+    });
+    result
+}
+
+/// SGD optimizer (BinaryBrain4 `OptimizerSgd`): `p -= lr * g`.
+pub struct OptimizerSgd {
+    learning_rate: f32,
+    slots: Vec<Slots>,
+}
+
+impl Default for OptimizerSgd {
+    fn default() -> Self {
+        Self::new(0.001)
+    }
+}
+
+impl OptimizerSgd {
+    pub fn new(learning_rate: f32) -> Self {
+        Self {
+            learning_rate,
+            slots: Vec::new(),
+        }
+    }
+
+    pub fn learning_rate(&self) -> f32 {
+        self.learning_rate
+    }
+
+    pub fn set_learning_rate(&mut self, learning_rate: f32) {
+        self.learning_rate = learning_rate;
+    }
+
+    /// Applies the gradients to the parameters (`step`) without clearing them.
+    pub fn step(&mut self, model: &mut dyn Layer) -> Result<(), LayerError> {
+        let rule = Rule::Sgd {
+            lr: self.learning_rate,
+        };
+        apply(&mut self.slots, model, rule, false)
+    }
+
+    /// `step` followed by `zero_grad`.
+    pub fn update(&mut self, model: &mut dyn Layer) -> Result<(), LayerError> {
+        let rule = Rule::Sgd {
+            lr: self.learning_rate,
+        };
+        apply(&mut self.slots, model, rule, true)
+    }
+}
+
+/// AdaGrad optimizer (BinaryBrain4 `OptimizerAdaGrad`).
+pub struct OptimizerAdaGrad {
+    learning_rate: f32,
+    slots: Vec<Slots>,
+}
+
+impl Default for OptimizerAdaGrad {
+    fn default() -> Self {
+        Self::new(0.01)
+    }
+}
+
+impl OptimizerAdaGrad {
+    pub fn new(learning_rate: f32) -> Self {
+        Self {
+            learning_rate,
+            slots: Vec::new(),
+        }
+    }
+
+    pub fn learning_rate(&self) -> f32 {
+        self.learning_rate
+    }
+
+    pub fn set_learning_rate(&mut self, learning_rate: f32) {
+        self.learning_rate = learning_rate;
+    }
+
+    /// Applies the gradients to the parameters (`step`) without clearing them.
+    pub fn step(&mut self, model: &mut dyn Layer) -> Result<(), LayerError> {
+        let rule = Rule::AdaGrad {
+            lr: self.learning_rate,
+        };
+        apply(&mut self.slots, model, rule, false)
+    }
+
+    /// `step` followed by `zero_grad`.
+    pub fn update(&mut self, model: &mut dyn Layer) -> Result<(), LayerError> {
+        let rule = Rule::AdaGrad {
+            lr: self.learning_rate,
+        };
+        apply(&mut self.slots, model, rule, true)
+    }
+}
+
+/// Adam optimizer (BinaryBrain4 `OptimizerAdam`).
 pub struct OptimizerAdam {
     learning_rate: f32,
     beta1: f32,
     beta2: f32,
     b1: f32,
     b2: f32,
-    moments: Vec<Moments>,
+    slots: Vec<Slots>,
 }
 
 impl Default for OptimizerAdam {
@@ -76,7 +331,7 @@ impl OptimizerAdam {
             beta2,
             b1: beta1,
             b2: beta2,
-            moments: Vec::new(),
+            slots: Vec::new(),
         }
     }
 
@@ -88,99 +343,25 @@ impl OptimizerAdam {
         self.learning_rate = learning_rate;
     }
 
-    /// Updates every parameter of `model` and clears the gradients.
-    pub fn update(&mut self, model: &mut dyn Layer) -> Result<(), LayerError> {
-        let lr_t = self.learning_rate * (1.0 - self.b2).sqrt() / (1.0 - self.b1);
-        let (beta1, beta2) = (self.beta1, self.beta2);
-        let moments = &mut self.moments;
-        let mut index = 0;
-        let mut result = Ok(());
-        model.visit_parameters(&mut |parameter| {
-            if result.is_ok() {
-                result = update_one(moments, index, parameter, lr_t, beta1, beta2);
-            }
-            index += 1;
-        });
-        result?;
+    fn run(&mut self, model: &mut dyn Layer, clear: bool) -> Result<(), LayerError> {
+        let rule = Rule::Adam {
+            lr_t: self.learning_rate * (1.0 - self.b2).sqrt() / (1.0 - self.b1),
+            beta1: self.beta1,
+            beta2: self.beta2,
+        };
+        apply(&mut self.slots, model, rule, clear)?;
         self.b1 *= self.beta1;
         self.b2 *= self.beta2;
-        model.after_update();
         Ok(())
     }
-}
 
-#[allow(irrefutable_let_patterns)] // only the host variant exists without CUDA
-fn update_one(
-    moments: &mut Vec<Moments>,
-    index: usize,
-    parameter: Parameter<'_>,
-    lr_t: f32,
-    beta1: f32,
-    beta2: f32,
-) -> Result<(), LayerError> {
-    let len = parameter.len();
-    if moments.len() <= index {
-        moments.push(Moments::Host {
-            m: vec![0.0; len],
-            v: vec![0.0; len],
-        });
+    /// Applies the gradients to the parameters (`step`) without clearing them.
+    pub fn step(&mut self, model: &mut dyn Layer) -> Result<(), LayerError> {
+        self.run(model, false)
     }
-    if moments[index].len() != len {
-        moments[index] = Moments::Host {
-            m: vec![0.0; len],
-            v: vec![0.0; len],
-        };
+
+    /// Updates every parameter of `model` and clears the gradients.
+    pub fn update(&mut self, model: &mut dyn Layer) -> Result<(), LayerError> {
+        self.run(model, true)
     }
-    match parameter {
-        Parameter::Host { value, grad } => {
-            if !matches!(moments[index], Moments::Host { .. }) {
-                let previous = std::mem::replace(
-                    &mut moments[index],
-                    Moments::Host {
-                        m: Vec::new(),
-                        v: Vec::new(),
-                    },
-                );
-                let (m, v) = previous.into_host()?;
-                moments[index] = Moments::Host { m, v };
-            }
-            let Moments::Host { m, v } = &mut moments[index] else {
-                unreachable!("host moments were just installed");
-            };
-            for i in 0..value.len() {
-                let g = grad[i];
-                m[i] += (1.0 - beta1) * (g - m[i]);
-                v[i] += (1.0 - beta2) * (g * g - v[i]);
-                value[i] -= lr_t * m[i] / (v[i].sqrt() + 1.0e-7);
-            }
-            grad.fill(0.0);
-        }
-        #[cfg(feature = "cuda")]
-        Parameter::Device { value, grad, len } => {
-            use super::device::DeviceArray;
-            if let Moments::Host { m, v } = &moments[index] {
-                moments[index] = Moments::Device {
-                    m: DeviceArray::from_slice(m)?,
-                    v: DeviceArray::from_slice(v)?,
-                    len,
-                };
-            }
-            let Moments::Device { m, v, .. } = &moments[index] else {
-                unreachable!("device moments were just installed");
-            };
-            super::device::check(unsafe {
-                crate::cuda::kernels::lut::bb5_layers_adam_update(
-                    value,
-                    grad,
-                    m.mut_ptr_keep()?,
-                    v.mut_ptr_keep()?,
-                    len as u64,
-                    lr_t,
-                    beta1,
-                    beta2,
-                )
-            })?;
-        }
-    }
-    Ok(())
 }

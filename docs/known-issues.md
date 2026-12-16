@@ -1,7 +1,8 @@
 # BinaryBrain5 既知の制約
 
-- BinaryBrain4 の全モデル層・全 CUDA kernel はまだ移植されていない
-  （StochasticLut、Dropout など）。
+- BinaryBrain4 の全モデル層はまだ移植されていない（`BinaryDenseAffine`、
+  `DenseAffineQuantize`、`MaxLut` などと、MicroMlp など C++ 版のみの層。
+  [compatibility.md](compatibility.md)）。
 - Sigmoid、Softmax、AveragePooling は CPU 実装のみ。
 - BIT 型（`bin_dtype=BIT`）の LUT 層は、GPU では BIT のまま計算する。CPU では
   F32 に展開して計算するため、速度は F32 と変わらない。

@@ -608,3 +608,88 @@ def test_dense_affine_runs_without_cublas():
     assert results[0][0] == "False"
     if results[1][0] == "True":
         np.testing.assert_allclose(float(results[0][1]), float(results[1][1]), rtol=1e-5)
+
+
+def test_sgd_and_adagrad_optimizers():
+    for cls, lr in [(bb.OptimizerSgd, 0.1), (bb.OptimizerAdaGrad, 0.01), (bb.OptimizerAdam, 0.001)]:
+        layer = bb.DenseAffine([2], input_shape=[3])
+        w0 = np.asarray(layer.W()).copy()
+        optimizer = cls(learning_rate=lr)
+        assert isinstance(optimizer, bb.Optimizer)
+        optimizer.set_variables(layer.get_parameters(), layer.get_gradients())
+        x = fb([[1.0, 2.0, 3.0]])
+        layer.forward(x)
+        layer.backward(fb([[1.0, -1.0]]))
+        dw = np.asarray(layer.dW()).copy()
+        optimizer.step()
+        assert np.allclose(np.asarray(layer.dW()), dw), "step keeps the gradients"
+        optimizer.zero_grad()
+        assert np.all(np.asarray(layer.dW()) == 0)
+        if cls is bb.OptimizerSgd:
+            assert np.allclose(np.asarray(layer.W()), w0 - lr * dw, atol=1e-7)
+        elif cls is bb.OptimizerAdaGrad:
+            expected = w0 - lr * dw / (np.sqrt(dw * dw) + 1e-7)
+            assert np.allclose(np.asarray(layer.W()), expected, atol=1e-6)
+        optimizer.set_learning_rate(lr * 2)
+        assert np.isclose(optimizer.learning_rate, lr * 2)
+
+
+def test_cross_entropy_losses():
+    y = fb([[0.7, 0.2, 0.1], [0.1, 0.8, 0.1]])
+    t = fb([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+    loss = bb.LossCrossEntropy()
+    assert isinstance(loss, bb.LossFunction)
+    dy = loss.calculate(y, t).to_numpy()
+    assert np.isclose(loss.get(), -(np.log(0.7) + np.log(0.8)) / 2, atol=1e-6)
+    assert np.allclose(dy, [[-1 / 0.7 / 2, 0, 0], [0, -1 / 0.8 / 2, 0]], atol=1e-6)
+    loss = bb.LossBinaryCrossEntropy()
+    dy = loss.calculate(y, t).to_numpy()
+    expected = -(np.log(0.7) + np.log(0.8) * 2 + np.log(0.9) * 3) / 2
+    assert np.isclose(loss.get(), expected, atol=1e-6)
+    assert np.isclose(dy[0, 1], 1 / 0.8 / 2, atol=1e-6)
+    assert isinstance(bb.MetricsCategoricalAccuracy(), bb.Metrics)
+
+
+def test_utility_layers():
+    x = np.arange(24, dtype=np.float32).reshape(2, 12)
+    shuffle = bb.Shuffle(3, input_shape=[12])
+    y = shuffle(fb(x)).to_numpy()
+    assert y[0].tolist() == [0, 4, 8, 1, 5, 9, 2, 6, 10, 3, 7, 11]
+    assert np.array_equal(shuffle.backward(fb(y)).to_numpy(), x)
+
+    encode = bb.BitEncode(2, input_shape=[1, 2])
+    y = encode(fb([[[0.0, 1.0]], [[0.4, 0.7]]])).to_numpy()
+    # (int)(x * 3): 0, 3 / 1, 2 -> bit0 then bit1 along the depth
+    assert y.shape == (2, 2, 2)
+    assert y[:, 0].tolist() == [[0, 1], [1, 0]] and y[:, 1].tolist() == [[0, 1], [0, 1]]
+
+    dropout = bb.Dropout(rate=0.5, seed=2)
+    x = np.ones((4, 32), dtype=np.float32)
+    y = dropout(fb(x)).to_numpy()
+    assert set(np.unique(y)) <= {0.0, 1.0} and np.all(y == y[0])
+    assert np.allclose(dropout(fb(x), train=False).to_numpy(), 0.5)
+
+    error = bb.InsertBitError(1.0)
+    xb = np.array([[1.0, 0.0, 1.0]], dtype=np.float32)
+    assert error(fb(xb)).to_numpy().tolist() == [[0.0, 1.0, 0.0]]
+    assert error.backward(fb([[1.0, 2.0, 3.0]])).to_numpy().tolist() == [[-1.0, -2.0, -3.0]]
+    assert error(fb(xb), train=False).to_numpy().tolist() == xb.tolist()
+
+    concat = bb.Concatenate()
+    a = np.ones((2, 1, 2), dtype=np.float32)
+    b = np.zeros((2, 2, 2), dtype=np.float32)
+    y = concat([fb(a), fb(b)])
+    assert y.to_numpy().shape == (2, 3, 2)
+    da, db = concat.backward(y)
+    assert np.array_equal(da.to_numpy(), a) and np.array_equal(db.to_numpy(), b)
+    assert concat.set_input_shape_multi([[1, 2], [2, 2]]) == [3, 2]
+
+    for layer, fresh in [
+        (shuffle, bb.Shuffle(1)),
+        (encode, bb.BitEncode(1)),
+        (dropout, bb.Dropout()),
+        (error, bb.InsertBitError(0.0)),
+        (concat, bb.Concatenate()),
+    ]:
+        fresh.loads(layer.dumps())
+        assert fresh.dumps() == layer.dumps()

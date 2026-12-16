@@ -951,44 +951,208 @@ impl FrameBuffer {
         if size == 0 || end > self.node_size {
             return Err(TensorError::InvalidShape);
         }
-        let mut values = Vec::with_capacity(self.frame_size * size);
-        for frame in 0..self.frame_size {
-            for node in offset..end {
-                values.push(self.get(frame, node)?);
-            }
-        }
-        Self::from_values(
-            self.frame_size,
-            vec![size],
-            self.data_type,
-            values,
-            !self.is_device_available(),
-        )
+        let table: Vec<usize> = (offset..end).collect();
+        self.gather_nodes(&table, vec![size])
     }
 
     pub fn concatenate(&self, rhs: &Self) -> Result<Self, TensorError> {
-        if self.frame_size != rhs.frame_size || self.data_type != rhs.data_type {
+        Self::concat_nodes(&[self, rhs], vec![self.node_size + rhs.node_size])
+    }
+
+    /// Node gather (any data type): output node `k` is node `table[k]` of
+    /// `self`. The output has the same frame size and data type.
+    pub fn gather_nodes(
+        &self,
+        table: &[usize],
+        node_shape: Vec<usize>,
+    ) -> Result<Self, TensorError> {
+        let size = node_shape.iter().product::<usize>();
+        if size != table.len() || table.iter().any(|&node| node >= self.node_size) {
+            return Err(TensorError::InvalidShape);
+        }
+        let output = Self::new(
+            self.frame_size,
+            node_shape,
+            self.data_type,
+            !self.is_device_available(),
+        )?;
+        output.copy_nodes_from(0, self, Some(table), true)?;
+        Ok(output)
+    }
+
+    /// Concatenates the nodes of `parts` (same frame size and data type)
+    /// into a buffer of `node_shape`.
+    pub fn concat_nodes(parts: &[&Self], node_shape: Vec<usize>) -> Result<Self, TensorError> {
+        let first = parts.first().ok_or(TensorError::InvalidShape)?;
+        let total: usize = parts.iter().map(|part| part.node_size).sum();
+        if parts
+            .iter()
+            .any(|part| part.frame_size != first.frame_size || part.data_type != first.data_type)
+            || node_shape.iter().product::<usize>() != total
+        {
             return Err(TensorError::ShapeMismatch {
-                lhs: self.node_shape.clone(),
-                rhs: rhs.node_shape.clone(),
+                lhs: first.node_shape.clone(),
+                rhs: node_shape,
             });
         }
-        let mut values = Vec::with_capacity(self.frame_size * (self.node_size + rhs.node_size));
-        for frame in 0..self.frame_size {
-            for node in 0..self.node_size {
-                values.push(self.get(frame, node)?);
+        let host_only = !parts.iter().any(|part| part.is_device_available());
+        let output = Self::new(first.frame_size, node_shape, first.data_type, host_only)?;
+        let mut offset = 0;
+        for (index, part) in parts.iter().enumerate() {
+            output.copy_nodes_from(offset, part, None, index == 0)?;
+            offset += part.node_size;
+        }
+        Ok(output)
+    }
+
+    /// A zero-filled frame buffer (any data type), on the device unless
+    /// `host_only`.
+    pub fn zeros(
+        frame_size: usize,
+        node_shape: Vec<usize>,
+        data_type: DType,
+        host_only: bool,
+    ) -> Result<Self, TensorError> {
+        let buffer = Self::new(frame_size, node_shape, data_type, host_only)?;
+        #[cfg(feature = "cuda")]
+        if buffer.is_device_available() {
+            let mut guard = buffer.storage.memory.lock_device(true)?;
+            let bytes = buffer.node_size * buffer.frame_stride;
+            // SAFETY: the device buffer holds `bytes` bytes.
+            let code = unsafe {
+                crate::cuda::runtime::bb5_cuda_memset(guard.as_mut_ptr().cast(), 0, bytes as u64)
+            };
+            if code != 0 {
+                return Err(TensorError::Cuda { code });
             }
-            for node in 0..rhs.node_size {
-                values.push(rhs.get(frame, node)?);
+            drop(guard);
+            return Ok(buffer);
+        }
+        buffer.storage.memory.lock(true)?.fill(0);
+        Ok(buffer)
+    }
+
+    /// Keeps node `n` where `mask[n]`, zeroes the others (any data type).
+    pub fn mask_nodes(&self, mask: &[bool]) -> Result<Self, TensorError> {
+        if mask.len() != self.node_size {
+            return Err(TensorError::InvalidShape);
+        }
+        let output = Self::new(
+            self.frame_size,
+            self.node_shape.clone(),
+            self.data_type,
+            !self.is_device_available(),
+        )?;
+        let stride = self.frame_stride;
+        #[cfg(feature = "cuda")]
+        if self.is_device_available() {
+            let mask_memory = crate::memory::Memory::new(mask.len(), false)?;
+            {
+                let mut guard = mask_memory.lock(true)?;
+                for (byte, &keep) in guard.iter_mut().zip(mask) {
+                    *byte = u8::from(keep);
+                }
+            }
+            let mask_guard = mask_memory.lock_device_const()?;
+            let src = self.storage.memory.lock_device_const()?;
+            let mut dst = output.storage.memory.lock_device(true)?;
+            // SAFETY: device buffers of `node_size * stride` bytes and a
+            // mask of `node_size` bytes.
+            let code = unsafe {
+                crate::cuda::kernels::utility::bb5_mask_nodes(
+                    src.as_ptr().cast(),
+                    dst.as_mut_ptr().cast(),
+                    mask_guard.as_ptr(),
+                    self.node_size as u64,
+                    (stride / 4) as u64,
+                )
+            };
+            if code != 0 {
+                return Err(TensorError::Cuda { code });
+            }
+            drop(dst);
+            return Ok(output);
+        }
+        let src = self.storage.memory.lock_const()?;
+        let mut dst = output.storage.memory.lock(true)?;
+        for (node, &keep) in mask.iter().enumerate() {
+            let range = node * stride..(node + 1) * stride;
+            if keep {
+                dst[range.clone()].copy_from_slice(&src[range]);
+            } else {
+                dst[range].fill(0);
             }
         }
-        Self::from_values(
-            self.frame_size,
-            vec![self.node_size + rhs.node_size],
-            self.data_type,
-            values,
-            !(self.is_device_available() || rhs.is_device_available()),
-        )
+        drop(dst);
+        Ok(output)
+    }
+
+    /// Copies nodes of `source` (`table`, or all nodes in order) to the
+    /// nodes from `offset` of `self`. Both have the same frame layout.
+    /// `overwrite`: the other nodes of `self` need not be kept.
+    fn copy_nodes_from(
+        &self,
+        offset: usize,
+        source: &Self,
+        table: Option<&[usize]>,
+        overwrite: bool,
+    ) -> Result<(), TensorError> {
+        let stride = self.frame_stride;
+        let count = table.map_or(source.node_size, <[usize]>::len);
+        if source.frame_stride != stride
+            || source.data_type != self.data_type
+            || offset + count > self.node_size
+        {
+            return Err(TensorError::InvalidShape);
+        }
+        #[cfg(feature = "cuda")]
+        if self.is_device_available() && source.is_device_available() {
+            let table_memory = match table {
+                Some(table) => {
+                    let memory = crate::memory::Memory::new(table.len().max(1) * 8, false)?;
+                    {
+                        let mut guard = memory.lock(true)?;
+                        for (chunk, &node) in guard.as_chunks_mut::<8>().0.iter_mut().zip(table) {
+                            *chunk = (node as u64).to_le_bytes();
+                        }
+                    }
+                    Some(memory)
+                }
+                None => None,
+            };
+            let table_guard = match &table_memory {
+                Some(memory) => Some(memory.lock_device_const()?),
+                None => None,
+            };
+            let table_ptr = table_guard
+                .as_ref()
+                .map_or(std::ptr::null(), |guard| guard.as_ptr().cast::<u64>());
+            let src = source.storage.memory.lock_device_const()?;
+            let mut dst = self.storage.memory.lock_device(overwrite)?;
+            // SAFETY: device buffers of `node_size * stride` bytes; the table
+            // indices were checked by the callers.
+            let code = unsafe {
+                cuda_ops::gather_nodes(
+                    src.as_ptr().cast(),
+                    dst.as_mut_ptr().add(offset * stride).cast(),
+                    table_ptr,
+                    count,
+                    stride / 4,
+                )
+            };
+            if code != 0 {
+                return Err(TensorError::Cuda { code });
+            }
+            return Ok(());
+        }
+        let src = source.storage.memory.lock_const()?;
+        let mut dst = self.storage.memory.lock(overwrite)?;
+        for k in 0..count {
+            let from = table.map_or(k, |table| table[k]);
+            dst[(offset + k) * stride..(offset + k + 1) * stride]
+                .copy_from_slice(&src[from * stride..(from + 1) * stride]);
+        }
+        Ok(())
     }
 
     pub fn to_bytes(&self) -> Result<Vec<u8>, TensorError> {

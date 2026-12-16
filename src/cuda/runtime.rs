@@ -38,12 +38,15 @@ unsafe extern "C" {
     pub fn bb5_cuda_set_device(device: i32) -> i32;
     pub fn bb5_cuda_device_properties(device: i32, text: *mut u8, size: i32) -> i32;
     pub fn bb5_cuda_driver_version(version: *mut i32) -> i32;
+    #[cfg_attr(not(feature = "python"), allow(dead_code))]
     pub fn bb5_cublas_add_search_dir(dir: *const std::ffi::c_char) -> i32;
     pub fn bb5_cublas_available() -> i32;
 }
 
 /// Adds a directory searched first for `libcublas.so.13` (cuBLAS is opened
-/// at the first GEMM; afterwards this has no effect).
+/// at the first GEMM; afterwards this has no effect). Used by the Python
+/// module for the pip `nvidia-cublas` package.
+#[cfg_attr(not(feature = "python"), allow(dead_code))]
 pub fn add_cublas_search_dir(dir: &std::path::Path) {
     use std::os::unix::ffi::OsStrExt;
     if let Ok(dir) = std::ffi::CString::new(dir.as_os_str().as_bytes()) {

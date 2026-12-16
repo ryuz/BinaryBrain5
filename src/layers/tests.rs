@@ -447,6 +447,65 @@ fn adam_matches_binarybrain4_update_and_clears_gradients() {
     assert!(layer.dw().unwrap().iter().all(|&g| g == 0.0));
 }
 
+fn small_real_lut() -> DifferentiableLut {
+    let mut layer = DifferentiableLut::new(vec![1])
+        .unwrap()
+        .with_n(2)
+        .unwrap()
+        .with_batch_norm(false)
+        .with_binarize(false);
+    layer.set_input_shape(&[2]).unwrap();
+    layer.set_w(&[0.5; 4]).unwrap();
+    layer
+}
+
+fn lut_gradient(layer: &mut DifferentiableLut, dy: f32) -> Vec<f32> {
+    layer.forward(&buffer(1, &[2], &[1.0, 0.0]), true).unwrap();
+    layer.backward(&buffer(1, &[1], &[dy])).unwrap();
+    layer.dw().unwrap()
+}
+
+#[test]
+fn sgd_and_adagrad_match_binarybrain4_update() {
+    // SGD: p -= lr * g (two steps, gradients cleared by update).
+    let mut layer = small_real_lut();
+    let mut sgd = OptimizerSgd::new(0.1);
+    let mut expected = vec![0.5f32; 4];
+    for dy in [1.0f32, -0.5] {
+        let grads = lut_gradient(&mut layer, dy);
+        sgd.update(&mut layer).unwrap();
+        for (e, g) in expected.iter_mut().zip(&grads) {
+            *e -= 0.1 * g;
+        }
+        assert_close("sgd", &layer.w().unwrap(), &expected, 1.0e-7);
+        assert!(layer.dw().unwrap().iter().all(|&g| g == 0.0));
+    }
+
+    // AdaGrad: h += g^2; p -= lr * g / (sqrt(h) + 1e-7).
+    let mut layer = small_real_lut();
+    let mut adagrad = OptimizerAdaGrad::new(0.01);
+    let mut expected = vec![0.5f32; 4];
+    let mut h = vec![0.0f32; 4];
+    for dy in [1.0f32, -0.5, 2.0] {
+        let grads = lut_gradient(&mut layer, dy);
+        adagrad.update(&mut layer).unwrap();
+        for i in 0..4 {
+            h[i] += grads[i] * grads[i];
+            expected[i] -= 0.01 * grads[i] / (h[i].sqrt() + 1.0e-7);
+        }
+        assert_close("adagrad", &layer.w().unwrap(), &expected, 1.0e-7);
+    }
+
+    // step() keeps the gradients; zero_grad() clears them.
+    let mut layer = small_real_lut();
+    let grads = lut_gradient(&mut layer, 1.0);
+    let mut sgd = OptimizerSgd::new(0.1);
+    sgd.step(&mut layer).unwrap();
+    assert_eq!(layer.dw().unwrap(), grads);
+    zero_grad(&mut layer).unwrap();
+    assert!(layer.dw().unwrap().iter().all(|&g| g == 0.0));
+}
+
 #[test]
 fn fp32_convolution_with_dense_affine_matches_reference() {
     // BinaryBrain4's FP32 CNN: Convolution2d(DenseAffine).
@@ -567,6 +626,71 @@ fn cuda_fp32_cnn_training_matches_cpu() {
         assert_close(&format!("step {step}: y"), &gpu.0, &cpu.0, 1.0e-4);
         assert_close(&format!("step {step}: dx"), &gpu.1, &cpu.1, 1.0e-4);
         assert_close(&format!("step {step}: params"), &gpu.2, &cpu.2, 1.0e-4);
+    }
+}
+
+/// SGD / AdaGrad / Adam with `step` + `zero_grad`: GPU updates match the CPU.
+#[cfg(feature = "cuda")]
+#[test]
+fn cuda_optimizers_match_cpu() {
+    if !crate::memory::Memory::new(4, false)
+        .unwrap()
+        .is_device_available()
+    {
+        eprintln!("CUDA device not available; skipped");
+        return;
+    }
+    let (frames, shape) = (16usize, [1usize, 12, 12]);
+    for kind in 0..3 {
+        let mut nets = [small_fp32_cnn(), small_fp32_cnn()];
+        let mut sgd = [OptimizerSgd::new(0.01), OptimizerSgd::new(0.01)];
+        let mut adagrad = [OptimizerAdaGrad::new(0.01), OptimizerAdaGrad::new(0.01)];
+        let mut adam = [OptimizerAdam::default(), OptimizerAdam::default()];
+        let mut rng = Lcg(11);
+        for step in 0..4 {
+            let x: Vec<f64> = (0..frames * 144).map(|_| rng.next() as f64).collect();
+            let dy: Vec<f64> = (0..frames * 10)
+                .map(|_| (rng.next() - 0.5) as f64)
+                .collect();
+            let mut results = Vec::new();
+            for (device, net) in nets.iter_mut().enumerate() {
+                let host_only = device == 0;
+                let input = FrameBuffer::from_values(
+                    frames,
+                    shape.to_vec(),
+                    DType::F32,
+                    x.clone(),
+                    host_only,
+                )
+                .unwrap();
+                let grad =
+                    FrameBuffer::from_values(frames, vec![10], DType::F32, dy.clone(), host_only)
+                        .unwrap();
+                net.forward(&input, true).unwrap();
+                net.backward(&grad).unwrap();
+                match kind {
+                    0 => sgd[device].step(net).unwrap(),
+                    1 => adagrad[device].step(net).unwrap(),
+                    _ => adam[device].step(net).unwrap(),
+                }
+                zero_grad(net).unwrap();
+                let mut params = Vec::new();
+                let mut grads = Vec::new();
+                net.visit_parameters(&mut |p| {
+                    let (v, g) = p.to_host().unwrap();
+                    params.extend(v);
+                    grads.extend(g);
+                });
+                assert!(grads.iter().all(|&g| g == 0.0));
+                results.push(params);
+            }
+            assert_close(
+                &format!("optimizer {kind} step {step}"),
+                &results[1],
+                &results[0],
+                1.0e-4,
+            );
+        }
     }
 }
 
