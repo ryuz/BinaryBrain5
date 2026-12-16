@@ -411,7 +411,7 @@ layer_methods!(PyDifferentiableLut {
         connection="random",
         batch_norm=true,
         binarize=true,
-        momentum=0.0,
+        momentum=0.9,
         gamma=0.3,
         beta=0.5,
         N=6,

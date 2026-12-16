@@ -18,7 +18,7 @@ BinaryBrain5 の層は、BinaryBrain4 と同じモデルインターフェース
 
 | 層 | BinaryBrain4 での対応 | 仕様 |
 |---|---|---|
-| `DifferentiableLut` | `DifferentiableLutN<6>` | 確率的 LUT + BatchNorm + 2 値化。`connection` は `random`（既定）・`serial`・`depthwise`（`[C, H, W]` の同じチャネル内からランダム）・`pointwise`（同じ画素位置のチャネルからランダム）。`binarize=False`（または `send_command("binary false")`）の非 2 値モードは、入力を `[0, 1]` に切り詰めた確率として計算する確率的 LUT（CPU/CUDA）。`send_command("lut_binarize true")` で LUT テーブルを `W > 0.5` の 0/1 として使う（両モード）。既定値は Python 版と同じ（`connection='random'`, `batch_norm=True`, `momentum=0.0`, `gamma=0.3`, `beta=0.5`, `seed=1`, `N=6`） |
+| `DifferentiableLut` | `DifferentiableLutN<6>` | 確率的 LUT + BatchNorm + 2 値化。`connection` は `random`（既定）・`serial`・`depthwise`（`[C, H, W]` の同じチャネル内からランダム）・`pointwise`（同じ画素位置のチャネルからランダム）。`binarize=False`（または `send_command("binary false")`）の非 2 値モードは、入力を `[0, 1]` に切り詰めた確率として計算する確率的 LUT（CPU/CUDA）。`send_command("lut_binarize true")` で LUT テーブルを `W > 0.5` の 0/1 として使う（両モード）。既定値は Python 版と同じ（`connection='random'`, `batch_norm=True`, `momentum=0.9`, `gamma=0.3`, `beta=0.5`, `seed=1`, `N=6`） |
 | `AverageLut` | `AverageLut` | 2 値化時は厳密な多数決（同数は 0。BIT 型と同じ）。`binarize=False` では平均（`binarize_input=True` なら入力を `> 0.5` で 2 値化してから平均）。backward は `dy/N` |
 | `RealToBinary` | `RealToBinary` | 変調フレーム `f` は `(x - f/M)*M > 0.5`（= `x > (f+0.5)/M`）。`input_range_lo/hi` 対応。`depth_modulation_size=D` では入力チャネル `c` を `c*D+d` の `D` チャネルに広げ、先に `(x - d/D)*D` で変調する（BinaryBrain4 と同じ演算順）。backward は変調した全フレーム・チャネルの勾配の和 |
 | `BinaryToReal` | `BinaryToReal` | `M` フレームの平均。`depth_integration_size=D`（出力形状は入力の `shape[0] / D`）または `output_shape` を指定すると、出力ノード `o` は入力ノード `o + k·出力ノード数` もまとめて平均する（BinaryBrain4 と同じ）。backward は平均した数で割った `dy` を各入力に返す |
@@ -302,9 +302,9 @@ W を同期せずに学習を続けると、浮動小数の丸め差（1e-5 程�
 train loss 1.5585 → 1.5039、1 エポックの学習時間 159〜173 s
 （BinaryBrain4 は約 219 s）。
 最良 0.968、最終 0.960。Ver4 ノートブックの記録（最良 0.971、最終 0.969）と同水準。
-エポックごとのばらつき（±0.006 程度）は、Python 既定の `momentum=0.0` により
+エポックごとのばらつき（±0.006 程度）は、当時の Python 既定の `momentum=0.0` により
 推論用 BN 統計が最後のミニバッチだけで決まるためで、Ver4 の .py 実行ログ
-（0.925〜0.957）と同じ性質。
+（0.925〜0.957）と同じ性質（既定値は binarybrain4-issues.md の 9 を直して 0.9 にした）。
 
 ## 性能（MNIST LUT-CNN、ミニバッチ 64、RTX PRO 2000 Blackwell）
 

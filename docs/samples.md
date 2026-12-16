@@ -94,8 +94,9 @@ BinaryBrain5 は 0.396）。BinaryBrain5 で 6 エポック続けても 0.37〜0
 Dense のまま残す `--lut-layers 29` を使うのがよい。
 
 精度はどのサンプルも BinaryBrain4 と同水準。LUT ネットワークのエポックごとの
-ばらつきは、Python 既定の `momentum=0.0` で推論用 BN 統計が最後のミニバッチ
-だけで決まるためで、BinaryBrain4 でも同じように揺れる。
+ばらつきは、当時の Python 既定の `momentum=0.0` で推論用 BN 統計が最後のミニバッチ
+だけで決まるためで、BinaryBrain4 でも同じように揺れる（以下の記録はこの既定値での
+もの。既定値は binarybrain4-issues.md の 9 を直して 0.9 にした）。
 
 ### CIFAR-10（ミニバッチ 32、8 エポック）
 

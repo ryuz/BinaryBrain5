@@ -112,7 +112,8 @@ enum SavedPatterns {
 impl DifferentiableLut {
     /// Creates a 6-input LUT layer with BinaryBrain4's Python defaults:
     /// random connection, batch normalization, binary output,
-    /// `momentum = 0.0`, `gamma = 0.3`, `beta = 0.5`, `seed = 1`.
+    /// `momentum = 0.9` (the fixed BinaryBrain4; it was `0.0` before),
+    /// `gamma = 0.3`, `beta = 0.5`, `seed = 1`.
     pub fn new(output_shape: Vec<usize>) -> Result<Self, LayerError> {
         if output_shape.is_empty() || output_shape.contains(&0) {
             return Err(LayerError::InvalidParameter(
@@ -128,7 +129,7 @@ impl DifferentiableLut {
             binary_mode: true,
             lut_binarize: false,
             parameter_lock: false,
-            momentum: 0.0,
+            momentum: 0.9,
             gamma: 0.3,
             beta: 0.5,
             unbinarize_bias: 0.25,
