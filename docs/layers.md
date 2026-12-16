@@ -24,6 +24,8 @@ BinaryBrain5 の層は、BinaryBrain4 と同じモデルインターフェース
 | `BinaryToReal` | `BinaryToReal` | `M` フレームの平均。backward は `dy/M` |
 | `StochasticMaxPooling` | `StochasticMaxPooling2x2` / `StochasticMaxPooling` | 確率の OR（`y = 1 - Π(1 - x)`）。重なりなし窓、出力サイズは切り上げ。backward は `dy * Π_{j≠i}(1 - x_j)`。積の順序と精度は BinaryBrain4 の CUDA 版と同じ（2x2 は完全一致）。2x2 以外の窓、奇数サイズの端も正しく計算する（BinaryBrain4 の不具合 17・18） |
 | `Reduce` | `Reduce` | 多重化された出力を平均で折り返す（`y[o] = Σ_i x[o + i·出力数] / 倍率`）。`integration_size` 指定にも対応 |
+| `MaxLut` | `MaxLut` | `N` 入力の最大値（2 値入力では OR）。`binarize=True` で出力を `> 0.5` で 2 値化、`binarize_input=True` で入力を先に 2 値化。backward は最大値を持つ最初の入力に `dy` を返す。LUT テーブルは OR。コマンド `binary`、`binarize_input`、`binarize_output` |
+| `DifferentiableLutBlock` | `DifferentiableLutBlock` | `Sequential` の派生クラス（Python）。`depth` 段の LUT を 6 倍ずつ広げて並べる（最後の段が `AverageLut`、それ以外は `DifferentiableLut`。先頭の段だけ `random` 接続）。各段の名前は `name_段番号`。BinaryBrain4 と違い、引数の `output_shape` を書き換えない（binarybrain4-issues.md の 34） |
 | `BinaryLut` | `BinaryLutN` | 推論用の 2 値 LUT。学習済み `DifferentiableLut` / `AverageLut` からテーブルを取り込む（[fpga.md](fpga.md)） |
 
 ### 汎用の層・コンテナ
@@ -37,6 +39,8 @@ BinaryBrain5 の層は、BinaryBrain4 と同じモデルインターフェース
 | `OptimizerAdam` | `OptimizerAdam` | `lr_t = lr*sqrt(1-β2^t)/(1-β1^t)`、`p -= lr_t*m/(sqrt(v)+1e-7)`。`update()` は更新後に勾配をクリア（`step()` + `zero_grad()`）。host のパラメータは CPU で、device のパラメータは CUDA カーネルで更新 |
 | `OptimizerSgd` | `OptimizerSgd` | `p -= lr*g`（既定 `learning_rate=0.001`） |
 | `OptimizerAdaGrad` | `OptimizerAdaGrad` | `h += g*g`、`p -= lr*g/(sqrt(h)+1e-7)`（既定 `learning_rate=0.01`） |
+| `ConvolutionIm2Col` | `ConvolutionIm2Col` | `Convolution2d` の前半を単体で使う層。`[c, h, w]` のフレームを、出力画素ごとに 1 フレームの `[c, fh, fw]` に展開する。引数は `Convolution2d` と同じ（`filter_size`、`stride`、`padding`、`border_mode`、`border_value`）。`get_filter_size()` などで設定を読める |
+| `ConvolutionCol2Im` | `ConvolutionCol2Im` | `ConvolutionIm2Col` の逆。`output_size=(h, w)` 画素分のフレームを 1 フレームの `[c, h, w]` にまとめる |
 | `Dropout` | `Dropout` | 学習時はノードごとに確率 `rate` で 0 にする（ミニバッチの全フレームで同じマスク。BinaryBrain4 と同じ）。推論時は `1 - rate` 倍（BIT 入力はそのまま）。backward は同じマスクを掛ける |
 | `Shuffle` | `Shuffle` | ノードを `shuffle_unit` 個のグループに分けて交互に並べる（`y[i*unit + j] = x[j*(n/unit) + i]`）。型を問わない |
 | `BitEncode` | `BitEncode` | `[0, 1]` の実数を `(int)(x*(2^bit_size-1))` の `bit_size` ビットにし、ビット `b` をノード `b*n + node` に出す（先頭軸が `bit_size` 倍）。`bin_dtype=BIT` で BIT 出力。勾配は 0 |
@@ -48,6 +52,7 @@ BinaryBrain5 の層は、BinaryBrain4 と同じモデルインターフェース
 | 層 | BinaryBrain4 での対応 | 仕様 |
 |---|---|---|
 | `DenseAffine` | `DenseAffine` | `y = Wx + b`。入力サイズは `set_input_shape`（または最初の forward）で決まり、そこで初期化。`initializer` は BinaryBrain4 と同じ（既定は `±sqrt(1/入力数)` の一様分布、`he`・`xavier`・`normal`・`uniform`） |
+| `DepthwiseDenseAffine` | `DepthwiseDenseAffine` | 量子化しない `DepthwiseDenseAffineQuantize`（`W()`、`b()`、`dW()`、`db()` は同じ形）。保存形式は BinaryBrain4 の `DepthwiseDenseAffine_fp32` |
 | `DepthwiseDenseAffineQuantize` | `DepthwiseDenseAffineQuantize` | 入力と出力のノードを `depth` 個のグループに分け、グループごとに `y = bQ + WQ·xQ`。`WQ`・`bQ` は `weight_bits` ビット（刻み `weight_scale`）、`xQ` は `input_bits` ビットに符号付き量子化（`clamp` のあと `floor(v / scale + 0.5)·scale`）。backward は量子化をそのまま通す（`dx` は `WQ`、`dW` は `xQ` で計算）。`depth` は `depth_size`、`input_point_size`、`output_shape[0]` の順に決まる。`W()`、`b()`、`dW()`、`db()`、`WQ()`、`bQ()` は `(depth, 出力点数, 入力点数)` / `(depth, 出力点数)` の numpy 配列。`output_bits` は BinaryBrain4 と同じく保存するだけで使わない。コマンド `quantize`。CPU/CUDA。保存形式は BinaryBrain4 と同一 |
 | `ReLU` / `Sigmoid` / `Softmax` | 同名 | 要素ごとの活性化（Softmax はノード方向）。`ReLU` は BinaryBrain4 と同じく `bin_dtype=BIT`（常に 2 値）または `send_command("binary true")` で `Binarize`（`x > 0`、FP32 型は `±1`、BIT 型は 0/1。backward は `[-1, 1]` の hard-tanh）になる |
 | `AveragePooling` | `AveragePooling` | 重なりなし窓、出力サイズは切り上げ |
@@ -130,7 +135,7 @@ BinaryBrain4 の FP32 型の 2 値表現（`-1` / `+1`）は使わない（理�
 |---|---|---|
 | `parameter_lock true/false` | DifferentiableLut、DenseAffine、BatchNormalization | パラメータを optimizer に渡さない。BatchNormalization は forward を推論モードにし、backward を `dy * gamma / sqrt(running_var + 1e-7)` とする。DifferentiableLut は backward の BN 部分で `running_mean` と `1 / sqrt(running_var + 1e-7)` を使う |
 | `switch_model name` | Switcher | 現在のモデルを切り替える |
-| `binary true/false` | DifferentiableLut（BIT 型以外）、AverageLut、ReLU（BIT 型以外） | 2 値モードの切り替え |
+| `binary true/false` | DifferentiableLut（BIT 型以外）、AverageLut、MaxLut、ReLU（BIT 型以外） | 2 値モードの切り替え |
 | `lut_binarize true/false` | DifferentiableLut | LUT テーブルを 0/1 にして使う |
 | `batch_norm`、`momentum` | DifferentiableLut | 設定の変更 |
 

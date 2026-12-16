@@ -693,3 +693,43 @@ def test_utility_layers():
     ]:
         fresh.loads(layer.dumps())
         assert fresh.dumps() == layer.dumps()
+
+
+def test_max_lut_im2col_col2im_and_lut_block(tmp_path):
+    rng = np.random.default_rng(3)
+    x = (rng.random((20, 36)) > 0.7).astype(np.float32)
+    layer = bb.MaxLut([6], connection='random', input_shape=[36])
+    y = layer.forward(bb.FrameBuffer.from_numpy(x)).to_numpy()
+    conn = np.array(layer.get_connection_list())
+    np.testing.assert_array_equal(y, x[:, conn].max(axis=2))
+    assert all(row[0] is False and all(row[1:]) for row in layer.get_lut_table_list())
+    dx = layer.backward(bb.FrameBuffer.from_numpy(np.ones_like(y))).to_numpy()
+    assert dx.sum() == y.size
+    other = bb.MaxLut([6])
+    other.loads(layer.dumps())
+    np.testing.assert_array_equal(other.forward(bb.FrameBuffer.from_numpy(x)).to_numpy(), y)
+
+    img = rng.random((2, 3, 5, 6)).astype(np.float32)
+    im2col = bb.ConvolutionIm2Col((3, 3), padding='same', border_mode='constant')
+    col = im2col.forward(bb.FrameBuffer.from_numpy(img))
+    assert im2col.get_border_mode() == 'constant' and im2col.get_padding() == 'same'
+    assert col.to_numpy().shape == (2 * 5 * 6, 3, 3, 3)
+    col2im = bb.ConvolutionCol2Im((5, 6))
+    centre = bb.FrameBuffer.from_numpy(col.to_numpy()[:, :, 1, 1].copy())
+    np.testing.assert_array_equal(col2im.forward(centre).to_numpy(), img)
+
+    dense = bb.DepthwiseDenseAffine([6], depth_size=3, input_shape=[12])
+    w, b = np.asarray(dense.W()), np.asarray(dense.b())
+    assert w.shape == (3, 2, 4) and b.shape == (3, 2)
+    xr = rng.random((4, 12)).astype(np.float32)
+    expected = np.einsum('doi,fdi->fdo', w, xr.reshape(4, 3, 4)) + b
+    np.testing.assert_allclose(dense.forward(bb.FrameBuffer.from_numpy(xr)).to_numpy(),
+                               expected.reshape(4, 6), rtol=1e-5, atol=1e-6)
+
+    block = bb.DifferentiableLutBlock([10], 3, name='blk')
+    block.set_input_shape([360])
+    assert [layer.get_name() for layer in block.layers] == ['blk_2', 'blk_1', 'blk_0']
+    assert isinstance(block, bb.Sequential) and block.get_output_shape() == [10]
+    other = bb.DifferentiableLutBlock([10], 3)
+    other.loads(block.dumps())
+    assert other.dumps() == block.dumps()

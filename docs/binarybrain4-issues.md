@@ -289,3 +289,37 @@ BinaryBrain5 は host では memcpy、device では CUDA でコピーする。
 `train` なしで呼ぶため、常に学習モード（`train=True`）になる。
 
 BinaryBrain5 の `Concatenate.forward` は `train` を渡す。
+
+### 31. `MaxLut` の `binarize` / `binarize_input` が効かない
+
+`MaxLut(create_t)` のコンストラクタは `create.binarize_input` と
+`create.binarize_output` をメンバに写さない。そのため Python の
+`MaxLut(..., binarize=..., binarize_input=...)` は指定しても既定値
+（`binarize_input=false`、`binarize_output=true`）のままになる。コマンド
+`binarize_input` / `binarize_output` で切り替えたときだけ効く。
+
+BinaryBrain5 はコンストラクタの引数をそのまま使う。
+
+### 32. `MaxLut::GetLutTable` が多数決を返す
+
+`GetLutTable` は `AverageLut` からコピーされたままで、入力のうち 1 の数が過半数の
+ときに 1 を返す。`MaxLut` の forward（BIT 型は OR）とは違う関数になるので、
+Verilog / HLS に出力した LUT が学習時の動作と一致しない。
+
+BinaryBrain5 は OR（入力のどれかが 1 なら 1）を返す。
+
+### 33. `MaxLut` の CPU 版 forward が最大値の初期値に `-1` を使う
+
+CPU 版は最大値の初期値を `BB_BINARY_LO`（`-1`）とする。GPU 版は float の最小値を
+使う。そのため全入力が `-1` 未満のとき、CPU 版だけ `-1` を返す。また CPU 版は
+`binarize_input` を見ない。
+
+BinaryBrain5 は CPU・GPU とも float の最小値から始め、`binarize_input` を使う
+（2 値は BinaryBrain5 の規約どおり 0/1、しきい値 0.5）。
+
+### 34. `DifferentiableLutBlock` が引数の `output_shape` を書き換える（確認済み）
+
+`output_shape[0] *= 6` を引数のリストそのものに対して行う。そのため呼び出し側の
+リストが `6 ** depth` 倍に変わり、同じリストで 2 つ目のブロックを作ると形が変わる。
+
+BinaryBrain5 はコピーに対して計算する。

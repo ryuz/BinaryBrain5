@@ -6,13 +6,18 @@
 //                                ryufuchi@gmail.com
 // --------------------------------------------------------------------------
 
-//! BinaryBrain4 compatible `AverageLut`.
+//! BinaryBrain4 compatible `AverageLut` and `MaxLut` (fixed LUTs over `n`
+//! connected inputs).
 //!
-//! Each output node takes `n` inputs. With binarization (default) the output
-//! is the majority vote of the binary inputs: `1` when more inputs are `1`
-//! than `0` (ties give `0`), as BinaryBrain4's `BIT` implementation.
-//! Without binarization the output is the mean of the inputs.
-//! Backward passes `dy / n` to every input.
+//! `AverageLut`: with binarization (default) the output is the majority
+//! vote of the binary inputs: `1` when more inputs are `1` than `0` (ties
+//! give `0`), as BinaryBrain4's `BIT` implementation. Without binarization
+//! the output is the mean of the inputs. Backward passes `dy / n` to every
+//! input.
+//!
+//! `MaxLut`: the maximum of the inputs (the OR of binary inputs), `> 0.5`
+//! when binarized. `binarize_input` binarizes the inputs first (`> 0.5`).
+//! Backward passes `dy` to the first input holding the maximum.
 
 use super::differentiable_lut::zeroed;
 use super::object::{self, ObjectReader, ObjectWriter};
@@ -23,39 +28,74 @@ use super::{
 };
 use crate::tensor::{DType, FrameBuffer};
 
-pub struct AverageLut {
+/// The LUT function of a [`LutPool`].
+pub trait LutPoolKind: Send + 'static {
+    /// BinaryBrain4 model name.
+    const NAME: &'static str;
+    /// `true`: maximum (`MaxLut`), `false`: average / majority (`AverageLut`).
+    const MAX: bool;
+}
+
+pub struct AverageKind;
+pub struct MaxKind;
+
+impl LutPoolKind for AverageKind {
+    const NAME: &'static str = "AverageLut";
+    const MAX: bool = false;
+}
+
+impl LutPoolKind for MaxKind {
+    const NAME: &'static str = "MaxLut";
+    const MAX: bool = true;
+}
+
+/// BinaryBrain4 `AverageLut`.
+pub type AverageLut = LutPool<AverageKind>;
+/// BinaryBrain4 `MaxLut`.
+pub type MaxLut = LutPool<MaxKind>;
+
+pub struct LutPool<K: LutPoolKind> {
+    kind: std::marker::PhantomData<K>,
     output_shape: Vec<usize>,
     input_shape: Vec<usize>,
     n: usize,
     connection: Connection,
     binarize: bool,
+    /// `MaxLut` only.
+    binarize_input: bool,
     seed: u64,
     bit_dtype: bool,
     input_table: Vec<u32>,
     saved_frames: Option<usize>,
+    /// `MaxLut`: the input of the training forward.
+    saved_input: Option<FrameBuffer>,
     #[cfg(feature = "cuda")]
     device_table: Option<super::device::DeviceArray>,
 }
 
-impl AverageLut {
-    /// 6-input average LUT with serial connection and binary output
-    /// (BinaryBrain4 defaults).
+impl<K: LutPoolKind> LutPool<K> {
+    /// 6-input LUT with serial connection and binary output (BinaryBrain4
+    /// defaults).
     pub fn new(output_shape: Vec<usize>) -> Result<Self, LayerError> {
         if output_shape.is_empty() || output_shape.contains(&0) {
-            return Err(LayerError::InvalidParameter(
-                "AverageLut output shape must be non-empty".into(),
-            ));
+            return Err(LayerError::InvalidParameter(format!(
+                "{} output shape must be non-empty",
+                K::NAME
+            )));
         }
         Ok(Self {
+            kind: std::marker::PhantomData,
             output_shape,
             input_shape: Vec::new(),
             n: 6,
             connection: Connection::Serial,
             binarize: true,
+            binarize_input: false,
             seed: 1,
             bit_dtype: false,
             input_table: Vec::new(),
             saved_frames: None,
+            saved_input: None,
             #[cfg(feature = "cuda")]
             device_table: None,
         })
@@ -76,6 +116,12 @@ impl AverageLut {
 
     pub fn with_binarize(mut self, binarize: bool) -> Self {
         self.binarize = binarize;
+        self
+    }
+
+    /// `MaxLut`: binarize the inputs (`> 0.5`) before taking the maximum.
+    pub fn with_binarize_input(mut self, binarize_input: bool) -> Self {
+        self.binarize_input = binarize_input;
         self
     }
 
@@ -108,7 +154,7 @@ impl AverageLut {
     }
 }
 
-impl Layer for AverageLut {
+impl<K: LutPoolKind> Layer for LutPool<K> {
     fn input_shape(&self) -> Vec<usize> {
         self.input_shape.clone()
     }
@@ -118,7 +164,7 @@ impl Layer for AverageLut {
     }
 
     fn name(&self) -> &'static str {
-        "AverageLut"
+        K::NAME
     }
 
     fn set_input_shape(&mut self, input_shape: &[usize]) -> Result<Vec<usize>, LayerError> {
@@ -163,27 +209,51 @@ impl Layer for AverageLut {
             let (x, x_stride, x_bit) = input.binary_device_ptr()?;
             let (y, y_stride, y_bit) = output.binary_device_mut_ptr(true)?;
             super::device::check(unsafe {
-                crate::cuda::kernels::lut::bb5_average_lut_forward(
-                    x,
-                    x_stride as u64,
-                    x_bit as i32,
-                    table,
-                    n as i32,
-                    self.binarize as i32,
-                    y,
-                    y_stride as u64,
-                    y_bit as i32,
-                    nodes as u64,
-                    frames as u64,
-                )
+                if K::MAX {
+                    crate::cuda::kernels::lut::bb5_max_lut_forward(
+                        x,
+                        x_stride as u64,
+                        x_bit as i32,
+                        table,
+                        n as i32,
+                        self.binarize_input as i32,
+                        self.binarize as i32,
+                        y,
+                        y_stride as u64,
+                        y_bit as i32,
+                        nodes as u64,
+                        frames as u64,
+                    )
+                } else {
+                    crate::cuda::kernels::lut::bb5_average_lut_forward(
+                        x,
+                        x_stride as u64,
+                        x_bit as i32,
+                        table,
+                        n as i32,
+                        self.binarize as i32,
+                        y,
+                        y_stride as u64,
+                        y_bit as i32,
+                        nodes as u64,
+                        frames as u64,
+                    )
+                }
             })?;
             if train {
                 self.saved_frames = Some(frames);
+                if K::MAX {
+                    self.saved_input = Some(input.clone());
+                }
             }
             return Ok(output);
         }
+        if train && K::MAX {
+            self.saved_input = Some(input.clone());
+        }
         let input = &f32_input(input)?;
         let output = FrameBuffer::new(frames, self.output_shape.clone(), DType::F32, true)?;
+        let binarize_input = self.binarize_input;
         input.with_f32_host(|x, x_stride| {
             output.with_f32_host_mut(true, |y, y_stride| {
                 let y = SharedMut(y.as_mut_ptr());
@@ -192,7 +262,22 @@ impl Layer for AverageLut {
                         for node in 0..nodes {
                             let inputs = &self.input_table[node * n..(node + 1) * n];
                             for frame in tile.clone() {
-                                let value = if self.binarize {
+                                let value = if K::MAX {
+                                    let m = inputs
+                                        .iter()
+                                        .map(|&i| {
+                                            max_input(
+                                                x[i as usize * x_stride + frame],
+                                                binarize_input,
+                                            )
+                                        })
+                                        .fold(f32::MIN, f32::max);
+                                    if self.binarize {
+                                        if m > 0.5 { 1.0 } else { 0.0 }
+                                    } else {
+                                        m
+                                    }
+                                } else if self.binarize {
                                     let ones = inputs
                                         .iter()
                                         .filter(|&&i| x[i as usize * x_stride + frame] > 0.5)
@@ -223,7 +308,7 @@ impl Layer for AverageLut {
         let frames = self
             .saved_frames
             .take()
-            .ok_or(LayerError::NoForwardState("AverageLut"))?;
+            .ok_or(LayerError::NoForwardState(K::NAME))?;
         require_f32(grad_output)?;
         if grad_output.frame_size() != frames || grad_output.node_size() != self.output_node_size()
         {
@@ -231,6 +316,13 @@ impl Layer for AverageLut {
                 expected: vec![frames, self.output_node_size()],
                 actual: vec![grad_output.frame_size(), grad_output.node_size()],
             });
+        }
+        if K::MAX {
+            let input = self
+                .saved_input
+                .take()
+                .ok_or(LayerError::NoForwardState(K::NAME))?;
+            return self.max_backward(&input, grad_output, frames);
         }
         let n = self.n;
         let nodes = self.output_node_size();
@@ -280,22 +372,31 @@ impl Layer for AverageLut {
     }
 
     /// BinaryBrain4 `AverageLut::GetLutTable`: `1` when more inputs are `1`
-    /// than `0`.
+    /// than `0`. `MaxLut`: the OR of the inputs (BinaryBrain4 returns the
+    /// majority vote there, binarybrain4-issues.md).
     fn lut_table(&self) -> Result<Option<LutTable>, LayerError> {
         if self.input_shape.is_empty() {
-            return Err(LayerError::InvalidParameter(
-                "AverageLut: set the input shape before reading the LUT table".into(),
-            ));
+            return Err(LayerError::InvalidParameter(format!(
+                "{}: set the input shape before reading the LUT table",
+                K::NAME
+            )));
         }
         let n = self.n;
         if n > 6 {
-            return Err(LayerError::InvalidParameter(
-                "AverageLut: LUT tables need N <= 6".into(),
-            ));
+            return Err(LayerError::InvalidParameter(format!(
+                "{}: LUT tables need N <= 6",
+                K::NAME
+            )));
         }
         let size = 1usize << n;
         let row: Vec<bool> = (0..size)
-            .map(|pattern| 2 * (pattern as u32).count_ones() as usize > n)
+            .map(|pattern| {
+                if K::MAX {
+                    pattern != 0
+                } else {
+                    2 * (pattern as u32).count_ones() as usize > n
+                }
+            })
             .collect();
         Ok(Some(LutTable {
             input_shape: self.input_shape.clone(),
@@ -311,16 +412,27 @@ impl Layer for AverageLut {
     /// BinaryBrain4 `binary` (BinaryBrain5 binarizes the output only; the
     /// input is binary already).
     fn command(&mut self, args: &[&str]) {
-        if let ["binary" | "binarize_output", value] = args
+        if let [command, value] = args
             && let Some(value) = super::eval_bool(value)
         {
-            self.binarize = value;
+            match *command {
+                "binary" => {
+                    self.binarize = value;
+                    if K::MAX {
+                        self.binarize_input = value;
+                    }
+                }
+                "binarize_output" => self.binarize = value,
+                "binarize_input" if K::MAX => self.binarize_input = value,
+                _ => {}
+            }
         }
     }
 
     fn dump_object(&self, w: &mut ObjectWriter) -> Result<(), LayerError> {
         w.header(&format!(
-            "AverageLut_{}_fp32",
+            "{}_{}_fp32",
+            K::NAME,
             object::binary_type_name(self.bit_dtype)
         ));
         w.i64(1);
@@ -330,7 +442,7 @@ impl Layer for AverageLut {
         w.string(self.connection.name());
         w.indices(&self.input_shape);
         w.indices(&self.output_shape);
-        w.bool(false); // binarize_input
+        w.bool(self.binarize_input);
         w.bool(self.binarize);
         let table: Vec<i32> = self.input_table.iter().map(|&c| c as i32).collect();
         w.tensor_i32(&[self.output_node_size(), self.n], &table);
@@ -339,7 +451,7 @@ impl Layer for AverageLut {
 
     fn load_object(&mut self, r: &mut ObjectReader<'_>) -> Result<(), LayerError> {
         let name = r.header()?;
-        let bit = object::parse_binary_name(&name, "AverageLut_")?;
+        let bit = object::parse_binary_name(&name, &format!("{}_", K::NAME))?;
         r.version(&[1])?;
         r.model_base()?;
         let n = r.i32()?;
@@ -347,20 +459,27 @@ impl Layer for AverageLut {
         let connection = r.string()?;
         let input_shape = r.indices()?;
         let output_shape = r.indices()?;
-        r.bool()?; // binarize_input
+        let binarize_input = r.bool()?;
         let binarize = r.bool()?;
         let (_, table) = r.tensor_i32()?;
-        object::check_shape("AverageLut output", &self.output_shape, &output_shape)?;
+        object::check_shape(
+            &format!("{} output", K::NAME),
+            &self.output_shape,
+            &output_shape,
+        )?;
         if n <= 0 || table.len() != node_size(&output_shape) * n as usize {
-            return Err(LayerError::InvalidParameter(
-                "AverageLut object: connection table size mismatch".into(),
-            ));
+            return Err(LayerError::InvalidParameter(format!(
+                "{} object: connection table size mismatch",
+                K::NAME
+            )));
         }
         self.n = n as usize;
         self.connection = Connection::parse(&connection)?;
         self.output_shape = output_shape;
         self.input_shape = input_shape;
         self.binarize = binarize;
+        // AverageLut always binarizes the input (BinaryBrain5 binary inputs).
+        self.binarize_input = K::MAX && binarize_input;
         self.bit_dtype = bit;
         self.input_table = table.iter().map(|&c| c as u32).collect();
         #[cfg(feature = "cuda")]
@@ -368,5 +487,86 @@ impl Layer for AverageLut {
             self.device_table = None;
         }
         Ok(())
+    }
+}
+
+#[inline]
+fn max_input(value: f32, binarize_input: bool) -> f32 {
+    if binarize_input {
+        if value > 0.5 { 1.0 } else { 0.0 }
+    } else {
+        value
+    }
+}
+
+impl<K: LutPoolKind> LutPool<K> {
+    /// `MaxLut` backward: `dy` to the first input holding the maximum.
+    fn max_backward(
+        &mut self,
+        input: &FrameBuffer,
+        grad_output: &FrameBuffer,
+        frames: usize,
+    ) -> Result<FrameBuffer, LayerError> {
+        let n = self.n;
+        let nodes = self.output_node_size();
+        let binarize_input = self.binarize_input;
+        #[cfg(feature = "cuda")]
+        if super::device::use_device(grad_output) && super::device::use_device(input) {
+            let grad_input = super::device::device_buffer(frames, &self.input_shape)?;
+            let table = self.device_table()?;
+            let (x, x_stride, x_bit) = input.binary_device_ptr()?;
+            let (dy, dy_stride) = grad_output.f32_device_ptr()?;
+            let (dx, dx_stride) = grad_input.f32_device_mut_ptr(true)?;
+            super::device::check(unsafe {
+                crate::cuda::kernels::lut::bb5_max_lut_backward(
+                    x,
+                    x_stride as u64,
+                    x_bit as i32,
+                    dy,
+                    dy_stride as u64,
+                    table,
+                    n as i32,
+                    binarize_input as i32,
+                    dx,
+                    dx_stride as u64,
+                    node_size(&self.input_shape) as u64,
+                    nodes as u64,
+                    frames as u64,
+                )
+            })?;
+            return Ok(grad_input);
+        }
+        let input = f32_input(input)?;
+        let grad_input = zeroed(frames, &self.input_shape)?;
+        input.with_f32_host(|x, x_stride| {
+            grad_output.with_f32_host(|dy, dy_stride| {
+                grad_input.with_f32_host_mut(true, |dx, dx_stride| {
+                    let dx = SharedMut(dx.as_mut_ptr());
+                    for_frame_ranges(frames, |range| {
+                        for node in 0..nodes {
+                            let inputs = &self.input_table[node * n..(node + 1) * n];
+                            for frame in range.clone() {
+                                let mut best = f32::MIN;
+                                let mut index = 0;
+                                for (i, &input) in inputs.iter().enumerate() {
+                                    let v = max_input(
+                                        x[input as usize * x_stride + frame],
+                                        binarize_input,
+                                    );
+                                    if v > best {
+                                        best = v;
+                                        index = i;
+                                    }
+                                }
+                                let g = dy[node * dy_stride + frame];
+                                // SAFETY: each worker writes its own frame range.
+                                unsafe { dx.add(inputs[index] as usize * dx_stride + frame, g) };
+                            }
+                        }
+                    });
+                })
+            })
+        })???;
+        Ok(grad_input)
     }
 }

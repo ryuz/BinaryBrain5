@@ -252,6 +252,35 @@ unsafe extern "C" {
         nodes: u64,
         frames: u64,
     ) -> i32;
+    pub(crate) fn bb5_max_lut_forward(
+        x: *const c_void,
+        x_stride: u64,
+        x_bit: i32,
+        table: *const i32,
+        n: i32,
+        binarize_input: i32,
+        binarize_output: i32,
+        y: *mut c_void,
+        y_stride: u64,
+        y_bit: i32,
+        nodes: u64,
+        frames: u64,
+    ) -> i32;
+    pub(crate) fn bb5_max_lut_backward(
+        x: *const c_void,
+        x_stride: u64,
+        x_bit: i32,
+        dy: *const f32,
+        dy_stride: u64,
+        table: *const i32,
+        n: i32,
+        binarize_input: i32,
+        dx: *mut f32,
+        dx_stride: u64,
+        input_nodes: u64,
+        nodes: u64,
+        frames: u64,
+    ) -> i32;
     pub(crate) fn bb5_lut_max_pooling_forward(
         x: *const c_void,
         x_stride: u64,

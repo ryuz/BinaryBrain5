@@ -23,7 +23,8 @@
 | DepthwiseDenseAffineQuantize | CPU/CUDA。保存形式は BinaryBrain4 と同一。量子化は BinaryBrain4 の CPU 版の式（BinaryBrain4 の CUDA 版は負の値を 0 方向に丸める。binarybrain4-issues.md の 22）。forward・backward は numpy の参照実装と 1e-6 以内で一致 |
 | HLS 出力 | `make_hls_lut_layer` / `dump_hls_lut_layer`。出力は BinaryBrain4 と同一文字列 |
 | Dropout / Shuffle / BitEncode / InsertBitError / Concatenate | CPU/CUDA。保存形式は BinaryBrain4 と同一（Concatenate は binarybrain4-issues.md の 28 の部分を 0 で書く）。Shuffle・BitEncode・Concatenate・Dropout（推論）は BinaryBrain4 と完全一致。Dropout は BinaryBrain4 と同じくノード単位（ミニバッチの全フレームで同じマスク）。Concatenate は `forward([x0, x1, ...])`・`backward(dy)` で入力勾配のリストを返す。BitEncode・InsertBitError・Concatenate の BinaryBrain4 の不具合は直した実装（binarybrain4-issues.md の 25〜30） |
-| その他の層 | `BinaryDenseAffine`、`DenseAffineQuantize`、`DepthwiseDenseAffine`、`MaxLut`、`DifferentiableLutBlock`、`ConvolutionIm2Col` / `ConvolutionCol2Im`（単体）は移植中。MicroMlp など C++ 版のみの層は未実装 |
+| MaxLut / ConvolutionIm2Col / ConvolutionCol2Im / DepthwiseDenseAffine / DifferentiableLutBlock | CPU/CUDA。保存形式は BinaryBrain4 と同一（バイト単位で一致を確認）。MaxLut は 0/1 入力で forward・backward とも BinaryBrain4 と一致。LUT テーブルは OR（BinaryBrain4 の不具合は直した実装。binarybrain4-issues.md の 31〜33）。ConvolutionIm2Col / Col2Im は forward・backward とも BinaryBrain4 と一致（`"same"` で stride ≥ 2 の backward を除く。binarybrain4-issues.md の 14）。DepthwiseDenseAffine は 3e-8 以内で一致。DifferentiableLutBlock は BinaryBrain4 の保存データを読み込んで推論結果が一致 |
+| その他の層 | `BinaryDenseAffine`、`DenseAffineQuantize` は移植中。MicroMlp など C++ 版のみの層は未実装 |
 | PyTorch/DLPack | 未実装 |
 
 BinaryBrain4 の不具合と型による不整合は [binarybrain4-issues.md](binarybrain4-issues.md)

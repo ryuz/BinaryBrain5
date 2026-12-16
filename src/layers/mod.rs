@@ -60,10 +60,10 @@ mod utility;
 pub mod verilog;
 
 pub use activation::{Binarize, HardTanh};
-pub use average_lut::AverageLut;
+pub use average_lut::{AverageKind, AverageLut, LutPool, LutPoolKind, MaxKind, MaxLut};
 pub use binary_lut::{BinaryLut, LutTable};
 pub use connection::Connection;
-pub use convolution::{BorderMode, Convolution2d};
+pub use convolution::{BorderMode, Convolution2d, ConvolutionCol2Im, ConvolutionIm2Col};
 pub use depthwise_dense::{
     DepthwiseDenseAffineQuantize, DepthwiseDenseAffineQuantizeConfig, quantize_signed,
 };
