@@ -41,3 +41,35 @@ def write_ppm(fname, img):
         f.write("255\n")
         for v in img[:3].transpose(1, 2, 0).reshape(-1, 3):
             f.write("%d %d %d\n" % (v[0], v[1], v[2]))
+
+
+def make_classes(bb):
+    """Python classes that derive from the extension classes of `bb`."""
+
+    class DifferentiableLutBlock(bb.Sequential):
+        """BinaryBrain4 `DifferentiableLutBlock`: `depth` LUT layers that
+        reduce by 6 each (DifferentiableLut ... DifferentiableLut,
+        AverageLut). The first layer uses random connections, the others
+        serial. Unlike BinaryBrain4, `output_shape` is not modified.
+        """
+
+        def __init__(self, output_shape, depth, name=None, batch_norm=True, binarize=True,
+                     bin_dtype=bb.DType.FP32):
+            shape = list(output_shape) if isinstance(output_shape, (list, tuple)) else [output_shape]
+            layers = []
+            for i in range(depth):
+                layer_name = None if name is None else name + '_' + str(i)
+                connection = 'serial' if i < depth - 1 else 'random'
+                if i == 0:
+                    layer = bb.AverageLut(list(shape), connection=connection, binarize=binarize,
+                                          name=layer_name, bin_dtype=bin_dtype)
+                else:
+                    layer = bb.DifferentiableLut(list(shape), connection=connection,
+                                                 batch_norm=batch_norm, binarize=binarize,
+                                                 name=layer_name, bin_dtype=bin_dtype)
+                layers.insert(0, layer)
+                shape[0] *= 6
+            self.layers = layers
+            super().__init__(layers, name=name)
+
+    return {"DifferentiableLutBlock": DifferentiableLutBlock}

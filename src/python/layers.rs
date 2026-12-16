@@ -18,11 +18,11 @@ use super::{PyFrameBuffer, convert_error};
 use crate::FrameBuffer;
 use crate::layers::{
     AverageLut, BatchNormalization, Binarize, BinaryLut, BinaryToReal, BitEncode, BorderMode,
-    Concatenate, Connection, Convolution2d, DepthwiseDenseAffineQuantize,
-    DepthwiseDenseAffineQuantizeConfig, DifferentiableLut, Dropout, HardTanh, InsertBitError,
-    Layer, MaxPooling, OptimizerAdaGrad, OptimizerAdam, OptimizerSgd, RealToBinary, Reduce,
-    Sequential, Shared, Shuffle, StochasticMaxPooling, Switcher, UpSampling, dump_layer,
-    load_layer,
+    Concatenate, Connection, Convolution2d, ConvolutionCol2Im, ConvolutionIm2Col,
+    DepthwiseDenseAffineQuantize, DepthwiseDenseAffineQuantizeConfig, DifferentiableLut, Dropout,
+    HardTanh, InsertBitError, Layer, MaxLut, MaxPooling, OptimizerAdaGrad, OptimizerAdam,
+    OptimizerSgd, RealToBinary, Reduce, Sequential, Shared, Shuffle, StochasticMaxPooling,
+    Switcher, UpSampling, dump_layer, load_layer,
 };
 use crate::models::{AveragePooling2d, DenseAffine, ReLU, Reshape, Sigmoid, Softmax};
 use pyo3::exceptions::PyValueError;
@@ -69,7 +69,11 @@ fn extract_layer(object: &Bound<'_, PyAny>) -> PyResult<Box<dyn Layer>> {
         PyShuffle,
         PyBitEncode,
         PyInsertBitError,
-        PyConcatenate
+        PyConcatenate,
+        PyMaxLut,
+        PyConvolutionIm2Col,
+        PyConvolutionCol2Im,
+        PyDepthwiseDenseAffine
     );
     Err(PyValueError::new_err(format!(
         "not a binarybrain5 layer: {}",
@@ -552,6 +556,214 @@ layer_methods!(PyAverageLut {
     }
 });
 
+#[pyclass(name = "MaxLut")]
+pub struct PyMaxLut {
+    inner: Shared<MaxLut>,
+}
+
+layer_methods!(PyMaxLut {
+    /// BinaryBrain4 `MaxLut`: the maximum of `N` connected inputs (the OR of
+    /// binary inputs). Unlike BinaryBrain4, `binarize` and `binarize_input`
+    /// take effect (binarybrain4-issues.md).
+    #[new]
+    #[pyo3(signature = (
+        output_shape=None,
+        *,
+        input_shape=None,
+        name=None,
+        N=6,
+        connection="serial",
+        binarize=true,
+        binarize_input=false,
+        seed=1,
+        bin_dtype=None,
+        real_dtype=None,
+    ))]
+    #[allow(non_snake_case, clippy::too_many_arguments)]
+    fn new(
+        output_shape: Option<&Bound<'_, PyAny>>,
+        input_shape: Option<Vec<usize>>,
+        name: Option<String>,
+        N: usize,
+        connection: &str,
+        binarize: bool,
+        binarize_input: bool,
+        seed: u64,
+        bin_dtype: Option<&Bound<'_, PyAny>>,
+        real_dtype: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let bit = binary_dtype_arg(bin_dtype)?.unwrap_or(false);
+        real_dtype_arg(real_dtype)?;
+        let output_shape = match output_shape {
+            Some(shape) => shape_arg(shape)?,
+            None => Vec::new(),
+        };
+        let mut layer = MaxLut::new(output_shape)
+            .and_then(|layer| layer.with_n(N))
+            .map_err(convert_error)?
+            .with_connection(Connection::parse(connection).map_err(convert_error)?)
+            .with_binarize(binarize)
+            .with_binarize_input(binarize_input)
+            .with_seed(seed)
+            .with_bit_dtype(bit);
+        if let Some(shape) = input_shape {
+            layer.set_input_shape(&shape).map_err(convert_error)?;
+        }
+        Ok(Self {
+            inner: named(Shared::new(layer), name.as_deref()),
+        })
+    }
+
+    fn get_node_connection_index(&self, output_node: usize, input_index: usize) -> usize {
+        self.inner.lock().connection_index(output_node, input_index)
+    }
+
+    /// BinaryBrain4 `get_connection_list`.
+    fn get_connection_list(&self) -> PyResult<Vec<Vec<usize>>> {
+        connection_list(self.boxed().as_ref())
+    }
+
+    /// BinaryBrain4 `get_lut_table_list` (the OR of the inputs).
+    fn get_lut_table_list(&self) -> PyResult<Vec<Vec<bool>>> {
+        lut_table_list(self.boxed().as_ref())
+    }
+
+    fn get_input_node_size(&self) -> PyResult<usize> {
+        Ok(Layer::input_shape(&self.inner).iter().product())
+    }
+
+    fn get_output_node_size(&self) -> PyResult<usize> {
+        Ok(Layer::output_shape(&self.inner).iter().product())
+    }
+
+    fn get_node_connection_size(&self, _node: usize) -> PyResult<usize> {
+        Ok(lut_info(self.boxed().as_ref())?.n)
+    }
+
+    fn get_lut_table_size(&self, node: usize) -> PyResult<usize> {
+        Ok(1 << self.get_node_connection_size(node)?)
+    }
+
+    fn get_lut_table(&self, node: usize, bitpos: usize) -> PyResult<bool> {
+        let lut = lut_info(self.boxed().as_ref())?;
+        if node >= lut.output_node_size() || bitpos >= lut.table_size() {
+            return Err(PyValueError::new_err("LUT node or pattern out of range"));
+        }
+        Ok(lut.table[node * lut.table_size() + bitpos])
+    }
+});
+
+#[pyclass(name = "ConvolutionIm2Col")]
+pub struct PyConvolutionIm2Col {
+    inner: Shared<ConvolutionIm2Col>,
+}
+
+layer_methods!(PyConvolutionIm2Col {
+    /// BinaryBrain4 `ConvolutionIm2Col`: `[c, h, w]` frames to `[c, fh, fw]`
+    /// columns, one frame per output pixel. Unlike BinaryBrain4,
+    /// `border_value` takes effect.
+    #[new]
+    #[pyo3(signature = (
+        filter_size=(1, 1),
+        stride=(1, 1),
+        *,
+        padding="valid",
+        border_mode="reflect_101",
+        border_value=0.0,
+        input_shape=None,
+        name=None,
+        fw_dtype=None,
+        bw_dtype=None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        filter_size: (usize, usize),
+        stride: (usize, usize),
+        padding: &str,
+        border_mode: &str,
+        border_value: f32,
+        input_shape: Option<Vec<usize>>,
+        name: Option<String>,
+        fw_dtype: Option<&Bound<'_, PyAny>>,
+        bw_dtype: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let bit = binary_dtype_arg(fw_dtype)?.unwrap_or(false);
+        real_dtype_arg(bw_dtype)?;
+        let mut layer = ConvolutionIm2Col::new(filter_size.0, filter_size.1, stride.0, stride.1)
+            .and_then(|layer| {
+                layer.with_padding(padding, BorderMode::from_name(border_mode), border_value)
+            })
+            .map_err(convert_error)?
+            .with_bit_dtype(bit);
+        if let Some(shape) = input_shape {
+            layer.set_input_shape(&shape).map_err(convert_error)?;
+        }
+        Ok(Self {
+            inner: named(Shared::new(layer), name.as_deref()),
+        })
+    }
+
+    fn get_filter_size(&self) -> Vec<usize> {
+        let (h, w) = self.inner.lock().filter_size();
+        vec![h, w]
+    }
+
+    fn get_stride(&self) -> Vec<usize> {
+        let (y, x) = self.inner.lock().stride();
+        vec![y, x]
+    }
+
+    fn get_padding(&self) -> &'static str {
+        self.inner.lock().padding()
+    }
+
+    fn get_border_mode(&self) -> &'static str {
+        self.inner.lock().border_mode().name()
+    }
+
+    fn get_border_value(&self) -> f32 {
+        self.inner.lock().border_value()
+    }
+});
+
+#[pyclass(name = "ConvolutionCol2Im")]
+pub struct PyConvolutionCol2Im {
+    inner: Shared<ConvolutionCol2Im>,
+}
+
+layer_methods!(PyConvolutionCol2Im {
+    /// BinaryBrain4 `ConvolutionCol2Im`: one frame per pixel of an
+    /// `output_size` image back to `[c, h, w]` frames.
+    #[new]
+    #[pyo3(signature = (output_size=(1, 1), *, input_shape=None, name=None, fw_dtype=None, bw_dtype=None))]
+    fn new(
+        output_size: (usize, usize),
+        input_shape: Option<Vec<usize>>,
+        name: Option<String>,
+        fw_dtype: Option<&Bound<'_, PyAny>>,
+        bw_dtype: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let bit = binary_dtype_arg(fw_dtype)?.unwrap_or(false);
+        real_dtype_arg(bw_dtype)?;
+        let mut layer = ConvolutionCol2Im::new(output_size.0, output_size.1)
+            .map_err(convert_error)?
+            .with_bit_dtype(bit);
+        if let Some(shape) = input_shape {
+            layer.set_input_shape(&shape).map_err(convert_error)?;
+        }
+        Ok(Self {
+            inner: named(Shared::new(layer), name.as_deref()),
+        })
+    }
+
+    fn set_output_size(&self, output_size: (usize, usize)) -> PyResult<()> {
+        self.inner
+            .lock()
+            .set_output_size(output_size.0, output_size.1)
+            .map_err(convert_error)
+    }
+});
+
 #[pyclass(name = "MaxPooling")]
 pub struct PyMaxPooling {
     inner: Shared<MaxPooling>,
@@ -780,6 +992,100 @@ layer_methods!(PyDepthwiseDenseAffineQuantize {
         let layer = self.inner.lock();
         let (d, o, _) = layer.dims();
         to_numpy_shaped(py, &layer.quantized_bias().map_err(convert_error)?, vec![d, o])
+    }
+
+    /// Sets the weights and bias (BinaryBrain5 extension).
+    #[allow(non_snake_case)]
+    fn set_parameters(&self, W: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<()> {
+        let w = from_numpy_f32(W)?;
+        let b = from_numpy_f32(b)?;
+        self.inner.lock().set_parameters(&w, &b).map_err(convert_error)
+    }
+});
+
+#[pyclass(name = "DepthwiseDenseAffine")]
+pub struct PyDepthwiseDenseAffine {
+    inner: Shared<DepthwiseDenseAffineQuantize>,
+}
+
+layer_methods!(PyDepthwiseDenseAffine {
+    /// BinaryBrain4 `DepthwiseDenseAffine`: per group of nodes an affine map
+    /// (`DepthwiseDenseAffineQuantize` without quantization).
+    #[new]
+    #[pyo3(signature = (
+        output_shape=None,
+        *,
+        input_shape=None,
+        input_point_size=0,
+        depth_size=0,
+        initialize_std=0.01,
+        initializer="",
+        seed=1,
+        name=None,
+        dtype=None
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        output_shape: Option<&Bound<'_, PyAny>>,
+        input_shape: Option<Vec<usize>>,
+        input_point_size: usize,
+        depth_size: usize,
+        initialize_std: f32,
+        initializer: &str,
+        seed: u64,
+        name: Option<String>,
+        dtype: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        real_dtype_arg(dtype)?;
+        let output_shape = match output_shape {
+            Some(shape) => shape_arg(shape)?,
+            None => Vec::new(),
+        };
+        let mut layer =
+            DepthwiseDenseAffineQuantize::new_plain(DepthwiseDenseAffineQuantizeConfig {
+                output_shape,
+                input_point_size,
+                depth_size,
+                initialize_std,
+                initializer: initializer.to_string(),
+                seed,
+                ..DepthwiseDenseAffineQuantizeConfig::default()
+            })
+            .map_err(convert_error)?;
+        if let Some(shape) = input_shape {
+            layer.set_input_shape(&shape).map_err(convert_error)?;
+        }
+        Ok(Self {
+            inner: named(Shared::new(layer), name.as_deref()),
+        })
+    }
+
+    /// Weights as a `(depth, output_point, input_point)` array.
+    #[allow(non_snake_case)]
+    fn W<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let layer = self.inner.lock();
+        let (d, o, i) = layer.dims();
+        to_numpy_shaped(py, &layer.weights().map_err(convert_error)?, vec![d, o, i])
+    }
+
+    /// Bias as a `(depth, output_point)` array.
+    fn b<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let layer = self.inner.lock();
+        let (d, o, _) = layer.dims();
+        to_numpy_shaped(py, &layer.bias().map_err(convert_error)?, vec![d, o])
+    }
+
+    #[allow(non_snake_case)]
+    fn dW<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let layer = self.inner.lock();
+        let (d, o, i) = layer.dims();
+        to_numpy_shaped(py, &layer.gradients().map_err(convert_error)?.0, vec![d, o, i])
+    }
+
+    fn db<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let layer = self.inner.lock();
+        let (d, o, _) = layer.dims();
+        to_numpy_shaped(py, &layer.gradients().map_err(convert_error)?.1, vec![d, o])
     }
 
     /// Sets the weights and bias (BinaryBrain5 extension).
@@ -2178,6 +2484,10 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyBitEncode>()?;
     module.add_class::<PyInsertBitError>()?;
     module.add_class::<PyConcatenate>()?;
+    module.add_class::<PyMaxLut>()?;
+    module.add_class::<PyConvolutionIm2Col>()?;
+    module.add_class::<PyConvolutionCol2Im>()?;
+    module.add_class::<PyDepthwiseDenseAffine>()?;
     module.add_class::<PyBatchNormalization>()?;
     module.add_class::<PyBinarize>()?;
     module.add_class::<PyHardTanh>()?;
@@ -2212,6 +2522,10 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     for name in ["make_image_tile", "write_ppm"] {
         module.add(name, helpers.getattr(name)?)?;
+    }
+    let classes = helpers.call_method1("make_classes", (module,))?;
+    for (name, class) in classes.cast::<PyDict>()?.iter() {
+        module.add(name.extract::<String>()?, class)?;
     }
     module.add_function(wrap_pyfunction!(get_latest_path, module)?)?;
     module.add_function(wrap_pyfunction!(make_hls_lut_layer, module)?)?;

@@ -276,3 +276,129 @@ fn frame_buffer_node_operations_keep_every_type() {
         }
     }
 }
+
+#[test]
+fn max_lut_takes_the_maximum_and_routes_the_gradient() {
+    let (frames, inputs) = (50usize, 24usize);
+    let x = pattern(frames, inputs);
+    let xb: Vec<f32> = x.iter().map(|&v| (v > 0.7) as u8 as f32).collect();
+    let mut results = Vec::new();
+    for host_only in sides() {
+        for (binarize, binarize_input, bit) in [
+            (true, false, false),
+            (true, false, true),
+            (false, false, false),
+            (false, true, false),
+        ] {
+            let data = if binarize { &xb } else { &x };
+            let mut layer = MaxLut::new(vec![4])
+                .unwrap()
+                .with_connection(Connection::Random)
+                .with_binarize(binarize)
+                .with_binarize_input(binarize_input)
+                .with_bit_dtype(bit);
+            let mut input = buffer(frames, &[inputs], data, host_only);
+            if bit {
+                input = input.to_bit().unwrap();
+            }
+            let y = layer.forward(&input, true).unwrap();
+            assert_eq!(y.is_bit(), bit && binarize);
+            let y = values(&y);
+            let dy: Vec<f32> = (0..frames * 4).map(|i| (i % 7) as f32 - 3.0).collect();
+            let dx = values(&layer.backward(&buffer(frames, &[4], &dy, host_only)).unwrap());
+            let lut = layer.lut_table().unwrap().unwrap();
+            let mut expected_dx = vec![0.0f32; frames * inputs];
+            for f in 0..frames {
+                for node in 0..4 {
+                    let conn = &lut.connections[node * 6..node * 6 + 6];
+                    let v: Vec<f32> = conn
+                        .iter()
+                        .map(|&c| {
+                            let v = data[f * inputs + c];
+                            if binarize_input { (v > 0.5) as u8 as f32 } else { v }
+                        })
+                        .collect();
+                    let m = v.iter().copied().fold(f32::MIN, f32::max);
+                    let first = v.iter().position(|&a| a == m).unwrap();
+                    let expected = if binarize { (m > 0.5) as u8 as f32 } else { m };
+                    assert_eq!(y[f * 4 + node], expected);
+                    expected_dx[f * inputs + conn[first]] += dy[f * 4 + node];
+                }
+            }
+            assert_eq!(dx, expected_dx);
+            results.push((y, dx));
+        }
+    }
+    if results.len() == 8 {
+        assert_eq!(results[..4], results[4..], "GPU must match CPU");
+    }
+    let mut layer = MaxLut::new(vec![3]).unwrap();
+    layer.set_input_shape(&[12]).unwrap();
+    let table = layer.lut_table().unwrap().unwrap();
+    assert!(!table.table[0] && table.table[1..64].iter().all(|&t| t));
+    roundtrip(&layer, &mut MaxLut::new(vec![3]).unwrap());
+}
+
+#[test]
+fn standalone_im2col_and_col2im_match_convolution2d() {
+    let (frames, shape) = (3usize, [2usize, 5, 6]);
+    let x = pattern(frames, 60);
+    for host_only in sides() {
+        let mut im2col = ConvolutionIm2Col::new(3, 2, 1, 2)
+            .unwrap()
+            .with_padding("same", BorderMode::Reflect, 0.0)
+            .unwrap();
+        let col = im2col
+            .forward(&buffer(frames, &shape, &x, host_only), true)
+            .unwrap();
+        let (oh, ow) = im2col.output_size();
+        assert_eq!((oh, ow), (5, 3));
+        assert_eq!(col.node_shape(), &[2, 3, 2]);
+        assert_eq!(col.frame_size(), frames * oh * ow);
+        // A pass-through filter: Convolution2d(Reshape) == col2im(im2col(x)).
+        let reshape = crate::models::Reshape::new(vec![12]).unwrap();
+        let mut conv = Convolution2d::with_stride(Box::new(reshape), 3, 2, 1, 2)
+            .unwrap()
+            .with_padding("same", BorderMode::Reflect, 0.0)
+            .unwrap();
+        let expected = conv
+            .forward(&buffer(frames, &shape, &x, host_only), true)
+            .unwrap();
+        let mut col2im = ConvolutionCol2Im::new(oh, ow).unwrap();
+        let y = col2im.forward(&col.reshape(vec![12]).unwrap(), true).unwrap();
+        assert_eq!(y.node_shape(), &[12, oh, ow]);
+        assert_eq!(values(&y), values(&expected));
+        let dy = pattern(frames, 12 * oh * ow);
+        let dyb = buffer(frames, &[12, oh, ow], &dy, host_only);
+        let dcol = col2im.backward(&dyb).unwrap();
+        let dx = im2col.backward(&dcol.reshape(vec![2, 3, 2]).unwrap()).unwrap();
+        let expected_dx = conv.backward(&dyb).unwrap();
+        assert_eq!(values(&dx), values(&expected_dx));
+        roundtrip(&im2col, &mut ConvolutionIm2Col::new(1, 1, 1, 1).unwrap());
+        roundtrip(&col2im, &mut ConvolutionCol2Im::new(1, 1).unwrap());
+    }
+}
+
+#[test]
+fn plain_depthwise_dense_affine_uses_its_own_format() {
+    let config = DepthwiseDenseAffineQuantizeConfig {
+        output_shape: vec![6],
+        depth_size: 3,
+        weight_bits: 2,
+        ..Default::default()
+    };
+    let mut plain = DepthwiseDenseAffineQuantize::new_plain(config.clone()).unwrap();
+    plain.set_input_shape(&[12]).unwrap();
+    assert_eq!(plain.name(), "DepthwiseDenseAffine");
+    plain.command(&["quantize", "true"]);
+    assert_eq!(plain.quantized_weights().unwrap(), plain.weights().unwrap());
+    let data = roundtrip(
+        &plain,
+        &mut DepthwiseDenseAffineQuantize::new_plain(config.clone()).unwrap(),
+    );
+    assert!(data.windows(25).any(|w| w == b"DepthwiseDenseAffine_fp32"));
+    // A quantize layer loads it as a plain layer.
+    let mut other = DepthwiseDenseAffineQuantize::new(config).unwrap();
+    load_layer(&mut other, &data).unwrap();
+    assert!(other.is_plain());
+}

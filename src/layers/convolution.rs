@@ -47,6 +47,17 @@ impl BorderMode {
         }
     }
 
+    /// BinaryBrain4 name (`get_border_mode`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Constant => "constant",
+            Self::Reflect => "reflect",
+            Self::Reflect101 => "reflect_101",
+            Self::Replicate => "replicate",
+            Self::Wrap => "wrap",
+        }
+    }
+
     fn from_i32(value: i32) -> Self {
         match value {
             1 => Self::Reflect,
@@ -152,26 +163,33 @@ impl Window {
     }
 }
 
+/// BinaryBrain4 `ConvolutionIm2Col` geometry and lowering (shared by
+/// [`Convolution2d`] and [`ConvolutionIm2Col`]).
+#[derive(Clone)]
+pub(crate) struct Im2Col {
+    pub(crate) filter_h: usize,
+    pub(crate) filter_w: usize,
+    pub(crate) stride_y: usize,
+    pub(crate) stride_x: usize,
+    pub(crate) padding_same: bool,
+    pub(crate) border_mode: BorderMode,
+    pub(crate) border_value: f32,
+    pub(crate) input_shape: Vec<usize>,
+    pub(crate) output_h: usize,
+    pub(crate) output_w: usize,
+}
+
 pub struct Convolution2d {
     layer: Box<dyn Layer>,
-    filter_h: usize,
-    filter_w: usize,
-    stride_y: usize,
-    stride_x: usize,
+    geo: Im2Col,
     bit_dtype: bool,
-    padding_same: bool,
-    border_mode: BorderMode,
-    border_value: f32,
     /// BinaryBrain4 `ConvolutionIm2Col` frame sizes of the last forward
     /// (saved in the object; 1 before any forward).
     im2col_frames: (usize, usize),
-    input_shape: Vec<usize>,
     output_channels: usize,
     /// Output shape of the filter layer (BinaryBrain4 saves it as the
     /// col2im input shape, e.g. `[36, 1, 1]`).
     sub_output_shape: Vec<usize>,
-    output_h: usize,
-    output_w: usize,
     saved_frames: Option<usize>,
 }
 
@@ -191,27 +209,13 @@ impl Convolution2d {
         stride_y: usize,
         stride_x: usize,
     ) -> Result<Self, LayerError> {
-        if filter_h == 0 || filter_w == 0 || stride_y == 0 || stride_x == 0 {
-            return Err(LayerError::InvalidParameter(
-                "filter size and stride must be nonzero".into(),
-            ));
-        }
         Ok(Self {
             layer,
-            filter_h,
-            filter_w,
-            stride_y,
-            stride_x,
+            geo: Im2Col::new(filter_h, filter_w, stride_y, stride_x)?,
             bit_dtype: false,
-            padding_same: false,
-            border_mode: BorderMode::Reflect101,
-            border_value: 0.0,
             im2col_frames: (1, 1),
-            input_shape: Vec::new(),
             output_channels: 0,
             sub_output_shape: Vec::new(),
-            output_h: 0,
-            output_w: 0,
             saved_frames: None,
         })
     }
@@ -232,6 +236,51 @@ impl Convolution2d {
         border_mode: BorderMode,
         border_value: f32,
     ) -> Result<Self, LayerError> {
+        self.geo.set_padding(padding, border_mode, border_value)?;
+        Ok(self)
+    }
+
+    pub fn layer(&self) -> &dyn Layer {
+        self.layer.as_ref()
+    }
+
+    pub fn layer_mut(&mut self) -> &mut dyn Layer {
+        self.layer.as_mut()
+    }
+}
+
+impl Im2Col {
+    pub(crate) fn new(
+        filter_h: usize,
+        filter_w: usize,
+        stride_y: usize,
+        stride_x: usize,
+    ) -> Result<Self, LayerError> {
+        if filter_h == 0 || filter_w == 0 || stride_y == 0 || stride_x == 0 {
+            return Err(LayerError::InvalidParameter(
+                "filter size and stride must be nonzero".into(),
+            ));
+        }
+        Ok(Self {
+            filter_h,
+            filter_w,
+            stride_y,
+            stride_x,
+            padding_same: false,
+            border_mode: BorderMode::Reflect101,
+            border_value: 0.0,
+            input_shape: Vec::new(),
+            output_h: 0,
+            output_w: 0,
+        })
+    }
+
+    pub(crate) fn set_padding(
+        &mut self,
+        padding: &str,
+        border_mode: BorderMode,
+        border_value: f32,
+    ) -> Result<(), LayerError> {
         self.padding_same = match padding {
             "valid" => false,
             "same" => true,
@@ -243,7 +292,45 @@ impl Convolution2d {
         };
         self.border_mode = border_mode;
         self.border_value = border_value;
-        Ok(self)
+        Ok(())
+    }
+
+    pub(crate) fn padding_name(&self) -> &'static str {
+        if self.padding_same { "same" } else { "valid" }
+    }
+
+    /// Fixes the `[channels, height, width]` input and the output size.
+    pub(crate) fn set_input_shape(&mut self, input_shape: &[usize]) -> Result<(), LayerError> {
+        if input_shape.len() != 3 {
+            return Err(LayerError::InvalidParameter(
+                "convolution input shape must be [channels, height, width]".into(),
+            ));
+        }
+        let (h, w) = (input_shape[1], input_shape[2]);
+        if !self.padding_same && (h < self.filter_h || w < self.filter_w) {
+            return Err(LayerError::InvalidParameter(format!(
+                "input {h}x{w} is smaller than filter {}x{}",
+                self.filter_h, self.filter_w
+            )));
+        }
+        if self.padding_same {
+            if self.border_mode == BorderMode::Reflect101 && (h < 2 || w < 2) {
+                return Err(LayerError::InvalidParameter(
+                    "reflect_101 border needs an input of at least 2x2".into(),
+                ));
+            }
+            self.output_h = h.div_ceil(self.stride_y);
+            self.output_w = w.div_ceil(self.stride_x);
+        } else {
+            self.output_h = (h - self.filter_h + 1).div_ceil(self.stride_y);
+            self.output_w = (w - self.filter_w + 1).div_ceil(self.stride_x);
+        }
+        self.input_shape = input_shape.to_vec();
+        Ok(())
+    }
+
+    pub(crate) fn pixels(&self) -> usize {
+        self.output_h * self.output_w
     }
 
     /// Window offset `(y, x)` of the padding.
@@ -272,19 +359,11 @@ impl Convolution2d {
         }
     }
 
-    pub fn layer(&self) -> &dyn Layer {
-        self.layer.as_ref()
-    }
-
-    pub fn layer_mut(&mut self) -> &mut dyn Layer {
-        self.layer.as_mut()
-    }
-
-    fn col_shape(&self) -> Vec<usize> {
+    pub(crate) fn col_shape(&self) -> Vec<usize> {
         vec![self.input_shape[0], self.filter_h, self.filter_w]
     }
 
-    fn im2col(&self, input: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
+    pub(crate) fn forward(&self, input: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
         let c_size = self.input_shape[0];
         let (fh, fw) = (self.filter_h, self.filter_w);
         let (oh, ow) = (self.output_h, self.output_w);
@@ -355,7 +434,7 @@ impl Convolution2d {
         binary_output(col, bit_output)
     }
 
-    fn im2col_backward(
+    pub(crate) fn backward(
         &self,
         grad_col: &FrameBuffer,
         frames: usize,
@@ -534,45 +613,25 @@ impl Layer for Convolution2d {
     }
 
     fn set_input_shape(&mut self, input_shape: &[usize]) -> Result<Vec<usize>, LayerError> {
-        if input_shape.len() != 3 {
-            return Err(LayerError::InvalidParameter(
-                "Convolution2d input shape must be [channels, height, width]".into(),
-            ));
-        }
-        let (h, w) = (input_shape[1], input_shape[2]);
-        if !self.padding_same && (h < self.filter_h || w < self.filter_w) {
-            return Err(LayerError::InvalidParameter(format!(
-                "input {h}x{w} is smaller than filter {}x{}",
-                self.filter_h, self.filter_w
-            )));
-        }
-        self.input_shape = input_shape.to_vec();
-        if self.padding_same {
-            if self.border_mode == BorderMode::Reflect101 && (h < 2 || w < 2) {
-                return Err(LayerError::InvalidParameter(
-                    "reflect_101 border needs an input of at least 2x2".into(),
-                ));
-            }
-            self.output_h = h.div_ceil(self.stride_y);
-            self.output_w = w.div_ceil(self.stride_x);
-        } else {
-            self.output_h = (h - self.filter_h + 1).div_ceil(self.stride_y);
-            self.output_w = (w - self.filter_w + 1).div_ceil(self.stride_x);
-        }
-        let sub_output = self.layer.set_input_shape(&self.col_shape())?;
+        self.geo.set_input_shape(input_shape)?;
+        let sub_output = self.layer.set_input_shape(&self.geo.col_shape())?;
         self.output_channels = node_size(&sub_output);
         self.sub_output_shape = sub_output;
-        Ok(vec![self.output_channels, self.output_h, self.output_w])
+        Ok(vec![
+            self.output_channels,
+            self.geo.output_h,
+            self.geo.output_w,
+        ])
     }
 
     fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LayerError> {
         require_binary(input)?;
-        if self.input_shape.as_slice() != input.node_shape() {
+        if self.geo.input_shape.as_slice() != input.node_shape() {
             self.set_input_shape(input.node_shape())?;
         }
         let frames = input.frame_size();
-        self.im2col_frames = (frames, frames * self.output_h * self.output_w);
-        let col = self.im2col(input)?;
+        self.im2col_frames = (frames, frames * self.geo.output_h * self.geo.output_w);
+        let col = self.geo.forward(input)?;
         let sub_output = self.layer.forward(&col, train)?;
         if sub_output.node_size() != self.output_channels {
             return Err(LayerError::ShapeMismatch {
@@ -580,13 +639,13 @@ impl Layer for Convolution2d {
                 actual: vec![sub_output.node_size()],
             });
         }
-        let pixels = self.output_h * self.output_w;
+        let pixels = self.geo.output_h * self.geo.output_w;
         let output = col2im(
             &sub_output,
             frames,
             self.output_channels,
             pixels,
-            vec![self.output_channels, self.output_h, self.output_w],
+            vec![self.output_channels, self.geo.output_h, self.geo.output_w],
         )?;
         if train {
             self.saved_frames = Some(frames);
@@ -600,7 +659,7 @@ impl Layer for Convolution2d {
             .take()
             .ok_or(LayerError::NoForwardState("Convolution2d"))?;
         require_f32(grad_output)?;
-        let pixels = self.output_h * self.output_w;
+        let pixels = self.geo.output_h * self.geo.output_w;
         if grad_output.frame_size() != frames
             || grad_output.node_size() != self.output_channels * pixels
         {
@@ -611,7 +670,7 @@ impl Layer for Convolution2d {
         }
         let grad_sub = col2im_backward(grad_output, frames, self.output_channels, pixels)?;
         let grad_col = self.layer.backward(&grad_sub)?;
-        self.im2col_backward(&grad_col, frames)
+        self.geo.backward(&grad_col, frames)
     }
 
     fn visit_parameters(&mut self, visitor: &mut dyn FnMut(crate::layers::Parameter<'_>)) {
@@ -631,15 +690,15 @@ impl Layer for Convolution2d {
     }
 
     fn filter2d(&self) -> Option<Filter2dInfo> {
-        if self.input_shape.len() != 3 {
+        if self.geo.input_shape.len() != 3 {
             return None;
         }
         Some(Filter2dInfo {
             kind: Filter2dKind::Convolution,
-            input_shape: self.input_shape.clone(),
-            output_shape: vec![self.output_channels, self.output_h, self.output_w],
-            filter_h: self.filter_h,
-            filter_w: self.filter_w,
+            input_shape: self.geo.input_shape.clone(),
+            output_shape: vec![self.output_channels, self.geo.output_h, self.geo.output_w],
+            filter_h: self.geo.filter_h,
+            filter_w: self.geo.filter_w,
         })
     }
 
@@ -649,41 +708,14 @@ impl Layer for Convolution2d {
         let ty = object::binary_type_name(self.bit_dtype);
         w.header(&format!("Convolution2d_{ty}_fp32"));
         w.i64(1);
-        let (c, h, wd) = match self.input_shape.as_slice() {
-            [c, h, w] => (*c, *h, *w),
-            _ => (1, 1, 1),
-        };
         // ConvolutionIm2Col
-        w.header(&format!("ConvolutionIm2Col_{ty}_fp32"));
-        w.i64(1);
-        w.model_base("");
-        w.bool(false); // host_only
-        w.index(self.im2col_frames.0); // input_frame_size
-        w.index(self.im2col_frames.1); // output_frame_size
-        for value in [
-            c,
-            h,
-            wd,
-            self.filter_h,
-            self.filter_w,
-            self.stride_y,
-            self.stride_x,
-        ] {
-            w.index(value);
-        }
-        w.string(if self.padding_same { "same" } else { "valid" });
-        w.i32(self.border_mode as i32);
-        if self.bit_dtype {
-            w.bool(self.border_value > 0.5);
-        } else {
-            w.f32(self.border_value);
-        }
+        dump_im2col(w, &self.geo, self.bit_dtype, self.im2col_frames);
         // ConvolutionCol2Im
         w.header(&format!("ConvolutionCol2Im_{ty}_fp32"));
         w.i64(1);
         w.model_base("");
-        w.index(self.output_h);
-        w.index(self.output_w);
+        w.index(self.geo.output_h);
+        w.index(self.geo.output_w);
         if self.sub_output_shape.is_empty() {
             w.indices(&[self.output_channels]);
         } else {
@@ -698,26 +730,7 @@ impl Layer for Convolution2d {
         let bit = object::parse_binary_name(&name, "Convolution2d_")?;
         let ty = object::binary_type_name(bit);
         r.version(&[1])?;
-        r.expect_header(&[&format!("ConvolutionIm2Col_{ty}_fp32")])?;
-        r.version(&[1])?;
-        r.model_base()?;
-        r.bool()?; // host_only
-        let im2col_frames = (r.index()?, r.index()?);
-        let (c, h, w) = (r.index()?, r.index()?, r.index()?);
-        let (fh, fw) = (r.index()?, r.index()?);
-        let (sy, sx) = (r.index()?, r.index()?);
-        let padding = r.string()?;
-        let border_mode = BorderMode::from_i32(r.i32()?);
-        let border_value = if bit {
-            f32::from(u8::from(r.bool()?))
-        } else {
-            r.f32()?
-        };
-        if !(padding == "valid" || padding == "same") || fh == 0 || fw == 0 || sy == 0 || sx == 0 {
-            return Err(LayerError::InvalidParameter(format!(
-                "Convolution2d object: unsupported geometry (padding {padding:?})"
-            )));
-        }
+        let (geo, im2col_frames, [c, h, w]) = load_im2col(r, bit)?;
         r.expect_header(&[&format!("ConvolutionCol2Im_{ty}_fp32")])?;
         r.version(&[1])?;
         r.model_base()?;
@@ -731,18 +744,347 @@ impl Layer for Convolution2d {
         }
         self.layer.load_object(r)?;
         self.bit_dtype = bit;
-        self.filter_h = fh;
-        self.filter_w = fw;
-        self.stride_y = sy;
-        self.stride_x = sx;
-        self.padding_same = padding == "same";
-        self.border_mode = border_mode;
-        self.border_value = border_value;
+        self.geo = geo;
         self.im2col_frames = im2col_frames;
-        self.input_shape.clear();
-        if self.padding_same || (h >= fh && w >= fw) {
+        self.geo.input_shape.clear();
+        if self.geo.padding_same || (h >= self.geo.filter_h && w >= self.geo.filter_w) {
             self.set_input_shape(&[c, h, w])?;
         }
+        Ok(())
+    }
+}
+
+/// Writes a BinaryBrain4 `ConvolutionIm2Col` object.
+fn dump_im2col(w: &mut ObjectWriter, geo: &Im2Col, bit: bool, frames: (usize, usize)) {
+    let ty = object::binary_type_name(bit);
+    let (c, h, wd) = match geo.input_shape.as_slice() {
+        [c, h, w] => (*c, *h, *w),
+        _ => (1, 1, 1),
+    };
+    w.header(&format!("ConvolutionIm2Col_{ty}_fp32"));
+    w.i64(1);
+    w.model_base("");
+    w.bool(false); // host_only
+    w.index(frames.0); // input_frame_size
+    w.index(frames.1); // output_frame_size
+    for value in [
+        c,
+        h,
+        wd,
+        geo.filter_h,
+        geo.filter_w,
+        geo.stride_y,
+        geo.stride_x,
+    ] {
+        w.index(value);
+    }
+    w.string(geo.padding_name());
+    w.i32(geo.border_mode as i32);
+    if bit {
+        w.bool(geo.border_value > 0.5);
+    } else {
+        w.f32(geo.border_value);
+    }
+}
+
+/// A loaded `ConvolutionIm2Col`: the geometry (input shape not set), the
+/// frame sizes and the saved `[c, h, w]`.
+type LoadedIm2Col = (Im2Col, (usize, usize), [usize; 3]);
+
+/// Reads a BinaryBrain4 `ConvolutionIm2Col` object.
+fn load_im2col(r: &mut ObjectReader<'_>, bit: bool) -> Result<LoadedIm2Col, LayerError> {
+    let ty = object::binary_type_name(bit);
+    r.expect_header(&[&format!("ConvolutionIm2Col_{ty}_fp32")])?;
+    r.version(&[1])?;
+    r.model_base()?;
+    r.bool()?; // host_only
+    let frames = (r.index()?, r.index()?);
+    let (c, h, w) = (r.index()?, r.index()?, r.index()?);
+    let (fh, fw) = (r.index()?, r.index()?);
+    let (sy, sx) = (r.index()?, r.index()?);
+    let padding = r.string()?;
+    let border_mode = BorderMode::from_i32(r.i32()?);
+    let border_value = if bit {
+        f32::from(u8::from(r.bool()?))
+    } else {
+        r.f32()?
+    };
+    if !(padding == "valid" || padding == "same") || fh == 0 || fw == 0 || sy == 0 || sx == 0 {
+        return Err(LayerError::InvalidParameter(format!(
+            "ConvolutionIm2Col object: unsupported geometry (padding {padding:?})"
+        )));
+    }
+    let mut geo = Im2Col::new(fh, fw, sy, sx)?;
+    geo.set_padding(&padding, border_mode, border_value)?;
+    Ok((geo, frames, [c, h, w]))
+}
+
+/// BinaryBrain4 `ConvolutionIm2Col` as a layer: `[c, h, w]` frames to
+/// `[c, fh, fw]` columns, one frame per output pixel (`frames * oh * ow`).
+pub struct ConvolutionIm2Col {
+    geo: Im2Col,
+    bit_dtype: bool,
+    frames: (usize, usize),
+    saved_frames: Option<usize>,
+}
+
+impl ConvolutionIm2Col {
+    pub fn new(
+        filter_h: usize,
+        filter_w: usize,
+        stride_y: usize,
+        stride_x: usize,
+    ) -> Result<Self, LayerError> {
+        Ok(Self {
+            geo: Im2Col::new(filter_h, filter_w, stride_y, stride_x)?,
+            bit_dtype: false,
+            frames: (1, 1),
+            saved_frames: None,
+        })
+    }
+
+    /// See [`Convolution2d::with_padding`].
+    pub fn with_padding(
+        mut self,
+        padding: &str,
+        border_mode: BorderMode,
+        border_value: f32,
+    ) -> Result<Self, LayerError> {
+        self.geo.set_padding(padding, border_mode, border_value)?;
+        Ok(self)
+    }
+
+    pub fn with_bit_dtype(mut self, bit: bool) -> Self {
+        self.bit_dtype = bit;
+        self
+    }
+
+    pub fn filter_size(&self) -> (usize, usize) {
+        (self.geo.filter_h, self.geo.filter_w)
+    }
+
+    pub fn stride(&self) -> (usize, usize) {
+        (self.geo.stride_y, self.geo.stride_x)
+    }
+
+    pub fn padding(&self) -> &'static str {
+        self.geo.padding_name()
+    }
+
+    pub fn border_mode(&self) -> BorderMode {
+        self.geo.border_mode
+    }
+
+    pub fn border_value(&self) -> f32 {
+        self.geo.border_value
+    }
+
+    /// Output size `(height, width)` of the last input shape.
+    pub fn output_size(&self) -> (usize, usize) {
+        (self.geo.output_h, self.geo.output_w)
+    }
+}
+
+impl Layer for ConvolutionIm2Col {
+    fn name(&self) -> &'static str {
+        "ConvolutionIm2Col"
+    }
+
+    fn set_input_shape(&mut self, input_shape: &[usize]) -> Result<Vec<usize>, LayerError> {
+        self.geo.set_input_shape(input_shape)?;
+        Ok(self.geo.col_shape())
+    }
+
+    fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LayerError> {
+        require_binary(input)?;
+        if self.geo.input_shape.as_slice() != input.node_shape() {
+            self.geo.set_input_shape(input.node_shape())?;
+        }
+        let frames = input.frame_size();
+        self.frames = (frames, frames * self.geo.pixels());
+        if train {
+            self.saved_frames = Some(frames);
+        }
+        self.geo.forward(input)
+    }
+
+    fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
+        let frames = self
+            .saved_frames
+            .take()
+            .ok_or(LayerError::NoForwardState("ConvolutionIm2Col"))?;
+        require_f32(grad_output)?;
+        if grad_output.frame_size() != frames * self.geo.pixels()
+            || grad_output.node_size() != node_size(&self.geo.col_shape())
+        {
+            return Err(LayerError::ShapeMismatch {
+                expected: vec![frames * self.geo.pixels(), node_size(&self.geo.col_shape())],
+                actual: vec![grad_output.frame_size(), grad_output.node_size()],
+            });
+        }
+        self.geo.backward(grad_output, frames)
+    }
+
+    fn input_shape(&self) -> Vec<usize> {
+        self.geo.input_shape.clone()
+    }
+
+    fn output_shape(&self) -> Vec<usize> {
+        if self.geo.input_shape.is_empty() {
+            Vec::new()
+        } else {
+            self.geo.col_shape()
+        }
+    }
+
+    fn dump_object(&self, w: &mut ObjectWriter) -> Result<(), LayerError> {
+        dump_im2col(w, &self.geo, self.bit_dtype, self.frames);
+        Ok(())
+    }
+
+    fn load_object(&mut self, r: &mut ObjectReader<'_>) -> Result<(), LayerError> {
+        let bit = r
+            .peek_header()?
+            .strip_prefix("ConvolutionIm2Col_")
+            .is_some_and(|rest| rest.starts_with("bit_"));
+        let (geo, frames, [c, h, w]) = load_im2col(r, bit)?;
+        self.geo = geo;
+        self.bit_dtype = bit;
+        self.frames = frames;
+        if self.geo.padding_same || (h >= self.geo.filter_h && w >= self.geo.filter_w) {
+            self.geo.set_input_shape(&[c, h, w])?;
+        }
+        Ok(())
+    }
+}
+
+/// BinaryBrain4 `ConvolutionCol2Im` as a layer: one frame per output pixel
+/// (`frames * h * w` frames of `c` nodes) back to `[c, h, w]` frames.
+pub struct ConvolutionCol2Im {
+    output_h: usize,
+    output_w: usize,
+    bit_dtype: bool,
+    input_shape: Vec<usize>,
+    saved_frames: Option<usize>,
+}
+
+impl ConvolutionCol2Im {
+    pub fn new(output_h: usize, output_w: usize) -> Result<Self, LayerError> {
+        if output_h == 0 || output_w == 0 {
+            return Err(LayerError::InvalidParameter(
+                "ConvolutionCol2Im output size must be nonzero".into(),
+            ));
+        }
+        Ok(Self {
+            output_h,
+            output_w,
+            bit_dtype: false,
+            input_shape: Vec::new(),
+            saved_frames: None,
+        })
+    }
+
+    pub fn with_bit_dtype(mut self, bit: bool) -> Self {
+        self.bit_dtype = bit;
+        self
+    }
+
+    pub fn set_output_size(&mut self, output_h: usize, output_w: usize) -> Result<(), LayerError> {
+        if output_h == 0 || output_w == 0 {
+            return Err(LayerError::InvalidParameter(
+                "ConvolutionCol2Im output size must be nonzero".into(),
+            ));
+        }
+        self.output_h = output_h;
+        self.output_w = output_w;
+        Ok(())
+    }
+
+    fn channels(&self) -> usize {
+        node_size(&self.input_shape)
+    }
+}
+
+impl Layer for ConvolutionCol2Im {
+    fn name(&self) -> &'static str {
+        "ConvolutionCol2Im"
+    }
+
+    fn set_input_shape(&mut self, input_shape: &[usize]) -> Result<Vec<usize>, LayerError> {
+        self.input_shape = input_shape.to_vec();
+        Ok(vec![self.channels(), self.output_h, self.output_w])
+    }
+
+    fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LayerError> {
+        require_binary(input)?;
+        let shape = self.set_input_shape(input.node_shape())?;
+        let pixels = self.output_h * self.output_w;
+        if !input.frame_size().is_multiple_of(pixels) {
+            return Err(LayerError::InvalidParameter(format!(
+                "ConvolutionCol2Im: {} frames are not a multiple of {}x{}",
+                input.frame_size(),
+                self.output_h,
+                self.output_w
+            )));
+        }
+        let frames = input.frame_size() / pixels;
+        if train {
+            self.saved_frames = Some(frames);
+        }
+        col2im(input, frames, self.channels(), pixels, shape)
+    }
+
+    fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
+        let frames = self
+            .saved_frames
+            .take()
+            .ok_or(LayerError::NoForwardState("ConvolutionCol2Im"))?;
+        require_f32(grad_output)?;
+        let pixels = self.output_h * self.output_w;
+        if grad_output.frame_size() != frames || grad_output.node_size() != self.channels() * pixels
+        {
+            return Err(LayerError::ShapeMismatch {
+                expected: vec![frames, self.channels() * pixels],
+                actual: vec![grad_output.frame_size(), grad_output.node_size()],
+            });
+        }
+        let grad = col2im_backward(grad_output, frames, self.channels(), pixels)?;
+        Ok(grad.reshape(self.input_shape.clone())?)
+    }
+
+    fn input_shape(&self) -> Vec<usize> {
+        self.input_shape.clone()
+    }
+
+    fn output_shape(&self) -> Vec<usize> {
+        if self.input_shape.is_empty() {
+            Vec::new()
+        } else {
+            vec![self.channels(), self.output_h, self.output_w]
+        }
+    }
+
+    fn dump_object(&self, w: &mut ObjectWriter) -> Result<(), LayerError> {
+        let ty = object::binary_type_name(self.bit_dtype);
+        w.header(&format!("ConvolutionCol2Im_{ty}_fp32"));
+        w.i64(1);
+        w.model_base("");
+        w.index(self.output_h);
+        w.index(self.output_w);
+        w.indices(&self.input_shape);
+        Ok(())
+    }
+
+    fn load_object(&mut self, r: &mut ObjectReader<'_>) -> Result<(), LayerError> {
+        let name = r.header()?;
+        let bit = object::parse_binary_name(&name, "ConvolutionCol2Im_")?;
+        r.version(&[1])?;
+        r.model_base()?;
+        let (h, w) = (r.index()?, r.index()?);
+        let input_shape = r.indices()?;
+        self.set_output_size(h, w)?;
+        self.bit_dtype = bit;
+        self.input_shape = input_shape;
         Ok(())
     }
 }

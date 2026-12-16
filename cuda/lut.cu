@@ -1663,3 +1663,88 @@ int bb5_bit_error_backward(const float* dy, u64 dy_stride, float* dx, u64 dx_str
 }
 
 }  // extern "C"
+
+// ---------------------------------------------------------------------------
+// MaxLut
+// ---------------------------------------------------------------------------
+
+namespace {
+
+__device__ __forceinline__ float max_lut_input(const void* x, u64 x_stride, int x_bit, u64 node,
+                                               u64 frame, int binarize_input)
+{
+    const float v = value_get(x, x_stride, x_bit, node, frame);
+    return binarize_input ? (v > 0.5f ? 1.0f : 0.0f) : v;
+}
+
+// The maximum of the n inputs (binary inputs: their OR).
+__global__ void max_lut_forward_kernel(const void* x, u64 x_stride, int x_bit, const int* table,
+                                       int n, int binarize_input, int binarize_output, void* y,
+                                       u64 y_stride, int y_bit, u64 frames)
+{
+    const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const u64 node = bb5_grid_node();
+    float value = 0.0f;
+    if (frame < frames) {
+        value = -3.402823466e+38f;
+        for (int i = 0; i < n; ++i) {
+            value = fmaxf(value, max_lut_input(x, x_stride, x_bit,
+                                               static_cast<u64>(table[node * n + i]), frame,
+                                               binarize_input));
+        }
+        if (binarize_output) value = value > 0.5f ? 1.0f : 0.0f;
+    }
+    value_put(y, y_stride, y_bit, node, frame, frames, value);
+}
+
+// The gradient goes to the first input holding the maximum.
+__global__ void max_lut_backward_kernel(const void* x, u64 x_stride, int x_bit,
+                                        const float* dy, u64 dy_stride, const int* table, int n,
+                                        int binarize_input, float* dx, u64 dx_stride, u64 frames)
+{
+    const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const u64 node = bb5_grid_node();
+    if (frame >= frames) return;
+    float best = -3.402823466e+38f;
+    int index = 0;
+    for (int i = 0; i < n; ++i) {
+        const float v = max_lut_input(x, x_stride, x_bit, static_cast<u64>(table[node * n + i]),
+                                      frame, binarize_input);
+        if (v > best) {
+            best = v;
+            index = i;
+        }
+    }
+    atomicAdd(&dx[static_cast<u64>(table[node * n + index]) * dx_stride + frame],
+              dy[node * dy_stride + frame]);
+}
+
+}  // namespace
+
+extern "C" {
+
+int bb5_max_lut_forward(const void* x, u64 x_stride, int x_bit, const int* table, int n,
+                        int binarize_input, int binarize_output, void* y, u64 y_stride, int y_bit,
+                        u64 nodes, u64 frames)
+{
+    if (nodes == 0 || frames == 0) return 0;
+    max_lut_forward_kernel<<<grid_2d(frames, nodes), kThreads, 0, bb5_cuda_stream()>>>(
+        x, x_stride, x_bit, table, n, binarize_input, binarize_output, y, y_stride, y_bit,
+        frames);
+    return launch_status();
+}
+
+int bb5_max_lut_backward(const void* x, u64 x_stride, int x_bit, const float* dy, u64 dy_stride,
+                         const int* table, int n, int binarize_input, float* dx, u64 dx_stride,
+                         u64 input_nodes, u64 nodes, u64 frames)
+{
+    if (frames == 0) return 0;
+    zero_rows_kernel<<<grid_2d(frames, input_nodes), kThreads, 0, bb5_cuda_stream()>>>(
+        dx, dx_stride, frames);
+    if (nodes == 0) return launch_status();
+    max_lut_backward_kernel<<<grid_2d(frames, nodes), kThreads, 0, bb5_cuda_stream()>>>(
+        x, x_stride, x_bit, dy, dy_stride, table, n, binarize_input, dx, dx_stride, frames);
+    return launch_status();
+}
+
+}  // extern "C"

@@ -96,6 +96,9 @@ impl Default for DepthwiseDenseAffineQuantizeConfig {
 
 pub struct DepthwiseDenseAffineQuantize {
     config: DepthwiseDenseAffineQuantizeConfig,
+    /// BinaryBrain4 `DepthwiseDenseAffine` (no quantization, its own object
+    /// format); see [`DepthwiseDenseAffineQuantize::new_plain`].
+    plain: bool,
     /// BinaryBrain4 `binary` command (stored, no effect).
     binary_mode: bool,
     parameter_lock: bool,
@@ -141,6 +144,7 @@ impl DepthwiseDenseAffineQuantize {
         config.input_scale = default_scale(config.input_bits, config.input_scale);
         Ok(Self {
             config,
+            plain: false,
             binary_mode: false,
             parameter_lock: false,
             input_shape: Vec::new(),
@@ -155,6 +159,21 @@ impl DepthwiseDenseAffineQuantize {
             #[cfg(feature = "cuda")]
             device: None,
         })
+    }
+
+    /// BinaryBrain4 `DepthwiseDenseAffine`: the same layer without
+    /// quantization (the quantization options are ignored), saved as
+    /// `DepthwiseDenseAffine_fp32`.
+    pub fn new_plain(mut config: DepthwiseDenseAffineQuantizeConfig) -> Result<Self, LayerError> {
+        config.quantize = false;
+        let mut layer = Self::new(config)?;
+        layer.plain = true;
+        Ok(layer)
+    }
+
+    /// `true` for a BinaryBrain4 `DepthwiseDenseAffine` (see [`Self::new_plain`]).
+    pub fn is_plain(&self) -> bool {
+        self.plain
     }
 
     pub fn output_shape(&self) -> &[usize] {
@@ -531,7 +550,11 @@ impl Layer for DepthwiseDenseAffineQuantize {
     }
 
     fn name(&self) -> &'static str {
-        "DepthwiseDenseAffineQuantize"
+        if self.plain {
+            "DepthwiseDenseAffine"
+        } else {
+            "DepthwiseDenseAffineQuantize"
+        }
     }
 
     fn set_input_shape(&mut self, input_shape: &[usize]) -> Result<Vec<usize>, LayerError> {
@@ -621,7 +644,7 @@ impl Layer for DepthwiseDenseAffineQuantize {
         super::parameter_lock_command(args, &mut self.parameter_lock);
         if let [command, value] = args {
             match *command {
-                "quantize" => {
+                "quantize" if !self.plain => {
                     if let Some(v) = eval_bool(value) {
                         self.config.quantize = v;
                     }
@@ -638,8 +661,13 @@ impl Layer for DepthwiseDenseAffineQuantize {
 
     fn dump_object(&self, w: &mut ObjectWriter) -> Result<(), LayerError> {
         let c = &self.config;
-        w.header("DepthwiseDenseAffineQuantize_fp32");
-        w.i64(1);
+        if self.plain {
+            w.header("DepthwiseDenseAffine_fp32");
+            w.i64(2);
+        } else {
+            w.header("DepthwiseDenseAffineQuantize_fp32");
+            w.i64(1);
+        }
         w.model_base("");
         w.bool(false); // host_only
         w.bool(self.binary_mode);
@@ -656,13 +684,15 @@ impl Layer for DepthwiseDenseAffineQuantize {
         w.index(input_point);
         w.index(depth);
         w.bool(cfg!(feature = "cuda")); // cublasEnable
-        w.bool(c.quantize);
-        w.i32(c.weight_bits);
-        w.i32(c.output_bits);
-        w.i32(c.input_bits);
-        w.f32(c.weight_scale);
-        w.f32(c.output_scale);
-        w.f32(c.input_scale);
+        if !self.plain {
+            w.bool(c.quantize);
+            w.i32(c.weight_bits);
+            w.i32(c.output_bits);
+            w.i32(c.input_bits);
+            w.f32(c.weight_scale);
+            w.f32(c.output_scale);
+            w.f32(c.input_scale);
+        }
         let (depth, op, ip) = self.dims();
         w.tensor_any_f32(&param_shape(&[depth, op, ip]), &self.weights()?);
         w.tensor_any_f32(&param_shape(&[depth, op]), &self.bias()?);
@@ -670,8 +700,12 @@ impl Layer for DepthwiseDenseAffineQuantize {
     }
 
     fn load_object(&mut self, r: &mut ObjectReader<'_>) -> Result<(), LayerError> {
-        r.expect_header(&["DepthwiseDenseAffineQuantize_fp32"])?;
-        r.version(&[1])?;
+        let name = r.expect_header(&[
+            "DepthwiseDenseAffineQuantize_fp32",
+            "DepthwiseDenseAffine_fp32",
+        ])?;
+        let plain = name == "DepthwiseDenseAffine_fp32";
+        let version = r.version(if plain { &[1, 2] } else { &[1] })?;
         r.model_base()?;
         r.bool()?; // host_only
         let binary_mode = r.bool()?;
@@ -681,14 +715,29 @@ impl Layer for DepthwiseDenseAffineQuantize {
         let output_shape = r.indices()?;
         let input_point = r.index()?;
         let depth = r.index()?;
-        r.bool()?; // cublasEnable
-        let quantize = r.bool()?;
-        let weight_bits = r.i32()?;
-        let output_bits = r.i32()?;
-        let input_bits = r.i32()?;
-        let weight_scale = r.f32()?;
-        let output_scale = r.f32()?;
-        let input_scale = r.f32()?;
+        if !plain || version >= 2 {
+            r.bool()?; // cublasEnable
+        }
+        let defaults = DepthwiseDenseAffineQuantizeConfig::default();
+        let (quantize, weight_bits, output_bits, input_bits) = if plain {
+            (
+                false,
+                defaults.weight_bits,
+                defaults.output_bits,
+                defaults.input_bits,
+            )
+        } else {
+            (r.bool()?, r.i32()?, r.i32()?, r.i32()?)
+        };
+        let (weight_scale, output_scale, input_scale) = if plain {
+            (
+                defaults.weight_scale,
+                defaults.output_scale,
+                defaults.input_scale,
+            )
+        } else {
+            (r.f32()?, r.f32()?, r.f32()?)
+        };
         let (_, w) = r.tensor_any_f32()?;
         let (_, b) = r.tensor_any_f32()?;
         let config = DepthwiseDenseAffineQuantizeConfig {
@@ -706,7 +755,11 @@ impl Layer for DepthwiseDenseAffineQuantize {
             initializer,
             seed: self.config.seed,
         };
-        let mut layer = Self::new(config)?;
+        let mut layer = if plain {
+            Self::new_plain(config)?
+        } else {
+            Self::new(config)?
+        };
         layer.binary_mode = binary_mode;
         layer.parameter_lock = self.parameter_lock;
         if !input_shape.is_empty() {
