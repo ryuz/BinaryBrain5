@@ -125,7 +125,7 @@ fn compile_cuda_kernels(cuda_root: &std::path::Path) {
     // default: the shared libcudart.so.13 JIT-compiles PTX at start up, which
     // breaks with a mismatched libnvidia-ptxjitcompiler (seen on WSL2).
     println!("cargo:rustc-link-lib=static=cudart_static");
-    println!("cargo:rustc-link-lib=dylib=cublas");
+    // cuBLAS is opened at run time (dlopen in cuda/models.cu), not linked.
     println!("cargo:rustc-link-lib=dylib=dl");
     println!("cargo:rustc-link-lib=dylib=rt");
     println!("cargo:rustc-link-lib=dylib=pthread");

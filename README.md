@@ -30,7 +30,8 @@ BinaryBrain4 の不具合一覧（[docs/binarybrain4-issues.md](docs/binarybrain
 ## ビルド
 
 feature は `cuda`（CUDA カーネル。ビルドに CUDA Toolkit が必要）と `python`（PyO3 の Python
-拡張。maturin は自動で有効にする）の 2 つで、既定はどちらも無効（CPU のみの Rust ライブラリ）。
+拡張。maturin は `--features` を指定しなければ自動で有効にする）の 2 つで、既定はどちらも無効
+（CPU のみの Rust ライブラリ）。maturin で `--features` を指定するときは `python` も並べる。
 
 CPU ビルドとテスト:
 
@@ -60,8 +61,12 @@ maturin develop --manifest-path BinaryBrain5/Cargo.toml --release
 CUDA 版:
 
 ```bash
-maturin develop --manifest-path BinaryBrain5/Cargo.toml --release --features cuda
+maturin develop --manifest-path BinaryBrain5/Cargo.toml --release --features cuda,python
 ```
+
+GPU で DenseAffine を使うには cuBLAS が要る。CUDA Toolkit が無い環境では
+`pip install nvidia-cublas`（パッケージとして配布するときは `binarybrain5[cuda]` の依存）で入れる。
+見つからない場合、DenseAffine だけ CPU で計算する（[docs/cuda.md](docs/cuda.md)）。
 
 ## Python の基本例
 

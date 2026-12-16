@@ -17,19 +17,94 @@
 
 #include <cublas_v2.h>
 
+#include <dlfcn.h>
+
+#include <cstdlib>
+
+#include <mutex>
+#include <string>
+#include <vector>
+
+// cuBLAS is opened at run time (dlopen) on the first GEMM, so the module
+// loads without it: from BB5_CUBLAS_PATH (a file) when set, else from the
+// directories added by bb5_cublas_add_search_dir
+// (the Python module adds the pip `nvidia-cublas` package), then by soname
+// (LD_LIBRARY_PATH, the build-time CUDA Toolkit RUNPATH, ldconfig).
+
+// Returned when libcublas cannot be opened (see TensorError's message).
+constexpr int kCublasNotFound = 19999;
+
 namespace {
 
-cublasHandle_t dense_handle()
+constexpr const char* kCublasSoname = "libcublas.so.13";
+
+using CreateFn = cublasStatus_t (*)(cublasHandle_t*);
+using SetStreamFn = cublasStatus_t (*)(cublasHandle_t, cudaStream_t);
+using SetMathModeFn = cublasStatus_t (*)(cublasHandle_t, cublasMath_t);
+using SgemmFn = cublasStatus_t (*)(
+    cublasHandle_t, cublasOperation_t, cublasOperation_t, int, int, int, const float*,
+    const float*, int, const float*, int, const float*, float*, int);
+
+struct Cublas {
+    bool tried = false;
+    void* library = nullptr;
+    SetStreamFn set_stream = nullptr;
+    SgemmFn sgemm = nullptr;
+    cublasHandle_t handle = nullptr;
+};
+
+std::mutex& cublas_mutex()
 {
-    static cublasHandle_t handle = [] {
-        cublasHandle_t h = nullptr;
-        cublasCreate(&h);
-        // Plain FP32 GEMM (no TF32), as BinaryBrain4.
-        cublasSetMathMode(h, CUBLAS_DEFAULT_MATH);
-        return h;
-    }();
-    cublasSetStream(handle, bb5_cuda_stream());
-    return handle;
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::vector<std::string>& cublas_dirs()
+{
+    static std::vector<std::string> dirs;
+    return dirs;
+}
+
+void* open_cublas()
+{
+    // BB5_CUBLAS_PATH: the library file to use (nothing else is tried).
+    if (const char* path = getenv("BB5_CUBLAS_PATH"); path && *path) {
+        return dlopen(path, RTLD_NOW | RTLD_GLOBAL);
+    }
+    for (const std::string& dir : cublas_dirs()) {
+        const std::string path = dir + "/" + kCublasSoname;
+        if (void* library = dlopen(path.c_str(), RTLD_NOW | RTLD_GLOBAL)) return library;
+    }
+    return dlopen(kCublasSoname, RTLD_NOW | RTLD_GLOBAL);
+}
+
+// The loaded cuBLAS with its handle, or nullptr when it is not available.
+Cublas* cublas()
+{
+    static Cublas state;
+    std::lock_guard<std::mutex> lock(cublas_mutex());
+    if (!state.tried) {
+        state.tried = true;
+        void* library = open_cublas();
+        if (library) {
+            auto create = reinterpret_cast<CreateFn>(dlsym(library, "cublasCreate_v2"));
+            auto set_math_mode =
+                reinterpret_cast<SetMathModeFn>(dlsym(library, "cublasSetMathMode"));
+            state.set_stream = reinterpret_cast<SetStreamFn>(dlsym(library, "cublasSetStream_v2"));
+            state.sgemm = reinterpret_cast<SgemmFn>(dlsym(library, "cublasSgemm_v2"));
+            if (create && set_math_mode && state.set_stream && state.sgemm
+                && create(&state.handle) == CUBLAS_STATUS_SUCCESS) {
+                // Plain FP32 GEMM (no TF32), as BinaryBrain4.
+                set_math_mode(state.handle, CUBLAS_DEFAULT_MATH);
+                state.library = library;
+            } else {
+                state.handle = nullptr;
+            }
+        }
+    }
+    if (!state.library) return nullptr;
+    state.set_stream(state.handle, bb5_cuda_stream());
+    return &state;
 }
 
 int cublas_status(cublasStatus_t status)
@@ -136,8 +211,10 @@ extern "C" int bb5_dense_forward_f32(
     if (const int status = launch_status()) return status;
     if (input_size == 0) return 0;
     const float one = 1.0f;
-    return cublas_status(cublasSgemm(
-        dense_handle(), CUBLAS_OP_N, CUBLAS_OP_N,
+    Cublas* blas = cublas();
+    if (!blas) return kCublasNotFound;
+    return cublas_status(blas->sgemm(
+        blas->handle, CUBLAS_OP_N, CUBLAS_OP_N,
         static_cast<int>(frames), static_cast<int>(output_size), static_cast<int>(input_size),
         &one, input, static_cast<int>(input_stride), weights, static_cast<int>(input_size),
         &one, output, static_cast<int>(output_stride)));
@@ -154,7 +231,6 @@ extern "C" int bb5_dense_backward_f32(
     if (frames == 0 || (input_size == 0 && output_size == 0)) return 0;
     const float zero = 0.0f;
     const float one = 1.0f;
-    cublasHandle_t handle = dense_handle();
     if (input_size > 0) {
         if (output_size == 0) {
             bb5_zero_f32_kernel<<<static_cast<unsigned>((frames * input_size + kThreads - 1) / kThreads),
@@ -162,15 +238,17 @@ extern "C" int bb5_dense_backward_f32(
                 input_gradient, input_gradient_stride, frames, input_size);
             return launch_status();
         }
-        int status = cublas_status(cublasSgemm(
-            handle, CUBLAS_OP_N, CUBLAS_OP_T,
+        Cublas* blas = cublas();
+        if (!blas) return kCublasNotFound;
+        int status = cublas_status(blas->sgemm(
+            blas->handle, CUBLAS_OP_N, CUBLAS_OP_T,
             static_cast<int>(frames), static_cast<int>(input_size), static_cast<int>(output_size),
             &one, gradient, static_cast<int>(gradient_stride), weights,
             static_cast<int>(input_size), &zero, input_gradient,
             static_cast<int>(input_gradient_stride)));
         if (status) return status;
-        status = cublas_status(cublasSgemm(
-            handle, CUBLAS_OP_T, CUBLAS_OP_N,
+        status = cublas_status(blas->sgemm(
+            blas->handle, CUBLAS_OP_T, CUBLAS_OP_N,
             static_cast<int>(input_size), static_cast<int>(output_size), static_cast<int>(frames),
             &one, input, static_cast<int>(input_stride), gradient,
             static_cast<int>(gradient_stride), &one, grad_weights,
@@ -182,4 +260,19 @@ extern "C" int bb5_dense_backward_f32(
                                bb5_cuda_stream()>>>(gradient, gradient_stride, grad_bias, frames);
     }
     return launch_status();
+}
+
+// Adds a directory searched first for libcublas.so.13 (before the first GEMM).
+extern "C" int bb5_cublas_add_search_dir(const char* dir)
+{
+    if (!dir) return 0;
+    std::lock_guard<std::mutex> lock(cublas_mutex());
+    cublas_dirs().emplace_back(dir);
+    return 0;
+}
+
+// 1 when cuBLAS can be opened (opens it).
+extern "C" int bb5_cublas_available()
+{
+    return cublas() ? 1 : 0;
 }

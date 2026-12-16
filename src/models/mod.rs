@@ -410,7 +410,7 @@ impl DenseAffine {
             return Err(ModelError::ShapeMismatch);
         }
         #[cfg(feature = "cuda")]
-        if !input.is_device_available() && self.weights_device.is_some() {
+        if !input.is_device_available() && self.weights_device.is_some() && cublas_ready() {
             let device_input = FrameBuffer::from_values(
                 input.frame_size(),
                 input.node_shape().to_vec(),
@@ -421,7 +421,7 @@ impl DenseAffine {
             return self.forward_impl(&device_input);
         }
         #[cfg(feature = "cuda")]
-        if input.is_device_available() {
+        if input.is_device_available() && cublas_ready() {
             self.ensure_device_state()?;
             let weights = self.weights_device.as_ref().unwrap();
             let bias = self.bias_device.as_ref().unwrap();
@@ -488,6 +488,7 @@ impl DenseAffine {
             .cached_input
             .as_ref()
             .is_some_and(FrameBuffer::is_device_available)
+            && cublas_ready()
         {
             self.ensure_device_state()?;
         }
@@ -500,7 +501,7 @@ impl DenseAffine {
             return Err(ModelError::ShapeMismatch);
         }
         #[cfg(feature = "cuda")]
-        if input.is_device_available() && !gradient.is_device_available() {
+        if input.is_device_available() && !gradient.is_device_available() && cublas_ready() {
             let device_gradient = FrameBuffer::from_values(
                 gradient.frame_size(),
                 gradient.node_shape().to_vec(),
@@ -511,7 +512,7 @@ impl DenseAffine {
             return self.backward_impl(&device_gradient);
         }
         #[cfg(feature = "cuda")]
-        if input.is_device_available() && gradient.is_device_available() {
+        if input.is_device_available() && gradient.is_device_available() && cublas_ready() {
             let weights = self.weights_device.as_ref().unwrap();
             let output_gradient =
                 FrameBuffer::new(input.frame_size(), vec![self.input_size], DType::F32, false)?;
@@ -575,6 +576,14 @@ impl DenseAffine {
             input.is_device_available(),
         )
     }
+}
+
+/// Whether DenseAffine can use cuBLAS on the GPU (decided once). Without it
+/// (no `nvidia-cublas` package nor CUDA Toolkit) the layer runs on the host.
+#[cfg(feature = "cuda")]
+fn cublas_ready() -> bool {
+    static READY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *READY.get_or_init(crate::cuda::runtime::cublas_available)
 }
 
 /// Rectified linear activation with a straight derivative at positive inputs.

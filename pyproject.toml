@@ -20,6 +20,10 @@ license = "PolyForm-Small-Business-1.0.0"
 license-files = ["LICENSE.md", "COMMERCIAL-LICENSE.md", "THIRD_PARTY_LICENSES.md"]
 dependencies = ["numpy>=1.24"]
 
+[project.optional-dependencies]
+# cuBLAS for the CUDA build (DenseAffine on the GPU)
+cuda = ["nvidia-cublas>=13,<14"]
+
 [project.urls]
 Repository = "https://github.com/ryuz/BinaryBrain5"
 
