@@ -1518,7 +1518,7 @@ macro_rules! shape_preserving_layer {
                 w.header($object);
                 w.i64(1);
                 if $binarize_base {
-                    w.binarize_base(&self.shape, 0.0, -1.0, 1.0);
+                    w.binarize_base(&self.shape, 0.0, -1.0, 1.0, crate::layers::FP32_LEVELS);
                     w.bool(false); // binary_mode
                 } else {
                     w.activation_base(&self.shape);
@@ -1530,7 +1530,7 @@ macro_rules! shape_preserving_layer {
                 r.expect_header(&[$object])?;
                 r.version(&[1])?;
                 self.shape = if $binarize_base {
-                    let (shape, ..) = r.binarize_base()?;
+                    let shape = r.binarize_base()?.shape;
                     if r.bool()? {
                         return Err(LayerError::InvalidParameter(
                             concat!($name, " object: binary_mode is not supported").into(),
@@ -1597,7 +1597,12 @@ impl Layer for ReLU {
             "ReLU_fp32_fp32"
         });
         w.i64(1);
-        w.binarize_base(&self.shape, 0.0, -1.0, 1.0);
+        let levels = if self.bit_dtype {
+            crate::layers::BIT_LEVELS
+        } else {
+            crate::layers::FP32_LEVELS
+        };
+        w.binarize_base(&self.shape, 0.0, -1.0, 1.0, levels);
         w.bool(self.binary_mode());
         Ok(())
     }
@@ -1605,7 +1610,7 @@ impl Layer for ReLU {
     fn load_object(&mut self, r: &mut ObjectReader<'_>) -> Result<(), LayerError> {
         let name = r.expect_header(&["ReLU_fp32_fp32", "ReLU_bit_fp32"])?;
         r.version(&[1])?;
-        let (shape, ..) = r.binarize_base()?;
+        let shape = r.binarize_base()?.shape;
         let binary_mode = r.bool()?;
         *self = ReLU::new().with_bit_dtype(name == "ReLU_bit_fp32");
         self.binary_mode = binary_mode || self.bit_dtype;

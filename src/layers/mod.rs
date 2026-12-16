@@ -72,7 +72,14 @@ pub use depthwise_dense::{
 pub use differentiable_lut::DifferentiableLut;
 pub use modulation::{BinaryToReal, RealToBinary};
 pub use normalization::BatchNormalization;
-pub use object::{ObjectReader, ObjectWriter};
+pub use object::{BinarizeBase, ObjectReader, ObjectWriter};
+
+/// `(binary_low, binary_high)` that BinaryBrain4 saves in the `Binarize`
+/// part of the FP32 activations that do not set them.
+pub(crate) const FP32_LEVELS: (f64, f64) = (-1.0, 1.0);
+/// The same for the BIT activations: BinaryBrain4 converts its `Bit`
+/// values to `-1` / `+1` (BIT outputs are `0` / `1` all the same).
+pub(crate) const BIT_LEVELS: (f64, f64) = (-1.0, 1.0);
 pub use optimizer::{OptimizerAdaGrad, OptimizerAdam, OptimizerSgd, zero_grad};
 pub use pooling::MaxPooling;
 pub use sequential::{Sequential, Shared};

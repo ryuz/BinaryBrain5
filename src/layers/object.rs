@@ -33,6 +33,17 @@ struct NameSlot {
     headers: u32,
 }
 
+/// The `Binarize` part of BinaryBrain4's activation objects.
+#[derive(Clone, Debug)]
+pub struct BinarizeBase {
+    pub shape: Vec<usize>,
+    pub th: f32,
+    pub min: f32,
+    pub max: f32,
+    /// `(binary_low, binary_high)`; `None` in version 1 data.
+    pub levels: Option<(f64, f64)>,
+}
+
 /// Writes BinaryBrain4 object data.
 #[derive(Default)]
 pub struct ObjectWriter {
@@ -139,14 +150,25 @@ impl ObjectWriter {
         self.indices(shape);
     }
 
-    /// `Binarize::DumpObjectData` (the base of BinaryBrain4's activations).
-    pub fn binarize_base(&mut self, shape: &[usize], th: f32, min: f32, max: f32) {
-        self.i64(1);
+    /// `Binarize::DumpObjectData` (the base of BinaryBrain4's activations),
+    /// version 2: the hard-tanh range and then the output levels
+    /// `(binary_low, binary_high)`.
+    pub fn binarize_base(
+        &mut self,
+        shape: &[usize],
+        th: f32,
+        min: f32,
+        max: f32,
+        levels: (f64, f64),
+    ) {
+        self.i64(2);
         self.activation_base(shape);
         self.bool(false); // host_only
         self.f32(th);
         self.f32(min);
         self.f32(max);
+        self.f64(levels.0);
+        self.f64(levels.1);
     }
 
     fn tensor_body(&mut self, shape: &[usize], element_size: usize, data: &[u8]) {
@@ -354,12 +376,24 @@ impl<'a> ObjectReader<'a> {
         self.indices()
     }
 
-    /// `Binarize::LoadObjectData`; returns `(shape, th, min, max)`.
-    pub fn binarize_base(&mut self) -> Result<(Vec<usize>, f32, f32, f32), LayerError> {
-        self.version(&[1])?;
+    /// `Binarize::LoadObjectData` (version 1, or 2 with the output levels).
+    pub fn binarize_base(&mut self) -> Result<BinarizeBase, LayerError> {
+        let version = self.version(&[1, 2])?;
         let shape = self.activation_base()?;
         self.bool()?; // host_only
-        Ok((shape, self.f32()?, self.f32()?, self.f32()?))
+        let (th, min, max) = (self.f32()?, self.f32()?, self.f32()?);
+        let levels = if version >= 2 {
+            Some((self.f64()?, self.f64()?))
+        } else {
+            None
+        };
+        Ok(BinarizeBase {
+            shape,
+            th,
+            min,
+            max,
+            levels,
+        })
     }
 
     fn tensor_body(&mut self, element_size: usize) -> Result<(Vec<usize>, &'a [u8]), LayerError> {
