@@ -10,7 +10,9 @@ BinaryBrain4's ``samples/python/mnist/MnistDifferentiableLutCnn.ipynb``:
   8 epochs
 
 Every layer is a LUT, so the trained network maps directly to FPGA LUTs.
-See ``lut_cnn_model.py`` for the network definition. ``--verilog`` writes the
+See ``lut_cnn_model.py`` for the network definition; ``--variant script``
+builds the network of BinaryBrain4's ``MnistDifferentiableLutCnn.py``
+(DifferentiableLut with default connections instead of AverageLut). ``--verilog`` writes the
 three convolution blocks as AXI4-Stream Verilog modules (``<name>Cnv0`` ..
 ``<name>Cnv2``), as the BinaryBrain4 sample.
 
@@ -41,8 +43,11 @@ def main() -> None:
     parser.add_argument("--frame-modulation-size", type=int, default=7)
     parser.add_argument("--verilog", default=None, help="Verilog output file")
     parser.add_argument("--module-name", default="MnistLutCnn")
+    parser.add_argument("--variant", choices=["notebook", "script"], default="notebook",
+                        help="network of MnistDifferentiableLutCnn.ipynb (default) or "
+                             "MnistDifferentiableLutCnn.py (DifferentiableLut only)")
     args = parser.parse_args()
-    net, _ = make_lut_cnn(args.frame_modulation_size)
+    net, _ = make_lut_cnn(args.frame_modulation_size, variant=args.variant)
     fit(net, args)
 
     if args.verilog:

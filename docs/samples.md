@@ -2,13 +2,13 @@
 
 | サンプル | 内容 | BinaryBrain4 の対応サンプル |
 |---|---|---|
-| `examples/mnist_lut_cnn.py` | LUT-Network CNN（全層 LUT） | `samples/python/mnist/MnistDifferentiableLutCnn.ipynb` |
-| `examples/mnist_differentiable_lut_simple.py` | LUT-Network MLP（全層 LUT） | `samples/python/mnist/MnistDifferentiableLutSimple.py` |
+| `examples/mnist_lut_cnn.py` | LUT-Network CNN（全層 LUT）。`--variant script` で `.py` 版のネット（AverageLut の代わりに DifferentiableLut） | `samples/python/mnist/MnistDifferentiableLutCnn.ipynb`、`MnistDifferentiableLutCnn.py` |
+| `examples/mnist_differentiable_lut_simple.py` | LUT-Network MLP（全層 LUT） | `samples/python/mnist/MnistDifferentiableLutSimple.py`、`MnistDifferentiableLutSimple.ipynb`（後半の接続・LUT テーブルの確認は `get_connection_list()` 等で同様に可能） |
 | `examples/mnist_dense.py` | FP32 MLP | `samples/python/mnist/MnistDenseAffine.ipynb` |
 | `examples/mnist_stochastic_lut_cnn.py` | 確率的 LUT-CNN（非 2 値 DifferentiableLut + StochasticMaxPooling + Reduce）。学習後に BinaryLut（BIT 型）へ変換して評価 | `samples/python/mnist/MnistStochasticLutCnn.ipynb` |
 | `examples/mnist_differentiable_lut_hls.py` | HLS 向け LUT-MLP（Binarize + DifferentiableLut 3 層 + DepthwiseDenseAffineQuantize）。学習後に HLS ソースとテストベンチ用データを出力 | `samples/python/mnist/MnistDifferentiableLutHls.ipynb` |
 | `examples/mnist_dense_cnn.py` | FP32 CNN（DenseAffine を Convolution2d で畳み込み） | `samples/cpp/mnist/MnistDenseCnn.cpp`（DenseAffine + BatchNormalization + ReLU） |
-| `examples/mnist_differentiable_lut4_simple.py` | 4 入力 LUT（`N=4`）の LUT-MLP（Tang Nano 4K 向け）。学習後に Verilog と第 1 層の接続・W・LUT テーブルを出力 | `samples/python/mnist/MnistDifferentiableLut4Simple.py` |
+| `examples/mnist_differentiable_lut4_simple.py` | 4 入力 LUT（`N=4`）の LUT-MLP（Tang Nano 4K 向け）。学習後に Verilog と第 1 層の接続・W・LUT テーブルを出力 | `samples/python/mnist/MnistDifferentiableLut4Simple.py`、`MnistDifferentiableLut4Simple.ipynb`（ノートブック版は `--frame-modulation-size 15`） |
 | `examples/mnist_lut_mobilenet.py` | MobileNet 型 LUT-CNN（pointwise・depthwise・pointwise の LUT 畳み込み） | `samples/python/mnist/MnistDifferentiableLutCnnMobileNet.ipynb` |
 | `examples/mnist_ae_lut_cnn.py` | LUT-CNN のオートエンコーダ（LossMeanSquaredError で入力を再構成）。`--image FILE` で入力と再構成画像を PGM に出力 | `samples/python/mnist/MnistAeDifferentiableLutCnn.ipynb` |
 | `examples/mnist_semantic_segmentation_simple.py` | セマンティックセグメンテーション（3×3 枚の数字の 84×84 画像から中央 28×28 の画素ごとに 11 クラス）。30 層の Switcher（2 値化 DenseAffine と LUT）で、Dense 学習のあと 1 層ずつ LUT に蒸留・学習する。各段階を `--save-path` に保存し、再実行時は続きから | `samples/python/mnist/MnistSemanticSegmentationSimple.ipynb` |
