@@ -164,7 +164,23 @@ macro_rules! layer_methods {
             /// Fixes the input node shape and returns the output node shape.
             fn set_input_shape(&self, shape: &Bound<'_, PyAny>) -> PyResult<Vec<usize>> {
                 let shape = shape_arg(shape)?;
-                self.inner.lock().set_input_shape(&shape).map_err(convert_error)
+                Layer::set_input_shape(&mut self.inner.clone(), &shape).map_err(convert_error)
+            }
+
+            /// The input node shape of the last `set_input_shape` / `forward`.
+            fn get_input_shape(&self) -> Vec<usize> {
+                Layer::input_shape(&self.inner)
+            }
+
+            /// The output node shape of the last `set_input_shape` / `forward`.
+            fn get_output_shape(&self) -> Vec<usize> {
+                Layer::output_shape(&self.inner)
+            }
+
+            /// BinaryBrain4 `get_info`: the layer structure and shapes as text.
+            #[pyo3(signature = (depth=0, *, columns=70, nest=0))]
+            fn get_info(&self, depth: usize, columns: usize, nest: usize) -> String {
+                crate::layers::info_string(&self.inner, depth, columns, nest)
             }
 
             #[pyo3(signature = (x, train=true))]
@@ -354,22 +370,13 @@ layer_methods!(PyDifferentiableLut {
         Ok(())
     }
 
-    #[pyo3(name = "get_input_shape")]
-    fn shape_of_input(&self) -> PyResult<Vec<usize>> {
-        Ok(self.inner.lock().input_shape().to_vec())
-    }
-
-    #[pyo3(name = "get_output_shape")]
-    fn shape_of_output(&self) -> PyResult<Vec<usize>> {
-        Ok(self.inner.lock().output_shape().to_vec())
-    }
 
     fn get_input_node_size(&self) -> PyResult<usize> {
-        Ok(self.shape_of_input()?.iter().product())
+        Ok(Layer::input_shape(&self.inner).iter().product())
     }
 
     fn get_output_node_size(&self) -> PyResult<usize> {
-        Ok(self.shape_of_output()?.iter().product())
+        Ok(Layer::output_shape(&self.inner).iter().product())
     }
 
     /// BinaryBrain4 `get_node_connection_size`: LUT inputs of a node.
@@ -495,22 +502,13 @@ layer_methods!(PyAverageLut {
         lut_table_list(self.boxed().as_ref())
     }
 
-    #[pyo3(name = "get_input_shape")]
-    fn shape_of_input(&self) -> PyResult<Vec<usize>> {
-        Ok(lut_info(self.boxed().as_ref())?.input_shape)
-    }
-
-    #[pyo3(name = "get_output_shape")]
-    fn shape_of_output(&self) -> PyResult<Vec<usize>> {
-        Ok(lut_info(self.boxed().as_ref())?.output_shape)
-    }
 
     fn get_input_node_size(&self) -> PyResult<usize> {
-        Ok(self.shape_of_input()?.iter().product())
+        Ok(Layer::input_shape(&self.inner).iter().product())
     }
 
     fn get_output_node_size(&self) -> PyResult<usize> {
-        Ok(self.shape_of_output()?.iter().product())
+        Ok(Layer::output_shape(&self.inner).iter().product())
     }
 
     /// BinaryBrain4 `get_node_connection_size`: LUT inputs of a node.
@@ -930,10 +928,23 @@ impl PySequential {
     /// Fixes the input node shape and returns the output node shape.
     fn set_input_shape(&self, shape: &Bound<'_, PyAny>) -> PyResult<Vec<usize>> {
         let shape = shape_arg(shape)?;
-        self.inner
-            .lock()
-            .set_input_shape(&shape)
-            .map_err(convert_error)
+        Layer::set_input_shape(&mut self.inner.clone(), &shape).map_err(convert_error)
+    }
+
+    /// The input node shape of the last `set_input_shape` / `forward`.
+    fn get_input_shape(&self) -> Vec<usize> {
+        Layer::input_shape(&self.inner)
+    }
+
+    /// The output node shape of the last `set_input_shape` / `forward`.
+    fn get_output_shape(&self) -> Vec<usize> {
+        Layer::output_shape(&self.inner)
+    }
+
+    /// BinaryBrain4 `get_info`: the layer structure and shapes as text.
+    #[pyo3(signature = (depth=0, *, columns=70, nest=0))]
+    fn get_info(&self, depth: usize, columns: usize, nest: usize) -> String {
+        crate::layers::info_string(&self.inner, depth, columns, nest)
     }
 
     #[pyo3(signature = (x, train=true))]
@@ -1028,10 +1039,7 @@ impl PySequential {
     ) -> Result<(), PyErr> {
         self.fill(model_list, name.as_deref())?;
         if let Some(shape) = input_shape {
-            self.inner
-                .lock()
-                .set_input_shape(&shape)
-                .map_err(convert_error)?;
+            Layer::set_input_shape(&mut self.inner.clone(), &shape).map_err(convert_error)?;
         }
         Ok(())
     }
@@ -1271,22 +1279,13 @@ layer_methods!(PyBinaryLut {
         Ok(())
     }
 
-    #[pyo3(name = "get_input_shape")]
-    fn shape_of_input(&self) -> PyResult<Vec<usize>> {
-        Ok(self.inner.lock().input_shape().to_vec())
-    }
-
-    #[pyo3(name = "get_output_shape")]
-    fn shape_of_output(&self) -> PyResult<Vec<usize>> {
-        Ok(self.inner.lock().output_shape().to_vec())
-    }
 
     fn get_input_node_size(&self) -> PyResult<usize> {
-        Ok(self.shape_of_input()?.iter().product())
+        Ok(Layer::input_shape(&self.inner).iter().product())
     }
 
     fn get_output_node_size(&self) -> PyResult<usize> {
-        Ok(self.shape_of_output()?.iter().product())
+        Ok(Layer::output_shape(&self.inner).iter().product())
     }
 
     /// BinaryBrain4 `get_node_connection_size`: LUT inputs of a node.
@@ -1860,6 +1859,20 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(save_models, module)?)?;
     module.add_function(wrap_pyfunction!(load_models, module)?)?;
     module.add_function(wrap_pyfunction!(get_date_string, module)?)?;
+    module.add_function(wrap_pyfunction!(get_version_string, module)?)?;
+    module.add_function(wrap_pyfunction!(device_synchronize, module)?)?;
+    module.add_function(wrap_pyfunction!(get_device_count, module)?)?;
+    module.add_function(wrap_pyfunction!(get_device_name, module)?)?;
+    module.add_function(wrap_pyfunction!(set_device, module)?)?;
+    let helpers = PyModule::from_code(
+        module.py(),
+        &std::ffi::CString::new(include_str!("helpers.py")).expect("no NUL in helpers.py"),
+        c"binarybrain5_helpers.py",
+        c"binarybrain5._helpers",
+    )?;
+    for name in ["make_image_tile", "write_ppm"] {
+        module.add(name, helpers.getattr(name)?)?;
+    }
     module.add_function(wrap_pyfunction!(get_latest_path, module)?)?;
     module.add_function(wrap_pyfunction!(make_hls_lut_layer, module)?)?;
     module.add_function(wrap_pyfunction!(dump_hls_lut_layer, module)?)?;
@@ -1993,6 +2006,35 @@ fn load_models(
         println!("file not found : {}", path.join(net.name()).display());
     }
     Ok(loaded)
+}
+
+/// Waits for the queued GPU work (BinaryBrain5 extension, for timing).
+#[pyfunction]
+fn device_synchronize() -> PyResult<()> {
+    crate::layers::device_synchronize().map_err(convert_error)
+}
+
+#[pyfunction]
+fn get_version_string() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+#[pyfunction]
+fn get_device_count() -> usize {
+    crate::layers::get_device_count()
+}
+
+/// BinaryBrain4 `get_device_name(device)`; `""` without that CUDA device.
+#[pyfunction]
+#[pyo3(signature = (device=0))]
+fn get_device_name(device: usize) -> String {
+    crate::layers::get_device_name(device).unwrap_or_default()
+}
+
+#[pyfunction]
+#[pyo3(signature = (device=0))]
+fn set_device(device: usize) -> PyResult<()> {
+    crate::layers::set_device(device).map_err(convert_error)
 }
 
 #[pyfunction]

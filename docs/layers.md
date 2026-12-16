@@ -183,6 +183,19 @@ net = bb.Sequential([
 入力フレームバッファが device 上にある（`host_only=False` で作成し CUDA が
 使える）場合は GPU で、host のみの場合は CPU で実行する。
 
+どの層も BinaryBrain4 と同じく `get_input_shape()`・`get_output_shape()`
+（直近の `set_input_shape` / `forward` の形状）と `get_info(depth=0)`
+（層構成と形状の文字列。書式は BinaryBrain4 の `GetInfoString` と同じだが、
+Convolution2d の内部の Im2Col / Col2Im は表示しない）を持つ。モジュール関数は
+`get_version_string()`、`get_device_count()`、`get_device_name(device)`、
+`set_device(device)`（GPU 処理の前に呼ぶ）、`make_image_tile(rows, cols, gen)`、
+`write_ppm(fname, img)` と、計時用の `device_synchronize()`（BinaryBrain5 の
+拡張）。
+
+`name=` / `set_name()` で付けた名前は保存データ（各オブジェクトの Model 部と
+Python Sequential の version 2 形式）に書き、読み込み時は名前が無い層だけが
+保存された名前を受け取る（BinaryBrain4 と同じ）。
+
 ## 使い方（Rust）
 
 ```rust

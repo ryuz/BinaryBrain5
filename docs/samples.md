@@ -11,6 +11,9 @@
 | `examples/mnist_differentiable_lut4_simple.py` | 4 入力 LUT（`N=4`）の LUT-MLP（Tang Nano 4K 向け）。学習後に Verilog と第 1 層の接続・W・LUT テーブルを出力 | `samples/python/mnist/MnistDifferentiableLut4Simple.py` |
 | `examples/mnist_lut_mobilenet.py` | MobileNet 型 LUT-CNN（pointwise・depthwise・pointwise の LUT 畳み込み） | `samples/python/mnist/MnistDifferentiableLutCnnMobileNet.ipynb` |
 | `examples/mnist_ae_lut_cnn.py` | LUT-CNN のオートエンコーダ（LossMeanSquaredError で入力を再構成）。`--image FILE` で入力と再構成画像を PGM に出力 | `samples/python/mnist/MnistAeDifferentiableLutCnn.ipynb` |
+| `examples/mnist_semantic_segmentation_simple.py` | セマンティックセグメンテーション（3×3 枚の数字の 84×84 画像から中央 28×28 の画素ごとに 11 クラス）。30 層の Switcher（2 値化 DenseAffine と LUT）で、Dense 学習のあと 1 層ずつ LUT に蒸留・学習する。各段階を `--save-path` に保存し、再実行時は続きから | `samples/python/mnist/MnistSemanticSegmentationSimple.ipynb` |
+| `examples/mnist_semantic_segmentation.py` | 同上の非 Simple 版（31 層、LUT 側は MobileNet 型ブロック、ノイズなし、出力 26×26） | `samples/python/mnist/MnistSemanticSegmentation.ipynb` |
+| `examples/mnist_segmentation.py` | セグメンテーションサンプル共通のデータ生成・ネットワーク・学習段階・画像出力 | — |
 | `examples/cifar10_lut_cnn.py` | CIFAR-10 LUT-Network CNN（RealToBinary の時間・深さ方向変調 7・15、DifferentiableLutBlock）。`--verilog` で Cnv0〜2 を出力 | `samples/python/cifar10/Cifar10DifferentiableLutCnn.ipynb` |
 | `examples/cifar10_dense_cnn.py` | CIFAR-10 の DenseAffine CNN。FP32 と、BIT 型 2 値化（`ReLU(bin_dtype=BIT)`）の時間・深さ方向変調の 8 パターン（`--pattern`） | `samples/python/cifar10/Cifar10DenseCnn.ipynb` |
 | `examples/cifar10_data.py` | CIFAR-10（バイナリ版、MD5 検査）の読み込み。torchvision の `ToTensor` と同じ値 | — |
@@ -33,6 +36,7 @@ Python サンプルは共通のオプションを持つ。
 | `--smoke`、`--smoke-samples` | 少数データでの動作確認 |
 | `--progress N` | N ステップごとに途中経過を表示 |
 | `--save-path DIR`、`--load` | 各エポックの終わりに `DIR/<日時>/` へ保存（BinaryBrain4 の `save_networks` 形式）。`--load` は学習前に最新を読む |
+| `--epochs`、`--distill-epochs`、`--layer-epochs`、`--lut-layers`（セグメンテーション） | Dense 学習・層ごとの蒸留・層ごとの学習のエポック数と、LUT に置き換える層数。既定値は BinaryBrain4 と同じだが非常に長い（Simple 版で約 1 日） |
 | `--verilog FILE`（LUT 層のサンプル） | 学習後に Verilog を出力。`mnist_differentiable_lut_simple.py` は `--readmemb FILE` で RTL シミュレーション用データも出力（[fpga.md](fpga.md)） |
 
 ネットワークの書き方は BinaryBrain4 と同じで、`import binarybrain as bb` を

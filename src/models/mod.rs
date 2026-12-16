@@ -116,6 +116,8 @@ pub struct DenseAffine {
     grad_bias: Vec<f32>,
     /// BinaryBrain4 `parameter_lock`: no parameters for the optimizer.
     parameter_lock: bool,
+    /// BinaryBrain4 `binary` command: stored (and saved) only.
+    binary_mode: bool,
     cached_input: Option<FrameBuffer>,
     #[cfg(feature = "cuda")]
     weights_device: Option<Tensor>,
@@ -147,6 +149,7 @@ impl DenseAffine {
             grad_weights: vec![0.0; input_size * output_size],
             grad_bias: vec![0.0; output_size],
             parameter_lock: false,
+            binary_mode: false,
             cached_input: None,
             #[cfg(feature = "cuda")]
             weights_device: None,
@@ -391,6 +394,9 @@ impl DenseAffine {
 
     fn forward_impl(&mut self, input: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
         // BIT inputs (from LUT layers with `bin_dtype=BIT`) are unpacked to F32.
+        // The original input is kept for backward (a BIT input is 1/32 of
+        // its F32 form; BinaryBrain4 also converts it again in backward).
+        let original = input.clone();
         let input = &f32_model_input(input)?;
         if input.node_size() != self.input_size {
             return Err(ModelError::ShapeMismatch);
@@ -439,7 +445,7 @@ impl DenseAffine {
             if code != 0 {
                 return Err(ModelError::Tensor(TensorError::Cuda { code }));
             }
-            self.cached_input = Some(input.clone());
+            self.cached_input = Some(original.clone());
             return Ok(output);
         }
         let input_values = input.to_vec()?;
@@ -458,7 +464,7 @@ impl DenseAffine {
                 output.push(value as f64);
             }
         }
-        self.cached_input = Some(input.clone());
+        self.cached_input = Some(original.clone());
         output_buffer(
             input.frame_size(),
             self.output_size,
@@ -477,10 +483,11 @@ impl DenseAffine {
         {
             self.ensure_device_state()?;
         }
-        let input = self
-            .cached_input
-            .as_ref()
-            .ok_or(ModelError::MissingForwardState)?;
+        let input = &f32_model_input(
+            self.cached_input
+                .as_ref()
+                .ok_or(ModelError::MissingForwardState)?,
+        )?;
         if gradient.frame_size() != input.frame_size() || gradient.node_size() != self.output_size {
             return Err(ModelError::ShapeMismatch);
         }
@@ -608,6 +615,9 @@ impl ReLU {
 
     fn forward_impl(&mut self, input: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
         // BIT inputs (from LUT layers with `bin_dtype=BIT`) are unpacked to F32.
+        // The original input is kept for backward (a BIT input is 1/32 of
+        // its F32 form; BinaryBrain4 also converts it again in backward).
+        let original = input.clone();
         let input = &f32_model_input(input)?;
         #[cfg(feature = "cuda")]
         if input.is_device_available() {
@@ -632,7 +642,7 @@ impl ReLU {
             if code != 0 {
                 return Err(ModelError::Tensor(TensorError::Cuda { code }));
             }
-            self.cached_input = Some(input.clone());
+            self.cached_input = Some(original.clone());
             return Ok(output);
         }
         let values = input
@@ -640,7 +650,7 @@ impl ReLU {
             .into_iter()
             .map(|value| value.max(0.0))
             .collect();
-        self.cached_input = Some(input.clone());
+        self.cached_input = Some(original.clone());
         output_buffer_with_shape(
             input.frame_size(),
             input.node_shape().to_vec(),
@@ -651,10 +661,11 @@ impl ReLU {
 
     fn backward_impl(&self, gradient: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
         require_f32(gradient)?;
-        let input = self
-            .cached_input
-            .as_ref()
-            .ok_or(ModelError::MissingForwardState)?;
+        let input = &f32_model_input(
+            self.cached_input
+                .as_ref()
+                .ok_or(ModelError::MissingForwardState)?,
+        )?;
         if gradient.frame_size() != input.frame_size() || gradient.node_size() != input.node_size()
         {
             return Err(ModelError::ShapeMismatch);
@@ -877,6 +888,9 @@ impl AveragePooling2d {
 
     fn forward_impl(&mut self, input: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
         // BIT inputs (from LUT layers with `bin_dtype=BIT`) are unpacked to F32.
+        // The original input is kept for backward (a BIT input is 1/32 of
+        // its F32 form; BinaryBrain4 also converts it again in backward).
+        let original = input.clone();
         let input = &f32_model_input(input)?;
         let shape = input.node_shape();
         if shape.len() != 3 {
@@ -919,7 +933,7 @@ impl AveragePooling2d {
             }
         }
         self.input_shape = Some(input_shape);
-        self.cached_input = Some(input.clone());
+        self.cached_input = Some(original.clone());
         output_buffer_with_shape(
             input.frame_size(),
             vec![input_shape[0], output_height, output_width],
@@ -930,10 +944,11 @@ impl AveragePooling2d {
 
     fn backward_impl(&self, gradient: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
         require_f32(gradient)?;
-        let input = self
-            .cached_input
-            .as_ref()
-            .ok_or(ModelError::MissingForwardState)?;
+        let input = &f32_model_input(
+            self.cached_input
+                .as_ref()
+                .ok_or(ModelError::MissingForwardState)?,
+        )?;
         let input_shape = self.input_shape.ok_or(ModelError::MissingForwardState)?;
         let output_height = input_shape[1].div_ceil(self.filter_height);
         let output_width = input_shape[2].div_ceil(self.filter_width);
@@ -1109,6 +1124,11 @@ impl Layer for DenseAffine {
 
     fn command(&mut self, args: &[&str]) {
         crate::layers::parameter_lock_command(args, &mut self.parameter_lock);
+        if let ["binary", value] = args
+            && let Some(value) = crate::layers::eval_bool(value)
+        {
+            self.binary_mode = value;
+        }
     }
 
     fn visit_parameters(&mut self, visitor: &mut dyn FnMut(Parameter<'_>)) {
@@ -1156,7 +1176,7 @@ impl Layer for DenseAffine {
         w.i64(1);
         w.model_base("");
         w.bool(false); // host_only
-        w.bool(false); // binary_mode
+        w.bool(self.binary_mode);
         w.f32(std);
         w.string(&kind);
         w.indices(&self.input_shape);
@@ -1172,7 +1192,7 @@ impl Layer for DenseAffine {
         r.version(&[1])?;
         r.model_base()?;
         r.bool()?; // host_only
-        r.bool()?; // binary_mode
+        self.binary_mode = r.bool()?;
         let std = r.f32()?;
         let kind = r.string()?;
         let input_shape = r.indices()?;

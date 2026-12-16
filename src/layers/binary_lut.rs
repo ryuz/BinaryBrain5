@@ -241,6 +241,14 @@ fn not_a_lut(layer: &dyn Layer) -> LayerError {
 }
 
 impl Layer for BinaryLut {
+    fn input_shape(&self) -> Vec<usize> {
+        BinaryLut::input_shape(self).to_vec()
+    }
+
+    fn output_shape(&self) -> Vec<usize> {
+        BinaryLut::output_shape(self).to_vec()
+    }
+
     fn name(&self) -> &'static str {
         "BinaryLut"
     }

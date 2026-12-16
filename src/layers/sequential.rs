@@ -80,6 +80,20 @@ impl Layer for Sequential {
         }
     }
 
+    fn input_shape(&self) -> Vec<usize> {
+        self.layers
+            .first()
+            .map(|l| l.input_shape())
+            .unwrap_or_default()
+    }
+
+    fn output_shape(&self) -> Vec<usize> {
+        self.layers
+            .last()
+            .map(|l| l.output_shape())
+            .unwrap_or_default()
+    }
+
     fn visit_layers_mut(&mut self, visitor: &mut dyn FnMut(&mut dyn Layer)) {
         for layer in &mut self.layers {
             visitor(layer.as_mut());
@@ -91,7 +105,8 @@ impl Layer for Sequential {
     fn dump_object(&self, w: &mut ObjectWriter) -> Result<(), LayerError> {
         w.header("Sequential");
         w.i64(2);
-        w.string("");
+        let name = w.take_name().unwrap_or_default();
+        w.string(&name);
         w.index(self.layers.len());
         for layer in &self.layers {
             layer.dump_object(w)?;
@@ -102,7 +117,8 @@ impl Layer for Sequential {
     fn load_object(&mut self, r: &mut ObjectReader<'_>) -> Result<(), LayerError> {
         r.expect_header(&["Sequential"])?;
         if r.version(&[1, 2])? == 2 {
-            r.string()?;
+            let name = r.string()?;
+            r.record_name(&name);
         }
         let count = r.index()?;
         if count != self.layers.len() {
@@ -121,17 +137,31 @@ impl Layer for Sequential {
 /// A layer shared between several owners (used by the Python binding, where
 /// a layer object stays accessible after it is put into a container).
 /// It also carries the instance name (BinaryBrain4 `set_name`).
-pub struct Shared<T: Layer>(pub Arc<Mutex<T>>, Arc<Mutex<String>>);
+/// It also records the input / output node shapes of the last
+/// `set_input_shape` or `forward` (BinaryBrain4 `get_input_shape`).
+pub struct Shared<T: Layer>(pub Arc<Mutex<T>>, Arc<Mutex<String>>, Arc<Mutex<Shapes>>);
+
+type Shapes = (Vec<usize>, Vec<usize>);
 
 impl<T: Layer> Clone for Shared<T> {
     fn clone(&self) -> Self {
-        Self(Arc::clone(&self.0), Arc::clone(&self.1))
+        Self(
+            Arc::clone(&self.0),
+            Arc::clone(&self.1),
+            Arc::clone(&self.2),
+        )
     }
 }
 
 impl<T: Layer> Shared<T> {
     pub fn new(layer: T) -> Self {
-        Self(Arc::new(Mutex::new(layer)), Arc::default())
+        Self(Arc::new(Mutex::new(layer)), Arc::default(), Arc::default())
+    }
+
+    fn shapes(&self) -> std::sync::MutexGuard<'_, Shapes> {
+        self.2
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub fn set_name(&self, name: &str) {
@@ -162,11 +192,40 @@ impl<T: Layer> Layer for Shared<T> {
     }
 
     fn set_input_shape(&mut self, input_shape: &[usize]) -> Result<Vec<usize>, LayerError> {
-        self.lock().set_input_shape(input_shape)
+        let output = self.lock().set_input_shape(input_shape)?;
+        *self.shapes() = (input_shape.to_vec(), output.clone());
+        Ok(output)
     }
 
     fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LayerError> {
-        self.lock().forward(input, train)
+        let output = self.lock().forward(input, train)?;
+        let mut shapes = self.shapes();
+        if shapes.0 != input.node_shape() || shapes.1 != output.node_shape() {
+            *shapes = (input.node_shape().to_vec(), output.node_shape().to_vec());
+        }
+        Ok(output)
+    }
+
+    fn input_shape(&self) -> Vec<usize> {
+        let own = self.lock().input_shape();
+        if own.is_empty() {
+            self.shapes().0.clone()
+        } else {
+            own
+        }
+    }
+
+    fn output_shape(&self) -> Vec<usize> {
+        let own = self.lock().output_shape();
+        if own.is_empty() {
+            self.shapes().1.clone()
+        } else {
+            own
+        }
+    }
+
+    fn info_text(&self) -> String {
+        self.lock().info_text()
     }
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
@@ -181,12 +240,27 @@ impl<T: Layer> Layer for Shared<T> {
         self.lock().after_update();
     }
 
+    /// Writes the instance name in the object's `Model` base, as BinaryBrain4.
     fn dump_object(&self, w: &mut ObjectWriter) -> Result<(), LayerError> {
-        self.lock().dump_object(w)
+        w.push_name(self.get_name());
+        let result = self.lock().dump_object(w);
+        w.pop_name();
+        result
     }
 
+    /// Takes the saved instance name when not named (BinaryBrain4 `IsNamed`).
     fn load_object(&mut self, r: &mut ObjectReader<'_>) -> Result<(), LayerError> {
-        self.lock().load_object(r)
+        r.push_name();
+        let result = self.lock().load_object(r);
+        let name = r.pop_name();
+        result?;
+        if let Some(name) = name
+            && !name.is_empty()
+            && self.get_name().is_empty()
+        {
+            self.set_name(&name);
+        }
+        Ok(())
     }
 
     fn lut_table(&self) -> Result<Option<LutTable>, LayerError> {

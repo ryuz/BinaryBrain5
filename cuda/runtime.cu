@@ -92,3 +92,21 @@ extern "C" int bb5_cuda_synchronize()
         ? static_cast<int>(cudaSuccess)
         : static_cast<int>(cudaStreamSynchronize(stream));
 }
+
+// Device queries for BinaryBrain4 `get_device_name` / `set_device`.
+extern "C" int bb5_cuda_device_name(int device, char* name, int size)
+{
+    if (size <= 0) return static_cast<int>(cudaErrorInvalidValue);
+    cudaDeviceProp prop;
+    const cudaError_t error = cudaGetDeviceProperties(&prop, device);
+    if (error != cudaSuccess) return static_cast<int>(error);
+    int i = 0;
+    for (; i < size - 1 && prop.name[i] != '\0'; ++i) name[i] = prop.name[i];
+    name[i] = '\0';
+    return 0;
+}
+
+extern "C" int bb5_cuda_set_device(int device)
+{
+    return static_cast<int>(cudaSetDevice(device));
+}

@@ -220,6 +220,23 @@ pub trait Layer: Send {
     /// Visits the direct sub layers of a container.
     fn visit_layers(&self, _visitor: &mut dyn FnMut(&dyn Layer)) {}
 
+    /// The input node shape (BinaryBrain4 `GetInputShape`); empty when not
+    /// known (the Python handles record it, see [`Shared`]).
+    fn input_shape(&self) -> Vec<usize> {
+        Vec::new()
+    }
+
+    /// The output node shape (BinaryBrain4 `GetOutputShape`); empty when not
+    /// known.
+    fn output_shape(&self) -> Vec<usize> {
+        Vec::new()
+    }
+
+    /// Extra text of [`info_string`] after the shapes (e.g. LUT settings).
+    fn info_text(&self) -> String {
+        String::new()
+    }
+
     /// Geometry of a 2D filter layer (`Filter2d` in BinaryBrain4).
     fn filter2d(&self) -> Option<Filter2dInfo> {
         None
@@ -337,12 +354,102 @@ pub(crate) fn require_f32(input: &crate::FrameBuffer) -> Result<(), LayerError> 
     }
 }
 
+/// BinaryBrain4 `GetInfoString` (`get_info` in Python): a separator and
+/// `[ModelName] name` per layer, then the shapes for a leaf layer or the sub
+/// layers of a container (down to `depth` levels, `0`: all).
+pub fn info_string(layer: &dyn Layer, depth: usize, columns: usize, nest: usize) -> String {
+    fn shape(shape: &[usize]) -> String {
+        let items: Vec<String> = shape.iter().map(|v| v.to_string()).collect();
+        format!("{{{}}}", items.join(", "))
+    }
+    fn print(layer: &dyn Layer, depth: usize, columns: usize, nest: usize, out: &mut String) {
+        let indent = " ".repeat(nest * 2);
+        let separator = "-".repeat(columns.saturating_sub(indent.len()));
+        out.push_str(&format!("{indent}{separator}\n"));
+        out.push_str(&format!(
+            "{indent}[{}] {}\n",
+            layer.name(),
+            layer.instance_name().unwrap_or_default()
+        ));
+        let mut children = 0;
+        layer.visit_layers(&mut |_| children += 1);
+        if children == 0 || (depth > 0 && nest + 1 >= depth) {
+            out.push_str(&format!(
+                "{indent} input  shape : {} output shape : {}{}\n",
+                shape(&layer.input_shape()),
+                shape(&layer.output_shape()),
+                layer.info_text()
+            ));
+        } else {
+            layer.visit_layers(&mut |child| print(child, depth, columns, nest + 1, out));
+        }
+        if nest == 0 {
+            out.push_str(&format!("{indent}{separator}\n"));
+        }
+    }
+    let mut out = String::new();
+    print(layer, depth, columns, nest, &mut out);
+    out
+}
+
 #[cfg(test)]
 mod bit_tests;
 #[cfg(test)]
 mod serialization_tests;
 #[cfg(test)]
 mod tests;
+
+/// The number of CUDA devices (`0` without CUDA).
+pub fn get_device_count() -> usize {
+    #[cfg(feature = "cuda")]
+    {
+        let mut count = 0;
+        if unsafe { crate::cuda::runtime::cudaGetDeviceCount(&mut count) } == 0 {
+            return count.max(0) as usize;
+        }
+    }
+    0
+}
+
+/// The name of CUDA device `device` (BinaryBrain4 `get_device_name`), or
+/// `None` without that device.
+pub fn get_device_name(device: usize) -> Option<String> {
+    #[cfg(feature = "cuda")]
+    if device < get_device_count() {
+        let mut name = [0u8; 256];
+        let code = unsafe {
+            crate::cuda::runtime::bb5_cuda_device_name(device as i32, name.as_mut_ptr(), 256)
+        };
+        if code == 0 {
+            let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+            return Some(String::from_utf8_lossy(&name[..end]).into_owned());
+        }
+    }
+    let _ = device;
+    None
+}
+
+/// Selects CUDA device `device` (BinaryBrain4 `set_device`). Call it before
+/// any GPU work: the streams and the memory pool belong to the first device.
+pub fn set_device(device: usize) -> Result<(), LayerError> {
+    if device >= get_device_count() {
+        if device == 0 {
+            return Ok(()); // no GPU: run on the host
+        }
+        return Err(LayerError::InvalidParameter(format!(
+            "device {device} does not exist ({} devices)",
+            get_device_count()
+        )));
+    }
+    #[cfg(feature = "cuda")]
+    {
+        let code = unsafe { crate::cuda::runtime::bb5_cuda_set_device(device as i32) };
+        if code != 0 {
+            return Err(LayerError::Tensor(TensorError::Cuda { code }));
+        }
+    }
+    Ok(())
+}
 
 /// Waits until all queued GPU work has finished (no-op without CUDA).
 /// Useful for timing measurements.
