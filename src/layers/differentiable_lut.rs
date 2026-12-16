@@ -617,7 +617,10 @@ impl DifferentiableLut {
             let (mean, rstd) = if train {
                 (self.mean[node], self.rstd[node])
             } else {
-                (self.running_mean[node], 1.0 / self.running_var[node].sqrt())
+                (
+                    self.running_mean[node],
+                    inference_rstd(self.running_var[node]),
+                )
             };
             for pattern in 0..size {
                 let mut y = table[node * size + pattern];
@@ -1135,7 +1138,10 @@ impl DifferentiableLut {
                 } else if train {
                     (self.mean[node], self.rstd[node])
                 } else {
-                    (self.running_mean[node], 1.0 / self.running_var[node].sqrt())
+                    (
+                        self.running_mean[node],
+                        inference_rstd(self.running_var[node]),
+                    )
                 };
                 for frame in 0..frames {
                     let mut v = outputs[node * frames + frame];
@@ -1501,7 +1507,7 @@ impl Layer for DifferentiableLut {
 
     /// BinaryBrain4 `SparseModel::GetLutTable`: every input pattern is passed
     /// through `DifferentiableLutN::ForwardNode` (inference with the running
-    /// statistics, `rstd = 1 / sqrt(running_var)` without epsilon, products
+    /// statistics, `rstd = 1 / sqrt(running_var + 1e-7)`, products
     /// in the order `W[i] * x0 * x1 * ...`) and the output is `>= 0.5`.
     fn lut_table(&self) -> Result<Option<LutTable>, LayerError> {
         if self.input_shape.is_empty() {
@@ -1528,7 +1534,7 @@ impl Layer for DifferentiableLut {
         let mut table = Vec::with_capacity(nodes * size);
         for node in 0..nodes {
             let weights = &w[node * size..(node + 1) * size];
-            let rstd = 1.0 / var[node].sqrt();
+            let rstd = inference_rstd(var[node]);
             for pattern in 0..size {
                 let mut x = [0.0f32; 6];
                 for (j, value) in x.iter_mut().enumerate().take(n) {
@@ -1676,6 +1682,14 @@ impl Layer for DifferentiableLut {
 ///
 /// The sums are taken in `f64` (BinaryBrain4 uses Kahan-compensated `f32`
 /// sums, which give the correctly rounded `f32` sum in practice), then
+/// `rstd` of the inference (and of the LUT table): `1 / sqrt(running_var + 1e-7)`
+/// (the fixed BinaryBrain4; it added no epsilon on the host and in
+/// `ForwardNode`, and `1 / (sqrt(var) + 1e-7)` in CUDA).
+#[inline]
+pub(crate) fn inference_rstd(running_var: f32) -> f32 {
+    1.0 / (running_var + 1.0e-7).sqrt()
+}
+
 /// `mean = sum * (1 / frames)` and `var = max(1e-5, sum2 * (1 / frames) - mean^2)`
 /// are evaluated in `f32`. Following the rounding exactly matters: when all
 /// frames of a node produce the same LUT output, `y - mean` is a rounding
