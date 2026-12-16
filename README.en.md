@@ -121,3 +121,18 @@ y = net.forward(x_buf, train=True)
 net.backward(loss.calculate(y, t_buf))
 optimizer.update()
 ```
+
+## License
+
+Copyright (C) 2018-2026 by Ryuji Fuchikami
+
+BinaryBrain5 is dual-licensed:
+
+- [PolyForm Small Business License 1.0.0](LICENSE.md): free for individuals and small
+  businesses (fewer than 100 employees and contractors, and less than 1,000,000 USD
+  total revenue in the prior tax year).
+- Commercial license: for companies and organizations outside these terms. See
+  [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md).
+
+The licenses of the third-party software included in the binaries are listed in
+[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
