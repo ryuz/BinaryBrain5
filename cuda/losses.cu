@@ -18,7 +18,7 @@ extern "C" __global__ void bb5_softmax_cross_entropy_kernel(
 {
     const unsigned long long frame =
         static_cast<unsigned long long>(blockIdx.x) * blockDim.x + threadIdx.x;
-    const unsigned long long pixel = blockIdx.y;
+    const unsigned long long pixel = bb5_grid_node();
     if (frame >= frames) return;
 
     double maximum = -1.0e300;
@@ -63,8 +63,7 @@ extern "C" int bb5_softmax_cross_entropy_f32(
 {
     if (frames == 0 || pixels == 0) return 0;
     const unsigned int block_size = 128;
-    const dim3 grid(static_cast<unsigned int>((frames + block_size - 1) / block_size),
-                    static_cast<unsigned int>(pixels));
+    const dim3 grid = bb5_node_grid((frames + block_size - 1) / block_size, pixels);
     bb5_softmax_cross_entropy_kernel<<<grid, block_size, 0, bb5_cuda_stream()>>>(
         logits, logits_stride, target, target_stride, gradient, gradient_stride,
         statistics, statistics_stride, frames, channels, pixels, gradient_scale);

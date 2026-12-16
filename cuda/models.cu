@@ -37,7 +37,7 @@ __global__ void relu_forward_kernel(
     unsigned long long frames)
 {
     const auto frame = static_cast<unsigned long long>(blockIdx.x) * blockDim.x + threadIdx.x;
-    const auto node = static_cast<unsigned long long>(blockIdx.y);
+    const auto node = bb5_grid_node();
     if (frame >= frames) return;
     const float v = x[node * x_stride + frame];
     y[node * y_stride + frame] = v > 0.0f ? v : 0.0f;
@@ -48,7 +48,7 @@ __global__ void relu_backward_kernel(
     float* dx, unsigned long long dx_stride, unsigned long long frames)
 {
     const auto frame = static_cast<unsigned long long>(blockIdx.x) * blockDim.x + threadIdx.x;
-    const auto node = static_cast<unsigned long long>(blockIdx.y);
+    const auto node = bb5_grid_node();
     if (frame >= frames) return;
     dx[node * dx_stride + frame] =
         x[node * x_stride + frame] > 0.0f ? dy[node * dy_stride + frame] : 0.0f;
@@ -58,7 +58,7 @@ __global__ void bias_fill_kernel(
     float* y, unsigned long long y_stride, const float* bias, unsigned long long frames)
 {
     const auto frame = static_cast<unsigned long long>(blockIdx.x) * blockDim.x + threadIdx.x;
-    const auto node = static_cast<unsigned long long>(blockIdx.y);
+    const auto node = bb5_grid_node();
     if (frame >= frames) return;
     y[node * y_stride + frame] = bias[node];
 }
@@ -83,8 +83,7 @@ __global__ void bias_gradient_kernel(
 
 dim3 frame_grid(unsigned long long frames, unsigned long long nodes)
 {
-    return dim3(static_cast<unsigned>((frames + kThreads - 1) / kThreads),
-                static_cast<unsigned>(nodes));
+    return bb5_node_grid((frames + kThreads - 1) / kThreads, nodes);
 }
 
 int launch_status()

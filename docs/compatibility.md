@@ -10,12 +10,12 @@
 | DenseAffine / ReLU | CPU/CUDA。DenseAffine の初期化方式は BinaryBrain4 と同じ（乱数系列は異なる）。`ReLU(bin_dtype=BIT)` と `binary` コマンドによる 2 値化、BIT 入力の `±1` 展開も BinaryBrain4 と同じ。Cifar10DenseCnn 型の BIT ネットワークは同一パラメータで 1 ステップ学習後の出力まで BinaryBrain4 と一致 |
 | BatchNormalization / Binarize / HardTanh | CPU/CUDA。BinaryBrain4 と数値比較済み（BatchNormalization は相対誤差 1e-6 以下、Binarize・HardTanh は完全一致） |
 | UpSampling | BinaryBrain4 と同じ（`fill`、BIT）。CPU/CUDA。BinaryBrain4 と完全一致・保存形式も同一 |
-| Switcher / send_command | `Switcher`、`send_command`（`parameter_lock`、`switch_model`、`binary` など）、`name=`、Sequential のサブクラス化。Switcher の保存形式は BinaryBrain4 と同一。`parameter_lock` 時の forward は完全一致、backward は相対 1e-5（加算順序） |
+| Switcher / send_command | `Switcher`、`send_command`（`parameter_lock`、`switch_model`、`binary` など）、`name=`（保存データに書く）、Sequential のサブクラス化、`get_info`・`get_input_shape`・`get_output_shape`。Switcher の保存形式は BinaryBrain4 と同一（MNIST セグメンテーションの 30 層 Switcher ネットワーク 5.3 MB がバイト単位で一致）。`parameter_lock` 時の forward は完全一致、backward は相対 1e-5（加算順序） |
 | Sigmoid / Softmax / AveragePooling / Reshape | CPU（CUDA 入力は host で計算） |
 | OptimizerAdam | BinaryBrain4 の更新式。host パラメータは CPU、device パラメータは CUDA で更新 |
 | Loss / Metrics | `LossSoftmaxCrossEntropy`、`LossMeanSquaredError`（`reduction`）、`LossSigmoidCrossEntropy`（CPU/CUDA）。`MetricsCategoricalAccuracy`、`MetricsBinaryCategoricalAccuracy`、`MetricsMeanSquaredError`（`get_metrics_string()` 付き）。BinaryBrain4 と数値比較済み（CPU は完全一致）。`LossSoftmaxCrossEntropy` と `MetricsCategoricalAccuracy` は BinaryBrain4 と同じく形状の先頭軸をチャネルとして画素ごとに計算し（`[C, H, W]` のセグメンテーション出力）、勾配は教師の和（one-hot なら frame 数）で割る。`mini_batch_size` を渡すと代わりにその値で割る（BinaryBrain5 の拡張） |
 | データローダ | MNIST IDX / gzip IDX の Rust/Python 読み込みを実装。CIFAR-10 はサンプル（`examples/cifar10_data.py`、バイナリ版）で読み込む |
-| Python / NumPy | PyO3/maturin と NumPy 変換。`bb.DType` は BinaryBrain4 と同じ値 |
+| Python / NumPy | PyO3/maturin と NumPy 変換。`bb.DType` は BinaryBrain4 と同じ値。`get_version_string`、`get_device_name`、`set_device`、`make_image_tile`、`write_ppm` |
 | BinaryLut | 推論用 LUT（N=1〜6）。`import_layer` / `from_sparse_model` のテーブルは BinaryBrain4 とバイト単位で一致。CPU/CUDA |
 | 保存・読み込み | BinaryBrain4 の `.bb_net` 形式（`save_networks` / `load_networks` / `dumps` / `loads`）。上記の全層で相互に読み書きでき、書き戻しはバイト単位で一致（[fpga.md](fpga.md)） |
 | Verilog 出力 | `make_verilog_lut_layers` / `make_verilog_lut_cnv_layers` / `$readmemb` データ。出力は BinaryBrain4 と同一文字列。RTL シミュレーションで推論と一致を確認 |

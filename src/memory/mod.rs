@@ -178,7 +178,8 @@ struct DeviceAllocation {
 #[cfg(feature = "cuda")]
 unsafe impl Send for DeviceAllocation {}
 
-/// Cache of freed device allocations, reused by exact size.
+/// Cache of freed device allocations, reused for requests of up to the
+/// same size (best fit within 2x).
 ///
 /// Entries are kept in least recently freed order; when the cached bytes
 /// exceed the limit the oldest entries are released. (A fixed number of
@@ -202,7 +203,9 @@ fn device_pool() -> &'static Mutex<DevicePool> {
     })
 }
 
-/// Upper bound of cached device bytes (`BB5_DEVICE_POOL_MB`, default 2048).
+/// Upper bound of cached device bytes (`BB5_DEVICE_POOL_MB`; default 3/4
+/// of the device memory). The cache also gives way to new allocations when
+/// the free device memory runs short (see [`DeviceAllocation::new`]).
 #[cfg(feature = "cuda")]
 fn device_pool_limit() -> usize {
     static LIMIT: OnceLock<usize> = OnceLock::new();
@@ -210,16 +213,31 @@ fn device_pool_limit() -> usize {
         std::env::var("BB5_DEVICE_POOL_MB")
             .ok()
             .and_then(|value| value.parse::<usize>().ok())
-            .unwrap_or(2048)
-            * 1024
-            * 1024
+            .map(|mb| mb * 1024 * 1024)
+            .or_else(|| cuda::memory_info().map(|(_, total)| total / 4 * 3))
+            .unwrap_or(2048 * 1024 * 1024)
     })
 }
 
 #[cfg(feature = "cuda")]
 impl DevicePool {
+    /// The smallest cached allocation of `len..=2 * len` bytes (the most
+    /// recently freed one among equal sizes). Reusing a somewhat larger
+    /// block matters for networks whose buffers shrink layer by layer (a
+    /// stack of valid convolutions): exact sizes would go through cudaMalloc
+    /// / cudaFree (which synchronizes the device) on every step.
     fn take(&mut self, len: usize) -> Option<DeviceAllocation> {
-        let index = self.entries.iter().rposition(|entry| entry.len == len)?;
+        let limit = len.saturating_mul(2);
+        let mut best: Option<(usize, usize)> = None;
+        for (index, entry) in self.entries.iter().enumerate() {
+            if entry.len >= len
+                && entry.len <= limit
+                && best.is_none_or(|(_, size)| entry.len <= size)
+            {
+                best = Some((index, entry.len));
+            }
+        }
+        let (index, _) = best?;
         let entry = self.entries.remove(index)?;
         self.bytes -= entry.len;
         Some(entry)
@@ -250,6 +268,25 @@ impl DeviceAllocation {
         if let Ok(mut pool) = device_pool().lock() {
             if let Some(entry) = pool.take(len) {
                 return Ok(entry);
+            }
+        }
+
+        // Keep a reserve of free device memory: under WSL2 (WDDM) an
+        // allocation beyond it does not fail but spills to system memory,
+        // which is very slow. Cached allocations make room first.
+        if let Some((mut free, total)) = cuda::memory_info() {
+            let reserve = (total / 32).max(256 * 1024 * 1024);
+            if free < len + reserve
+                && let Ok(mut pool) = device_pool().lock()
+            {
+                while free < len + reserve {
+                    let Some(mut entry) = pool.entries.pop_front() else {
+                        break;
+                    };
+                    pool.bytes -= entry.len;
+                    free += entry.len;
+                    entry.release();
+                }
             }
         }
 

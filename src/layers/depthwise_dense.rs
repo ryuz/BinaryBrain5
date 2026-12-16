@@ -514,6 +514,14 @@ impl DepthwiseDenseAffineQuantize {
 }
 
 impl Layer for DepthwiseDenseAffineQuantize {
+    fn input_shape(&self) -> Vec<usize> {
+        DepthwiseDenseAffineQuantize::input_shape(self).to_vec()
+    }
+
+    fn output_shape(&self) -> Vec<usize> {
+        DepthwiseDenseAffineQuantize::output_shape(self).to_vec()
+    }
+
     fn name(&self) -> &'static str {
         "DepthwiseDenseAffineQuantize"
     }

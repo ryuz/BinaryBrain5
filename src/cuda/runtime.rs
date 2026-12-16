@@ -11,6 +11,7 @@ pub const DEVICE_TO_HOST: i32 = 2;
 // The CUDA runtime (cudart_static) is linked by build.rs.
 unsafe extern "C" {
     pub fn cudaGetDeviceCount(count: *mut i32) -> i32;
+    pub fn cudaMemGetInfo(free: *mut usize, total: *mut usize) -> i32;
     pub fn cudaMalloc(pointer: *mut *mut c_void, size: usize) -> i32;
     pub fn cudaFree(pointer: *mut c_void) -> i32;
     pub fn cudaMemcpy(
@@ -25,6 +26,14 @@ unsafe extern "C" {
     pub fn bb5_cuda_memset(destination: *mut c_void, value: i32, size: u64) -> i32;
     pub fn bb5_cuda_synchronize_copy() -> i32;
     pub fn bb5_cuda_synchronize() -> i32;
+    pub fn bb5_cuda_device_name(device: i32, name: *mut u8, size: i32) -> i32;
+    pub fn bb5_cuda_set_device(device: i32) -> i32;
+}
+
+/// `(free, total)` device memory in bytes.
+pub fn memory_info() -> Option<(usize, usize)> {
+    let (mut free, mut total) = (0usize, 0usize);
+    (unsafe { cudaMemGetInfo(&mut free, &mut total) } == SUCCESS).then_some((free, total))
 }
 
 pub fn available() -> bool {

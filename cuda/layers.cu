@@ -17,8 +17,7 @@ constexpr unsigned kReduceThreads = 256;
 
 dim3 frame_grid(u64 frames, u64 nodes)
 {
-    return dim3(static_cast<unsigned>((frames + kThreads - 1) / kThreads),
-                static_cast<unsigned>(nodes));
+    return bb5_node_grid((frames + kThreads - 1) / kThreads, nodes);
 }
 
 int launch_status()
@@ -33,7 +32,7 @@ __global__ void binarize_forward_kernel(
     float th, float lo, float hi)
 {
     const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
-    const u64 node = blockIdx.y;
+    const u64 node = bb5_grid_node();
     const bool v = frame < frames && x[node * x_stride + frame] > th;
     if (y_bit) {
         const unsigned word = __ballot_sync(0xffffffffu, v);
@@ -50,7 +49,7 @@ __global__ void hardtanh_forward_kernel(
     float min_value, float max_value)
 {
     const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
-    const u64 node = blockIdx.y;
+    const u64 node = bb5_grid_node();
     if (frame >= frames) return;
     float v = x[node * x_stride + frame];
     if (v <= min_value) v = min_value;
@@ -63,7 +62,7 @@ __global__ void hardtanh_backward_kernel(
     u64 frames, float min_value, float max_value)
 {
     const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
-    const u64 node = blockIdx.y;
+    const u64 node = bb5_grid_node();
     if (frame >= frames) return;
     const float v = x[node * x_stride + frame];
     float g = dy[node * dy_stride + frame];
@@ -146,7 +145,7 @@ __global__ void bn_forward_inference_kernel(
     const float* running_var_buf, u64 frames)
 {
     const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
-    const u64 node = blockIdx.y;
+    const u64 node = bb5_grid_node();
     if (frame >= frames) return;
     const float gamma = gamma_buf[node];
     const float beta = beta_buf[node];
@@ -221,7 +220,7 @@ __global__ void quantize_signed_kernel(
     const float* x, u64 x_stride, float* y, u64 y_stride, u64 frames, int bits, float scale)
 {
     const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
-    const u64 node = blockIdx.y;
+    const u64 node = bb5_grid_node();
     if (frame < frames) y[node * y_stride + frame] = quantize_signed(x[node * x_stride + frame], bits, scale);
 }
 
@@ -231,7 +230,7 @@ __global__ void depthwise_dense_forward_kernel(
     u64 op, u64 ip, int bits, float scale, u64 frames)
 {
     const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
-    const u64 out_node = blockIdx.y;
+    const u64 out_node = bb5_grid_node();
     if (frame >= frames) return;
     const u64 d = out_node / op;
     float acc = quantize_signed(b[out_node], bits, scale);
@@ -248,7 +247,7 @@ __global__ void depthwise_dense_backward_dx_kernel(
     int bits, float scale, u64 frames)
 {
     const u64 frame = static_cast<u64>(blockIdx.x) * blockDim.x + threadIdx.x;
-    const u64 in_node = blockIdx.y;
+    const u64 in_node = bb5_grid_node();
     if (frame >= frames) return;
     const u64 d = in_node / ip, i = in_node % ip;
     float acc = 0.0f;

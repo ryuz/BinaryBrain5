@@ -602,10 +602,12 @@ impl Layer for BatchNormalization {
         w.f32(self.momentum);
         w.f32(self.init_gamma);
         w.f32(self.init_beta);
-        w.tensor_any_f32(&self.input_shape, &self.gamma()?);
-        w.tensor_any_f32(&self.input_shape, &self.beta()?);
-        w.tensor_f32(&self.input_shape, &self.running_mean()?);
-        w.tensor_f32(&self.input_shape, &self.running_var()?);
+        // BinaryBrain4 keeps the parameters as 1-D tensors of the node count.
+        let nodes = [node_size(&self.input_shape)];
+        w.tensor_any_f32(&nodes, &self.gamma()?);
+        w.tensor_any_f32(&nodes, &self.beta()?);
+        w.tensor_f32(&nodes, &self.running_mean()?);
+        w.tensor_f32(&nodes, &self.running_var()?);
         Ok(())
     }
 

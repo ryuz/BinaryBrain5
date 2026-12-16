@@ -144,6 +144,18 @@ impl Layer for Switcher {
         }
     }
 
+    fn input_shape(&self) -> Vec<usize> {
+        self.current
+            .map(|i| self.models[i].1.input_shape())
+            .unwrap_or_default()
+    }
+
+    fn output_shape(&self) -> Vec<usize> {
+        self.current
+            .map(|i| self.models[i].1.output_shape())
+            .unwrap_or_default()
+    }
+
     /// `switch_model <name>`.
     fn command(&mut self, args: &[&str]) {
         if let ["switch_model", name] = args {

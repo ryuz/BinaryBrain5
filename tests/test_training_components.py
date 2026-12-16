@@ -437,3 +437,77 @@ def test_convolution_keeps_filter_output_shape_in_dumps():
     other = make()
     other.loads(data)
     assert other.dumps() == data
+
+
+def test_instance_names_are_saved_and_loaded():
+    # BinaryBrain4 writes the instance name in the Model base of each object
+    # and takes it on load only when the layer is not named yet.
+    def make(name):
+        net = bb.Sequential([bb.DenseAffine([3], name=name), bb.BatchNormalization()], name="seq")
+        net.set_input_shape([4, 1, 1])
+        return net
+    net = make("affine")
+    data = net.dumps()
+    assert b"affine" in data and b"seq" in data
+    named = make("other")
+    named.loads(data)
+    assert named[0].get_name() == "other"
+    unnamed = bb.Sequential([bb.DenseAffine([3]), bb.BatchNormalization()])
+    unnamed.set_input_shape([4, 1, 1])
+    unnamed.loads(data)
+    assert unnamed[0].get_name() == "affine"
+    assert unnamed.dumps() == data
+    # BatchNormalization parameters are 1-D tensors of the node count.
+    bn = bb.BatchNormalization()
+    bn.set_input_shape([2, 3, 3])
+    assert np.array([1, 18], dtype=np.int64).tobytes() in bn.dumps()
+
+
+def test_shapes_info_and_image_helpers(tmp_path):
+    net = bb.Sequential([
+        bb.RealToBinary(frame_modulation_size=3, bin_dtype=bb.DType.BIT),
+        bb.Switcher({
+            "dense": bb.Convolution2d(bb.Sequential([bb.DenseAffine([4, 1, 1]), bb.BatchNormalization(),
+                                                     bb.Binarize(bin_dtype=bb.DType.BIT)]),
+                                      filter_size=(3, 3), fw_dtype=bb.DType.BIT),
+            "lut": bb.Convolution2d(bb.DifferentiableLut([4, 1, 1], bin_dtype=bb.DType.BIT),
+                                    filter_size=(3, 3), fw_dtype=bb.DType.BIT),
+        }, init_model_name="lut"),
+        bb.BinaryToReal(frame_integration_size=3, bin_dtype=bb.DType.BIT),
+    ])
+    assert net.set_input_shape([1, 8, 8]) == [4, 6, 6]
+    assert net.get_input_shape() == [1, 8, 8]
+    assert net[1].get_output_shape() == [4, 6, 6]
+    info = net.get_info()
+    assert "[DifferentiableLut]" in info and "{4, 6, 6}" in info
+    assert "[DifferentiableLut]" not in net.get_info(2)
+    assert isinstance(bb.get_version_string(), str)
+    assert bb.get_device_count() >= 0
+    bb.set_device(0)
+
+    img = bb.make_image_tile(2, 3, iter([np.full((1, 2, 2), i, np.float32) for i in range(6)]))
+    assert img.shape == (1, 4, 6)
+    assert img[0, 3, 5] == 5
+    path = tmp_path / "tile.ppm"
+    bb.write_ppm(str(path), (img * 10).astype(np.uint8))
+    lines = path.read_text().split("\n")
+    assert lines[:3] == ["P3", "6 4", "255"]
+    assert lines[3 + 3 * 6 + 5] == "50 50 50"
+
+
+def test_softmax_cross_entropy_runs_per_pixel():
+    # [C, H, W] targets: softmax over the channels of each pixel (BinaryBrain4).
+    y = np.zeros((2, 3, 2, 2), np.float32)
+    y[:, 1] = 2.0
+    t = np.zeros_like(y)
+    t[:, 1] = 1.0
+    t[1, :, 1, 1] = 0.0  # one pixel without a label
+    loss = bb.LossSoftmaxCrossEntropy()
+    metrics = bb.MetricsCategoricalAccuracy()
+    dy = loss.calculate(bb.FrameBuffer.from_numpy(y), bb.FrameBuffer.from_numpy(t)).to_numpy()
+    metrics.calculate(bb.FrameBuffer.from_numpy(y), bb.FrameBuffer.from_numpy(t))
+    p = np.exp(2.0) / (np.exp(2.0) + 2.0)
+    assert abs(loss.get() + np.log(p + 1e-7)) < 1e-5
+    assert metrics.get() == 1.0
+    assert abs(dy[0, 1, 0, 0] - (p - 1.0) / 7.0) < 1e-6
+    assert dy[1, 0, 1, 1] == 0.0

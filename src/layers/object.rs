@@ -16,10 +16,20 @@ fn format_error(message: impl Into<String>) -> LayerError {
     LayerError::InvalidParameter(format!("object data: {}", message.into()))
 }
 
+/// Instance name of an object being written or read: the name and the
+/// number of object headers seen since it was pushed. The name belongs to
+/// the first object (its `Model` base comes before any nested object).
+#[derive(Default)]
+struct NameSlot {
+    name: Option<String>,
+    headers: u32,
+}
+
 /// Writes BinaryBrain4 object data.
 #[derive(Default)]
 pub struct ObjectWriter {
     data: Vec<u8>,
+    names: Vec<NameSlot>,
 }
 
 impl ObjectWriter {
@@ -69,15 +79,45 @@ impl ObjectWriter {
 
     /// Object header (`Object::WriteHeader`).
     pub fn header(&mut self, name: &str) {
+        if let Some(slot) = self.names.last_mut() {
+            slot.headers += 1;
+        }
         self.bytes(TAG);
         self.i64(1);
         self.string(name);
     }
 
-    /// `Model::DumpObjectData`: version 1 and the model name.
+    /// Sets the instance name of the next object (`Shared` does it): its
+    /// `model_base("")` writes it. [`Self::pop_name`] ends it.
+    pub fn push_name(&mut self, name: String) {
+        self.names.push(NameSlot {
+            name: Some(name),
+            headers: 0,
+        });
+    }
+
+    pub fn pop_name(&mut self) {
+        self.names.pop();
+    }
+
+    /// The instance name pushed for the object being written (once).
+    pub fn take_name(&mut self) -> Option<String> {
+        match self.names.last_mut() {
+            Some(slot) if slot.headers == 1 => slot.name.take(),
+            _ => None,
+        }
+    }
+
+    /// `Model::DumpObjectData`: version 1 and the model name (the pushed
+    /// instance name when `name` is empty).
     pub fn model_base(&mut self, name: &str) {
         self.i64(1);
-        self.string(name);
+        let name = if name.is_empty() {
+            self.take_name().unwrap_or_default()
+        } else {
+            name.to_string()
+        };
+        self.string(&name);
     }
 
     /// `Activation::DumpObjectData` (model base and the node shape).
@@ -143,11 +183,36 @@ impl ObjectWriter {
 pub struct ObjectReader<'a> {
     data: &'a [u8],
     position: usize,
+    names: Vec<NameSlot>,
 }
 
 impl<'a> ObjectReader<'a> {
     pub fn new(data: &'a [u8]) -> Self {
-        Self { data, position: 0 }
+        Self {
+            data,
+            position: 0,
+            names: Vec::new(),
+        }
+    }
+
+    /// Collects the instance name of the next object (`Shared` does it);
+    /// [`Self::pop_name`] returns it.
+    pub fn push_name(&mut self) {
+        self.names.push(NameSlot::default());
+    }
+
+    pub fn pop_name(&mut self) -> Option<String> {
+        self.names.pop().and_then(|slot| slot.name)
+    }
+
+    /// Records the name read for the object being loaded.
+    pub fn record_name(&mut self, name: &str) {
+        if let Some(slot) = self.names.last_mut()
+            && slot.headers == 1
+            && slot.name.is_none()
+        {
+            slot.name = Some(name.to_string());
+        }
     }
 
     /// Bytes consumed so far.
@@ -218,6 +283,9 @@ impl<'a> ObjectReader<'a> {
 
     /// Reads an object header and returns the object name.
     pub fn header(&mut self) -> Result<String, LayerError> {
+        if let Some(slot) = self.names.last_mut() {
+            slot.headers += 1;
+        }
         if self.bytes(TAG.len())? != TAG {
             return Err(format_error("missing BB_OBJ tag"));
         }
@@ -242,10 +310,12 @@ impl<'a> ObjectReader<'a> {
 
     /// `Model::LoadObjectData`; returns the model name.
     pub fn model_base(&mut self) -> Result<String, LayerError> {
-        match self.version(&[0, 1])? {
-            0 => Ok(String::new()),
-            _ => self.string(),
-        }
+        let name = match self.version(&[0, 1])? {
+            0 => String::new(),
+            _ => self.string()?,
+        };
+        self.record_name(&name);
+        Ok(name)
     }
 
     /// `Activation::LoadObjectData`; returns the node shape.

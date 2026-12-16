@@ -101,6 +101,14 @@ impl AverageLut {
 }
 
 impl Layer for AverageLut {
+    fn input_shape(&self) -> Vec<usize> {
+        self.input_shape.clone()
+    }
+
+    fn output_shape(&self) -> Vec<usize> {
+        self.output_shape.clone()
+    }
+
     fn name(&self) -> &'static str {
         "AverageLut"
     }

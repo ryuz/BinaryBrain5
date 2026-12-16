@@ -641,6 +641,57 @@ fn cuda_lut_network_matches_cpu() {
     }
 }
 
+/// CUDA limits gridDim.y to 65535: node counts above it (an 84x84
+/// convolution output, a wide LUT layer) are split into gridDim.y * z.
+#[cfg(feature = "cuda")]
+#[test]
+fn cuda_kernels_handle_more_than_65535_nodes() {
+    if !crate::memory::Memory::new(4, false)
+        .unwrap()
+        .is_device_available()
+    {
+        eprintln!("CUDA device not available; skipped");
+        return;
+    }
+    let (frames, shape) = (2usize, [1usize, 100, 100]);
+    let mut rng = Lcg(5);
+    let x: Vec<f64> = (0..frames * 10000).map(|_| rng.next() as f64).collect();
+    // conv: 8 x 98 x 98 = 76832 output nodes; lut: 70000 nodes.
+    let make = || {
+        let mut net = Sequential::from_layers(vec![
+            Box::new(
+                Convolution2d::new(
+                    Box::new(DifferentiableLut::new(vec![8, 1, 1]).unwrap()),
+                    3,
+                    3,
+                )
+                .unwrap(),
+            ),
+            Box::new(DifferentiableLut::new(vec![70000]).unwrap()),
+        ]);
+        net.set_input_shape(&shape).unwrap();
+        net
+    };
+    let mut nets = [make(), make()];
+    let mut results = Vec::new();
+    for (device, net) in nets.iter_mut().enumerate() {
+        let host_only = device == 0;
+        let input =
+            FrameBuffer::from_values(frames, shape.to_vec(), DType::F32, x.clone(), host_only)
+                .unwrap();
+        let y = net.forward(&input, true).unwrap();
+        let dy: Vec<f64> = (0..frames * 70000)
+            .map(|i| ((i % 7) as f64 - 3.0) * 0.01)
+            .collect();
+        let grad =
+            FrameBuffer::from_values(frames, vec![70000], DType::F32, dy, host_only).unwrap();
+        let dx = net.backward(&grad).unwrap();
+        results.push((values(&y), values(&dx)));
+    }
+    assert_close("y", &results[1].0, &results[0].0, 1.0e-4);
+    assert_close("dx", &results[1].1, &results[0].1, 1.0e-3);
+}
+
 #[test]
 fn binarize_and_hardtanh_follow_binarybrain4() {
     // Binarize: y = x > th ? high : low (Python defaults -1 / +1), hard-tanh

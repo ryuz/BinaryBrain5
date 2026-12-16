@@ -1309,6 +1309,22 @@ impl DifferentiableLut {
 }
 
 impl Layer for DifferentiableLut {
+    fn input_shape(&self) -> Vec<usize> {
+        DifferentiableLut::input_shape(self).to_vec()
+    }
+
+    fn output_shape(&self) -> Vec<usize> {
+        DifferentiableLut::output_shape(self).to_vec()
+    }
+
+    fn info_text(&self) -> String {
+        format!(
+            " binary : {} batch_norm : {}",
+            u8::from(self.binary_mode),
+            u8::from(self.batch_norm)
+        )
+    }
+
     fn name(&self) -> &'static str {
         "DifferentiableLut"
     }
