@@ -146,6 +146,29 @@ impl<K: LutPoolKind> LutPool<K> {
         self.input_table[output_node * self.n + input_index] as usize
     }
 
+    /// BinaryBrain4 `set_node_connection_index` (after the input shape is set).
+    pub fn set_connection_index(
+        &mut self,
+        output_node: usize,
+        input_index: usize,
+        input_node: usize,
+    ) -> Result<(), LayerError> {
+        if output_node >= self.output_node_size()
+            || input_index >= self.n
+            || input_node >= node_size(&self.input_shape)
+        {
+            return Err(LayerError::InvalidParameter(
+                "connection index out of range".into(),
+            ));
+        }
+        self.input_table[output_node * self.n + input_index] = input_node as u32;
+        #[cfg(feature = "cuda")]
+        {
+            self.device_table = None;
+        }
+        Ok(())
+    }
+
     #[cfg(feature = "cuda")]
     fn device_table(&mut self) -> Result<*const i32, LayerError> {
         if self.device_table.is_none() {
@@ -156,6 +179,10 @@ impl<K: LutPoolKind> LutPool<K> {
 }
 
 impl<K: LutPoolKind> Layer for LutPool<K> {
+    fn clear(&mut self) {
+        self.saved_input = None;
+    }
+
     fn input_shape(&self) -> Vec<usize> {
         self.input_shape.clone()
     }

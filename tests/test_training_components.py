@@ -825,3 +825,142 @@ def test_binarybrain4_constructor_arguments():
     assert conv.set_input_shape([1, 5, 5]) == [2, 3, 3]
     fb = bb.FrameBuffer(4, [3], bb.DType.BIT)
     assert fb.node_shape == [3]
+
+
+def test_binarybrain4_layer_methods(tmp_path):
+    rng = np.random.default_rng(3)
+    layer = bb.DenseAffine([3], input_shape=[2])
+    layer.dump(str(tmp_path / "dense.bin"))
+    other = bb.DenseAffine([3])
+    other.load(str(tmp_path / "dense.bin"))
+    assert other.dumps() == layer.dumps()
+    assert layer.get_object_name() == "DenseAffine_fp32"
+    assert not layer.is_named() and bb.ReLU(name="r").is_named()
+    assert (layer.get_input_node_size(), layer.get_output_node_size()) == (2, 3)
+
+    x = bb.FrameBuffer.from_numpy(rng.standard_normal((4, 2)).astype(np.float32))
+    (y,) = layer.forward_multi([x])
+    assert np.array_equal(y.numpy(), layer.forward(x).numpy())
+    assert len(layer.backward_multi([y])) == 1
+    assert layer.set_input_shape_multi([[2]]) == [[3]]
+
+    # clear drops the forward data
+    net = bb.Sequential([bb.DenseAffine([3]), bb.BatchNormalization(), bb.ReLU()])
+    y = net.forward(x)
+    net.clear()
+    try:
+        net.backward(y)
+        raise AssertionError("backward after clear")
+    except Exception as e:
+        assert "before forward" in str(e)
+
+    a, b, c = bb.ReLU(), bb.Sigmoid(), bb.Binarize()
+    seq = bb.Sequential([a, b])
+    seq.append(c)
+    seq.remove(b)
+    assert [type(m) for m in seq] == [bb.ReLU, bb.Binarize]
+    seq[0] = bb.HardTanh()
+    assert type(seq[0]) is bb.HardTanh
+    seq.set_model_list([a])
+    assert len(seq) == 1
+
+    sub = bb.Sequential([bb.DenseAffine([4])])
+    conv = bb.Convolution2d(sub, (3, 3))
+    assert conv.get_sub_layer() is sub and conv.get_model_list() == [sub]
+
+    lut = bb.AverageLut([4], input_shape=[8])
+    lut.set_connection_list([[0, 1, 2, 3, 4, 5]] * 4)
+    lut.set_node_connection_index(1, 0, 7)
+    assert lut.get_node_connection_index(1, 0) == 7
+    assert lut.get_node_connection_index(2, 5) == 5
+
+    bn = bb.BatchNormalization()
+    data = rng.standard_normal((16, 3)).astype(np.float32)
+    bn.forward(bb.FrameBuffer.from_numpy(data))
+    assert np.allclose(bn.mean(), data.mean(axis=0), atol=1e-6)
+    assert np.allclose(bn.rstd(), 1 / np.sqrt(data.var(axis=0) + 1e-7), rtol=1e-4)
+    dl = bb.DifferentiableLut([4], input_shape=[8])
+    assert abs(dl.get_gamma() - 0.3) < 1e-7 and dl.get_beta() == 0.5
+    assert dl.get_mean().shape == (4,) and dl.get_var().shape == (4,)
+
+    variables = bb.Variables()
+    variables.append(bb.DenseAffine([3], input_shape=[2]).get_parameters())
+    variables.append(bb.DenseAffine([2], input_shape=[3]).get_parameters())
+    assert len(variables) == 4 and variables[0].numpy().shape == (6,)
+
+
+def test_binarybrain4_tensor_and_frame_buffer_methods(tmp_path):
+    rng = np.random.default_rng(4)
+    data = rng.standard_normal((9, 5)).astype(np.float32)
+    t = bb.Tensor.from_numpy(data)
+    assert t.get_shape() == [9, 5] and t.get_type() == bb.DType.FP32
+    assert not t.isnan() and t.min() == data.min() and t.max() == data.max()
+    assert abs(t.var() - data.astype(np.float64).var()) < 1e-6
+    assert np.allclose((2 * t - 1).numpy(), 2 * data - 1)
+    assert np.allclose((1 / t).numpy(), 1 / data)
+    t += 1
+    assert np.allclose(t.numpy(), data + 1)
+    t.clamp_inplace(0.0, 1.0)
+    assert t.max() <= 1.0 and t.min() >= 0.0
+    t.set_numpy(data)
+    assert np.array_equal(t.numpy(), data)
+
+    def quantize(v, bits, scale, offset):
+        s = np.float32(scale if scale > 0 else 1 / (1 << (bits - 1)))
+        lo = np.float32(-(1 << (bits - 1)) - offset) * s
+        hi = np.float32((1 << (bits - 1)) - 1 - offset) * s
+        c = np.minimum(np.maximum(v, lo), hi)
+        return np.floor(c / s + np.float32(0.5)).astype(np.float32) * s
+
+    for args in [(8, 0.0, 0), (4, 0.25, 2)]:
+        assert np.array_equal(t.quantize(*args).numpy(), quantize(data, *args))
+        fb = bb.FrameBuffer.from_numpy(data)
+        assert np.array_equal(fb.quantize(*args).numpy(), quantize(data, *args))
+
+    other = bb.Tensor([1])
+    assert other.loads(t.dumps()) == b""
+    assert np.array_equal(other.numpy(), data)
+    t.dump(str(tmp_path / "t.bin"))
+    other.load(str(tmp_path / "t.bin"))
+    assert other.get_object_name() == "Tensor"
+
+    fb = bb.FrameBuffer.from_numpy(data)
+    assert (fb.get_frame_size(), fb.get_node_size(), fb.get_node_shape()) == (9, 5, [5])
+    assert fb.get_frame_stride() == 64 and fb.get_type() == bb.DType.FP32
+    loaded = bb.FrameBuffer(1, [1])
+    loaded.loads(fb.dumps())
+    assert np.array_equal(loaded.numpy(), data)
+    assert loaded.get_object_name() == "FrameBuffer"
+
+    bits = rng.random((300, 4)) > 0.5
+    fb = bb.FrameBuffer.from_numpy(bits.astype(np.float32)).astype(bb.DType.BIT)
+    packed = fb.numpy()
+    assert packed.shape == (64, 4) and packed.dtype == np.uint8
+    assert np.array_equal(np.unpackbits(packed, axis=0, bitorder="little")[:300], bits)
+    loaded.loads(fb.dumps())
+    assert loaded.get_type() == bb.DType.BIT and np.array_equal(loaded.to_numpy(), bits)
+
+    zeros = bb.FrameBuffer.zeros(3, [2], bb.DType.FP64)
+    assert zeros.numpy().dtype == np.float64 and not zeros.numpy().any()
+    assert bb.FrameBuffer.zeros_like(fb, dtype=bb.DType.FP32).get_node_shape() == [4]
+
+
+def test_binarybrain4_object_dumps_of_losses_and_optimizers():
+    header = lambda name: b"BB_OBJ" + (1).to_bytes(8, "little") + len(name).to_bytes(8, "little") + name.encode()
+    loss = bb.LossSoftmaxCrossEntropy()
+    assert loss.dumps() == header("LossSoftmaxCrossEntropy_fp32") + bytes(8)
+    assert loss.loads(loss.dumps() + b"x") == b"x"
+    metrics = bb.MetricsCategoricalAccuracy()
+    assert metrics.get_object_name() == "MetricsCategoricalAccuracy_fp32"
+
+    net = bb.Sequential([bb.DenseAffine([3])])
+    net.set_input_shape([2])
+    adam = bb.OptimizerAdam(learning_rate=0.01)
+    adam.set_variables(net.get_parameters(), net.get_gradients())
+    for _ in range(3):
+        adam.update()
+    restored = bb.OptimizerAdam()
+    restored.loads(adam.dumps())
+    assert restored.dumps() == adam.dumps() and abs(restored.learning_rate - 0.01) < 1e-9
+    sgd = bb.OptimizerSgd(learning_rate=0.5)
+    assert sgd.dumps() == header("OptimizerSgd_fp32") + (1).to_bytes(8, "little") + bytes(8) + np.float32(0.5).tobytes()

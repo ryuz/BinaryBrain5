@@ -27,7 +27,7 @@ use crate::layers::{
 use crate::models::{
     AveragePooling2d, DenseAffine, DenseQuantize, ReLU, Reshape, Sigmoid, Softmax,
 };
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyOSError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBytes, PyDict, PyList, PyTuple};
 
@@ -205,6 +205,25 @@ macro_rules! layer_methods {
                 self.forward(py, x, train)
             }
 
+            /// BinaryBrain4 `forward_multi` of a single-input layer.
+            #[pyo3(signature = (xs, train=true))]
+            fn forward_multi(&self, py: Python<'_>, xs: Vec<PyRef<'_, PyFrameBuffer>>, train: bool) -> PyResult<Vec<PyFrameBuffer>> {
+                let x = single_item(xs, "forward_multi")?;
+                Ok(vec![self.forward(py, &x, train)?])
+            }
+
+            /// BinaryBrain4 `backward_multi` of a single-input layer.
+            fn backward_multi(&self, py: Python<'_>, dys: Vec<PyRef<'_, PyFrameBuffer>>) -> PyResult<Vec<PyFrameBuffer>> {
+                let dy = single_item(dys, "backward_multi")?;
+                Ok(vec![self.backward(py, &dy)?])
+            }
+
+            /// BinaryBrain4 `set_input_shape_multi` of a single-input layer.
+            fn set_input_shape_multi(&self, shapes: Vec<Vec<usize>>) -> PyResult<Vec<Vec<usize>>> {
+                let shape = single_item(shapes, "set_input_shape_multi")?;
+                Ok(vec![Layer::set_input_shape(&mut self.inner.clone(), &shape).map_err(convert_error)?])
+            }
+
             $($extra)*
         });
     };
@@ -289,9 +308,94 @@ macro_rules! layer_methods {
                 Ok(PyBytes::new(py, &data[used..]))
             }
 
+            /// BinaryBrain4 `dump`: writes `dumps()` to a file.
+            fn dump(&self, filename: std::path::PathBuf) -> PyResult<()> {
+                dump_file(self.boxed().as_ref(), &filename)
+            }
+
+            /// BinaryBrain4 `load`: reads a file written by `dump`.
+            fn load(&self, filename: std::path::PathBuf) -> PyResult<()> {
+                load_file(self.boxed().as_mut(), &filename)
+            }
+
+            /// The object name of the saved data (e.g. `DenseAffine_fp32`).
+            fn get_object_name(&self) -> PyResult<String> {
+                object_name(self.boxed().as_ref())
+            }
+
+            /// `True` when the layer has an instance name.
+            fn is_named(&self) -> bool {
+                !self.inner.get_name().is_empty()
+            }
+
+            /// Drops the data kept from `forward` for `backward`.
+            fn clear(&self) {
+                Layer::clear(&mut self.inner.clone());
+            }
+
+            #[pyo3(signature = (depth=0))]
+            fn print_info(&self, depth: usize) {
+                println!("{}", crate::layers::info_string(&self.inner, depth, 70, 0));
+            }
+
+            fn get_input_node_size(&self) -> usize {
+                Layer::input_shape(&self.inner).iter().product()
+            }
+
+            fn get_output_node_size(&self) -> usize {
+                Layer::output_shape(&self.inner).iter().product()
+            }
+
+            fn __str__(&self) -> String {
+                crate::layers::info_string(&self.inner, 1, 70, 0)
+            }
+
+            fn __repr__(&self) -> String {
+                self.__str__()
+            }
+
             $($extra)*
         }
     };
+}
+
+/// `layer.dumps()` written to `filename`.
+fn dump_file(layer: &dyn Layer, filename: &std::path::Path) -> PyResult<()> {
+    let data = dump_layer(layer).map_err(convert_error)?;
+    std::fs::write(filename, data)
+        .map_err(|e| PyOSError::new_err(format!("{}: {e}", filename.display())))
+}
+
+/// Loads `filename` into `layer` (BinaryBrain4 warns about trailing data).
+fn load_file(layer: &mut dyn Layer, filename: &std::path::Path) -> PyResult<()> {
+    let data = std::fs::read(filename)
+        .map_err(|e| PyOSError::new_err(format!("{}: {e}", filename.display())))?;
+    let used = load_layer(layer, &data).map_err(convert_error)?;
+    if used != data.len() {
+        println!("[Model.loads] warrning: data is too long");
+    }
+    Ok(())
+}
+
+/// The object name in the header of the saved data.
+fn object_name(layer: &dyn Layer) -> PyResult<String> {
+    let data = dump_layer(layer).map_err(convert_error)?;
+    crate::layers::ObjectReader::new(&data)
+        .header()
+        .map_err(convert_error)
+}
+
+/// BinaryBrain4 `forward_multi` / `backward_multi` / `set_input_shape_multi`
+/// of a single-input layer: a list of one item.
+fn single_item<T>(items: Vec<T>, what: &str) -> PyResult<T> {
+    let count = items.len();
+    let mut items = items.into_iter();
+    match (items.next(), items.next()) {
+        (Some(item), None) => Ok(item),
+        _ => Err(PyValueError::new_err(format!(
+            "{what}: expected a list of one item, got {count}"
+        ))),
+    }
 }
 
 #[pyclass(name = "DifferentiableLut")]
@@ -388,8 +492,8 @@ layer_methods!(PyDifferentiableLut {
 
     /// BinaryBrain4 `set_connection_list`.
     fn set_connection_list(&self, connection_list: Vec<Vec<usize>>) -> PyResult<()> {
-        let rows = self.get_output_node_size()?;
-        let inputs = self.get_input_node_size()?;
+        let rows = self.get_output_node_size();
+        let inputs = self.get_input_node_size();
         if connection_list.len() != rows {
             return Err(PyValueError::new_err("connection list: wrong number of output nodes"));
         }
@@ -411,14 +515,6 @@ layer_methods!(PyDifferentiableLut {
         Ok(())
     }
 
-
-    fn get_input_node_size(&self) -> PyResult<usize> {
-        Ok(Layer::input_shape(&self.inner).iter().product())
-    }
-
-    fn get_output_node_size(&self) -> PyResult<usize> {
-        Ok(Layer::output_shape(&self.inner).iter().product())
-    }
 
     /// BinaryBrain4 `get_node_connection_size`: LUT inputs of a node.
     fn get_node_connection_size(&self, _node: usize) -> PyResult<usize> {
@@ -455,6 +551,26 @@ layer_methods!(PyDifferentiableLut {
         let layer = self.inner.lock();
         let values = layer.running_mean().map_err(convert_error)?;
         to_numpy_2d(py, &values, values.len()).and_then(|a| a.call_method1("reshape", (-1,)))
+    }
+
+    /// BinaryBrain4 `get_mean`: the running mean.
+    fn get_mean<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.get_running_mean(py)
+    }
+
+    /// BinaryBrain4 `get_var`: the running variance.
+    fn get_var<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.get_running_var(py)
+    }
+
+    /// BinaryBrain4 `get_gamma`: the batch normalization scale.
+    fn get_gamma(&self) -> f32 {
+        self.inner.lock().gamma()
+    }
+
+    /// BinaryBrain4 `get_beta`: the batch normalization shift.
+    fn get_beta(&self) -> f32 {
+        self.inner.lock().beta()
     }
 
     fn get_running_var<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
@@ -535,6 +651,36 @@ layer_methods!(PyAverageLut {
         })
     }
 
+    /// BinaryBrain4 `set_node_connection_index`.
+    fn set_node_connection_index(
+        &self,
+        output_node: usize,
+        input_index: usize,
+        input_node: usize,
+    ) -> PyResult<()> {
+        self.inner
+            .lock()
+            .set_connection_index(output_node, input_index, input_node)
+            .map_err(convert_error)
+    }
+
+    /// BinaryBrain4 `set_connection_list`: `[output node][input]`.
+    fn set_connection_list(&self, connection_list: Vec<Vec<usize>>) -> PyResult<()> {
+        let n = lut_info(self.boxed().as_ref())?.n;
+        if connection_list.len() != self.get_output_node_size()
+            || connection_list.iter().any(|row| row.len() != n)
+        {
+            return Err(PyValueError::new_err("connection list: wrong size"));
+        }
+        let mut layer = self.inner.lock();
+        for (node, row) in connection_list.iter().enumerate() {
+            for (i, &index) in row.iter().enumerate() {
+                layer.set_connection_index(node, i, index).map_err(convert_error)?;
+            }
+        }
+        Ok(())
+    }
+
     fn get_node_connection_index(&self, output_node: usize, input_index: usize) -> usize {
         self.inner.lock().connection_index(output_node, input_index)
     }
@@ -551,14 +697,6 @@ layer_methods!(PyAverageLut {
         lut_table_list(self.boxed().as_ref())
     }
 
-
-    fn get_input_node_size(&self) -> PyResult<usize> {
-        Ok(Layer::input_shape(&self.inner).iter().product())
-    }
-
-    fn get_output_node_size(&self) -> PyResult<usize> {
-        Ok(Layer::output_shape(&self.inner).iter().product())
-    }
 
     /// BinaryBrain4 `get_node_connection_size`: LUT inputs of a node.
     fn get_node_connection_size(&self, _node: usize) -> PyResult<usize> {
@@ -635,6 +773,36 @@ layer_methods!(PyMaxLut {
         })
     }
 
+    /// BinaryBrain4 `set_node_connection_index`.
+    fn set_node_connection_index(
+        &self,
+        output_node: usize,
+        input_index: usize,
+        input_node: usize,
+    ) -> PyResult<()> {
+        self.inner
+            .lock()
+            .set_connection_index(output_node, input_index, input_node)
+            .map_err(convert_error)
+    }
+
+    /// BinaryBrain4 `set_connection_list`: `[output node][input]`.
+    fn set_connection_list(&self, connection_list: Vec<Vec<usize>>) -> PyResult<()> {
+        let n = lut_info(self.boxed().as_ref())?.n;
+        if connection_list.len() != self.get_output_node_size()
+            || connection_list.iter().any(|row| row.len() != n)
+        {
+            return Err(PyValueError::new_err("connection list: wrong size"));
+        }
+        let mut layer = self.inner.lock();
+        for (node, row) in connection_list.iter().enumerate() {
+            for (i, &index) in row.iter().enumerate() {
+                layer.set_connection_index(node, i, index).map_err(convert_error)?;
+            }
+        }
+        Ok(())
+    }
+
     fn get_node_connection_index(&self, output_node: usize, input_index: usize) -> usize {
         self.inner.lock().connection_index(output_node, input_index)
     }
@@ -647,14 +815,6 @@ layer_methods!(PyMaxLut {
     /// BinaryBrain4 `get_lut_table_list` (the OR of the inputs).
     fn get_lut_table_list(&self) -> PyResult<Vec<Vec<bool>>> {
         lut_table_list(self.boxed().as_ref())
-    }
-
-    fn get_input_node_size(&self) -> PyResult<usize> {
-        Ok(Layer::input_shape(&self.inner).iter().product())
-    }
-
-    fn get_output_node_size(&self) -> PyResult<usize> {
-        Ok(Layer::output_shape(&self.inner).iter().product())
     }
 
     fn get_node_connection_size(&self, _node: usize) -> PyResult<usize> {
@@ -1202,6 +1362,8 @@ layer_methods!(PyBinaryToReal {
 #[pyclass(name = "Convolution2d")]
 pub struct PyConvolution2d {
     inner: Shared<Convolution2d>,
+    /// The Python sub-layer object (`get_sub_layer`).
+    sub_layer: Py<PyAny>,
 }
 
 layer_methods!(PyConvolution2d {
@@ -1236,17 +1398,15 @@ layer_methods!(PyConvolution2d {
         fw_dtype: Option<&Bound<'_, PyAny>>,
         bw_dtype: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
-                let bit = binary_dtype_arg(fw_dtype)?.unwrap_or(false);
+        let bit = binary_dtype_arg(fw_dtype)?.unwrap_or(false);
         real_dtype_arg(bw_dtype)?;
-        let sub = if let Ok(list) = sub_layer.cast::<PyList>() {
-            let mut sequential = Sequential::new();
-            for item in list.iter() {
-                sequential.push(extract_layer(&item)?);
-            }
-            Box::new(sequential) as Box<dyn Layer>
+        // A list becomes a `Sequential` (as BinaryBrain4).
+        let sub_layer = if sub_layer.cast::<PyList>().is_ok() {
+            Bound::new(sub_layer.py(), PySequential::new_filled(Some(sub_layer))?)?.into_any()
         } else {
-            extract_layer(sub_layer)?
+            sub_layer.clone()
         };
+        let sub = extract_layer(&sub_layer)?;
         let conv =
             Convolution2d::with_stride(sub, filter_size.0, filter_size.1, stride.0, stride.1)
                 .map_err(convert_error)?
@@ -1255,7 +1415,19 @@ layer_methods!(PyConvolution2d {
                 .map_err(convert_error)?;
         Ok(Self {
             inner: with_input_shape(named(Shared::new(conv), name.as_deref()), input_shape)?,
+            sub_layer: sub_layer.unbind(),
         })
+    }
+
+    /// The layer applied to each window (BinaryBrain4 `get_sub_layer`).
+    fn get_sub_layer(&self, py: Python<'_>) -> Py<PyAny> {
+        self.sub_layer.clone_ref(py)
+    }
+
+    /// `[sub_layer]` (BinaryBrain4 also lists its internal im2col / col2im
+    /// layers; BinaryBrain5 keeps them inside `Convolution2d`).
+    fn get_model_list(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
+        vec![self.sub_layer.clone_ref(py)]
     }
 });
 
@@ -1267,6 +1439,16 @@ pub struct PySequential {
 }
 
 impl PySequential {
+    /// A `Sequential` of `layers`.
+    fn new_filled(layers: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
+        let sequential = Self {
+            inner: Shared::new(Sequential::new()),
+            children: std::sync::Mutex::new(Vec::new()),
+        };
+        sequential.fill(layers, None)?;
+        Ok(sequential)
+    }
+
     fn fill(&self, layers: Option<&Bound<'_, PyAny>>, name: Option<&str>) -> PyResult<()> {
         let mut sequential = Sequential::new();
         let mut children = Vec::new();
@@ -1451,6 +1633,106 @@ impl PySequential {
         let list = PyList::new(py, self.get_model_list(py))?;
         Ok(list.call_method0("__iter__")?.unbind())
     }
+
+    /// Replaces the layers (BinaryBrain4 `set_model_list`).
+    fn set_model_list(&self, model_list: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.fill(Some(model_list), None)
+    }
+
+    /// Removes `model` (the same object) from the layers.
+    fn remove(&self, py: Python<'_>, model: &Bound<'_, PyAny>) -> PyResult<()> {
+        let mut list = self.get_model_list(py);
+        let index = list
+            .iter()
+            .position(|m| m.bind(py).is(model))
+            .ok_or_else(|| PyValueError::new_err("Sequential.remove: model not in the list"))?;
+        list.remove(index);
+        self.fill(Some(PyList::new(py, list)?.as_any()), None)
+    }
+
+    fn __setitem__(&self, py: Python<'_>, index: isize, model: &Bound<'_, PyAny>) -> PyResult<()> {
+        let mut list = self.get_model_list(py);
+        let len = list.len() as isize;
+        let i = if index < 0 { index + len } else { index };
+        if !(0..len).contains(&i) {
+            return Err(pyo3::exceptions::PyIndexError::new_err(
+                "index out of range",
+            ));
+        }
+        list[i as usize] = model.clone().unbind();
+        self.fill(Some(PyList::new(py, list)?.as_any()), None)
+    }
+
+    /// BinaryBrain4 `dump`: writes `dumps()` to a file.
+    fn dump(&self, filename: std::path::PathBuf) -> PyResult<()> {
+        dump_file(self.boxed().as_ref(), &filename)
+    }
+
+    /// BinaryBrain4 `load`: reads a file written by `dump`.
+    fn load(&self, filename: std::path::PathBuf) -> PyResult<()> {
+        load_file(self.boxed().as_mut(), &filename)
+    }
+
+    fn get_object_name(&self) -> PyResult<String> {
+        object_name(self.boxed().as_ref())
+    }
+
+    fn is_named(&self) -> bool {
+        !self.inner.get_name().is_empty()
+    }
+
+    /// Drops the data kept from `forward` for `backward`.
+    fn clear(&self) {
+        Layer::clear(&mut self.inner.clone());
+    }
+
+    #[pyo3(signature = (depth=0))]
+    fn print_info(&self, depth: usize) {
+        println!("{}", crate::layers::info_string(&self.inner, depth, 70, 0));
+    }
+
+    fn get_input_node_size(&self) -> usize {
+        Layer::input_shape(&self.inner).iter().product()
+    }
+
+    fn get_output_node_size(&self) -> usize {
+        Layer::output_shape(&self.inner).iter().product()
+    }
+
+    fn __str__(&self) -> String {
+        crate::layers::info_string(&self.inner, 1, 70, 0)
+    }
+
+    fn __repr__(&self) -> String {
+        self.__str__()
+    }
+
+    #[pyo3(signature = (xs, train=true))]
+    fn forward_multi(
+        &self,
+        py: Python<'_>,
+        xs: Vec<PyRef<'_, PyFrameBuffer>>,
+        train: bool,
+    ) -> PyResult<Vec<PyFrameBuffer>> {
+        let x = single_item(xs, "forward_multi")?;
+        Ok(vec![self.forward(py, &x, train)?])
+    }
+
+    fn backward_multi(
+        &self,
+        py: Python<'_>,
+        dys: Vec<PyRef<'_, PyFrameBuffer>>,
+    ) -> PyResult<Vec<PyFrameBuffer>> {
+        let dy = single_item(dys, "backward_multi")?;
+        Ok(vec![self.backward(py, &dy)?])
+    }
+
+    fn set_input_shape_multi(&self, shapes: Vec<Vec<usize>>) -> PyResult<Vec<Vec<usize>>> {
+        let shape = single_item(shapes, "set_input_shape_multi")?;
+        Ok(vec![
+            Layer::set_input_shape(&mut self.inner.clone(), &shape).map_err(convert_error)?,
+        ])
+    }
 }
 
 #[pyclass(name = "Switcher")]
@@ -1621,8 +1903,8 @@ layer_methods!(PyBinaryLut {
 
     /// BinaryBrain4 `set_connection_list`.
     fn set_connection_list(&self, connection_list: Vec<Vec<usize>>) -> PyResult<()> {
-        let rows = self.get_output_node_size()?;
-        let inputs = self.get_input_node_size()?;
+        let rows = self.get_output_node_size();
+        let inputs = self.get_input_node_size();
         if connection_list.len() != rows {
             return Err(PyValueError::new_err("connection list: wrong number of output nodes"));
         }
@@ -1644,14 +1926,6 @@ layer_methods!(PyBinaryLut {
         Ok(())
     }
 
-
-    fn get_input_node_size(&self) -> PyResult<usize> {
-        Ok(Layer::input_shape(&self.inner).iter().product())
-    }
-
-    fn get_output_node_size(&self) -> PyResult<usize> {
-        Ok(Layer::output_shape(&self.inner).iter().product())
-    }
 
     /// BinaryBrain4 `get_node_connection_size`: LUT inputs of a node.
     fn get_node_connection_size(&self, _node: usize) -> PyResult<usize> {
@@ -2011,6 +2285,22 @@ layer_methods!(PyBinaryDenseAffine {
 
     fn dbeta<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         to_numpy_1d(py, &self.inner.lock().batch_norm().dbeta().map_err(convert_error)?)
+    }
+
+    fn mean<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_numpy_1d(py, &self.inner.lock().batch_norm().batch_stats().map_err(convert_error)?.0)
+    }
+
+    fn rstd<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_numpy_1d(py, &self.inner.lock().batch_norm().batch_stats().map_err(convert_error)?.1)
+    }
+
+    fn running_mean<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_numpy_1d(py, &self.inner.lock().batch_norm().running_mean().map_err(convert_error)?)
+    }
+
+    fn running_var<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_numpy_1d(py, &self.inner.lock().batch_norm().running_var().map_err(convert_error)?)
     }
 
     /// Replaces the affine weights and bias (BinaryBrain5 extension).
@@ -2455,6 +2745,16 @@ layer_methods!(PyBatchNormalization {
         to_numpy_1d(py, &self.inner.lock().running_var().map_err(convert_error)?)
     }
 
+    /// The batch mean of the last training forward (empty after backward).
+    fn mean<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_numpy_1d(py, &self.inner.lock().batch_stats().map_err(convert_error)?.0)
+    }
+
+    /// `1 / sqrt(var + eps)` of the last training forward.
+    fn rstd<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_numpy_1d(py, &self.inner.lock().batch_stats().map_err(convert_error)?.1)
+    }
+
     fn set_gamma_beta(&self, gamma: &Bound<'_, PyAny>, beta: &Bound<'_, PyAny>) -> PyResult<()> {
         let (gamma, beta) = (from_numpy_f32(gamma)?, from_numpy_f32(beta)?);
         self.inner
@@ -2648,6 +2948,94 @@ impl PyVariables {
             .take()
             .ok_or_else(|| PyValueError::new_err("variables were already used"))
     }
+
+    /// The parameter values (`grad` = false) or gradients, as copies.
+    fn snapshot(&self, grad: bool) -> PyResult<Vec<Vec<f32>>> {
+        let mut model = self
+            .model
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let model = model
+            .as_mut()
+            .ok_or_else(|| PyValueError::new_err("variables were already used"))?;
+        let mut values = Vec::new();
+        let mut error = None;
+        model.visit_parameters(&mut |parameter| match parameter {
+            crate::layers::Parameter::Host { value, grad: g } => {
+                values.push(if grad { g.to_vec() } else { value.to_vec() })
+            }
+            #[cfg(feature = "cuda")]
+            crate::layers::Parameter::Device {
+                value,
+                grad: g,
+                len,
+            } => {
+                let ptr = if grad { g } else { value };
+                match crate::layers::device::copy_to_host(ptr, len) {
+                    Ok(v) => values.push(v),
+                    Err(e) => error = Some(e),
+                }
+            }
+        });
+        match error {
+            Some(e) => Err(convert_error(e)),
+            None => Ok(values),
+        }
+    }
+}
+
+#[pymethods]
+impl PyVariables {
+    /// An empty set; add the parameters of models with `append`.
+    #[new]
+    fn new() -> Self {
+        Self {
+            model: std::sync::Mutex::new(Some(Box::new(Sequential::new()))),
+        }
+    }
+
+    /// Adds the variables of `variables` (which can no longer be used
+    /// alone).
+    fn append(&self, variables: &PyVariables) -> PyResult<()> {
+        let mut all = Sequential::new();
+        all.push(self.take_model()?);
+        all.push(variables.take_model()?);
+        *self
+            .model
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Box::new(all));
+        Ok(())
+    }
+
+    /// The number of parameter tensors.
+    fn get_size(&self) -> PyResult<usize> {
+        Ok(self.snapshot(false)?.len())
+    }
+
+    fn __len__(&self) -> PyResult<usize> {
+        self.get_size()
+    }
+
+    /// A 1-D copy of parameter tensor `index` (BinaryBrain4 returns the
+    /// tensor itself, shaped).
+    fn at(&self, index: usize) -> PyResult<super::PyTensor> {
+        let values = self.snapshot(false)?;
+        let value = values
+            .get(index)
+            .ok_or_else(|| pyo3::exceptions::PyIndexError::new_err("index out of range"))?;
+        let tensor = crate::tensor::Tensor::from_values(
+            vec![value.len()],
+            crate::tensor::DType::F32,
+            value.iter().map(|&v| v as f64).collect(),
+            false,
+        )
+        .map_err(convert_error)?;
+        Ok(super::PyTensor { inner: tensor })
+    }
+
+    fn __getitem__(&self, index: usize) -> PyResult<super::PyTensor> {
+        self.at(index)
+    }
 }
 
 /// BinaryBrain4 optimizer classes: `set_variables(params, grads)` (or
@@ -2736,6 +3124,38 @@ macro_rules! py_optimizer {
             #[setter]
             fn set_learning_rate(&mut self, learning_rate: f32) {
                 self.inner.set_learning_rate(learning_rate);
+            }
+
+            /// BinaryBrain4 object format: the hyperparameters (not the
+            /// per-parameter state, as BinaryBrain4).
+            fn dumps<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+                let mut writer = crate::layers::ObjectWriter::new();
+                self.inner.dump_object(&mut writer);
+                PyBytes::new(py, &writer.into_bytes())
+            }
+
+            fn loads<'py>(&mut self, py: Python<'py>, data: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+                let mut reader = crate::layers::ObjectReader::new(data);
+                self.inner.load_object(&mut reader).map_err(convert_error)?;
+                Ok(PyBytes::new(py, &data[reader.position()..]))
+            }
+
+            fn dump(&self, py: Python<'_>, filename: std::path::PathBuf) -> PyResult<()> {
+                std::fs::write(&filename, self.dumps(py).as_bytes())
+                    .map_err(|e| PyOSError::new_err(format!("{}: {e}", filename.display())))
+            }
+
+            fn load(&mut self, py: Python<'_>, filename: std::path::PathBuf) -> PyResult<()> {
+                let data = std::fs::read(&filename)
+                    .map_err(|e| PyOSError::new_err(format!("{}: {e}", filename.display())))?;
+                if !self.loads(py, &data)?.as_bytes().is_empty() {
+                    println!("[Model.loads] warrning: data is too long");
+                }
+                Ok(())
+            }
+
+            fn get_object_name(&self) -> String {
+                format!("{}_fp32", $name)
             }
         }
     };

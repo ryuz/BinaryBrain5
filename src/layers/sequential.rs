@@ -291,6 +291,10 @@ impl<T: Layer> Layer for Shared<T> {
         self.lock().visit_layers_mut(visitor);
     }
 
+    fn clear(&mut self) {
+        self.lock().clear();
+    }
+
     fn instance_name(&self) -> Option<String> {
         let name = self.get_name();
         (!name.is_empty()).then_some(name)

@@ -1287,6 +1287,10 @@ fn pooled_shape(
 }
 
 impl Layer for DenseAffine {
+    fn clear(&mut self) {
+        self.cached_input = None;
+    }
+
     fn name(&self) -> &'static str {
         if self.quantize.is_some() {
             "DenseAffineQuantize"
@@ -1482,6 +1486,10 @@ impl Layer for DenseAffine {
 macro_rules! shape_preserving_layer {
     ($ty:ident, $name:literal, $object:literal, $binarize_base:literal) => {
         impl Layer for $ty {
+            fn clear(&mut self) {
+                self.cached_output = None;
+            }
+
             fn name(&self) -> &'static str {
                 $name
             }
@@ -1539,6 +1547,10 @@ macro_rules! shape_preserving_layer {
 }
 
 impl Layer for ReLU {
+    fn clear(&mut self) {
+        self.cached_input = None;
+    }
+
     fn name(&self) -> &'static str {
         "ReLU"
     }
@@ -1605,6 +1617,10 @@ shape_preserving_layer!(Sigmoid, "Sigmoid", "Sigmoid_fp32_fp32", true);
 shape_preserving_layer!(Softmax, "Softmax", "Softmax_fp32", false);
 
 impl Layer for AveragePooling2d {
+    fn clear(&mut self) {
+        self.cached_input = None;
+    }
+
     fn name(&self) -> &'static str {
         "AveragePooling"
     }

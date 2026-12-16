@@ -19,6 +19,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyAny;
 
+mod compat;
 mod layers;
 
 fn convert_error(error: impl std::fmt::Display) -> PyErr {
@@ -132,16 +133,14 @@ impl PyMnistDataset {
 
 #[pymethods]
 impl PyTensor {
+    /// `Tensor(shape, dtype=DType.FP32, host_only=False)`; `dtype` is a
+    /// BinaryBrain4 `DType` or a name (`"f32"`, ...).
     #[new]
-    #[pyo3(signature = (shape, dtype="f32", host_only=false))]
-    fn new(shape: Vec<usize>, dtype: &str, host_only: bool) -> PyResult<Self> {
+    #[pyo3(signature = (shape, dtype=None, host_only=false))]
+    fn new(shape: Vec<usize>, dtype: Option<&Bound<'_, PyAny>>, host_only: bool) -> PyResult<Self> {
         Ok(Self {
-            inner: Tensor::with_dtype(
-                shape,
-                DType::from_name(dtype).map_err(convert_error)?,
-                host_only,
-            )
-            .map_err(convert_error)?,
+            inner: Tensor::with_dtype(shape, dtype_arg(dtype)?, host_only)
+                .map_err(convert_error)?,
         })
     }
 
@@ -214,8 +213,177 @@ impl PyTensor {
         })
     }
 
-    fn __add__(&self, rhs: &PyTensor) -> PyResult<Self> {
-        self.add(rhs)
+    // BinaryBrain4 operators: a Tensor of the same size or a number.
+    fn __add__(&self, rhs: &Bound<'_, PyAny>) -> PyResult<Self> {
+        self.arith(rhs, |a, b| a + b, false)
+    }
+    fn __sub__(&self, rhs: &Bound<'_, PyAny>) -> PyResult<Self> {
+        self.arith(rhs, |a, b| a - b, false)
+    }
+    fn __mul__(&self, rhs: &Bound<'_, PyAny>) -> PyResult<Self> {
+        self.arith(rhs, |a, b| a * b, false)
+    }
+    fn __truediv__(&self, rhs: &Bound<'_, PyAny>) -> PyResult<Self> {
+        self.arith(rhs, |a, b| a / b, false)
+    }
+    fn __radd__(&self, lhs: &Bound<'_, PyAny>) -> PyResult<Self> {
+        self.arith(lhs, |a, b| a + b, true)
+    }
+    fn __rsub__(&self, lhs: &Bound<'_, PyAny>) -> PyResult<Self> {
+        self.arith(lhs, |a, b| a - b, true)
+    }
+    fn __rmul__(&self, lhs: &Bound<'_, PyAny>) -> PyResult<Self> {
+        self.arith(lhs, |a, b| a * b, true)
+    }
+    fn __rtruediv__(&self, lhs: &Bound<'_, PyAny>) -> PyResult<Self> {
+        self.arith(lhs, |a, b| a / b, true)
+    }
+    fn __iadd__(&mut self, rhs: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.inner = self.arith(rhs, |a, b| a + b, false)?.inner;
+        Ok(())
+    }
+    fn __isub__(&mut self, rhs: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.inner = self.arith(rhs, |a, b| a - b, false)?.inner;
+        Ok(())
+    }
+    fn __imul__(&mut self, rhs: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.inner = self.arith(rhs, |a, b| a * b, false)?.inner;
+        Ok(())
+    }
+    fn __itruediv__(&mut self, rhs: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.inner = self.arith(rhs, |a, b| a / b, false)?.inner;
+        Ok(())
+    }
+
+    // ---- BinaryBrain4 compatible methods ----
+
+    /// The BinaryBrain4 `DType` code.
+    fn get_type(&self) -> u32 {
+        compat::dtype_code(self.inner.dtype())
+    }
+
+    fn is_host_only(&self) -> PyResult<bool> {
+        self.inner.is_host_only().map_err(convert_error)
+    }
+
+    /// The values as a NumPy array of the tensor's shape.
+    fn numpy<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.to_numpy(py)
+    }
+
+    /// Copies `array` (same shape) into the tensor.
+    fn set_numpy(&mut self, array: &Bound<'_, PyAny>) -> PyResult<()> {
+        let (shape, values) = numpy_values(array, self.inner.dtype())?;
+        if shape != self.inner.shape() {
+            return Err(PyValueError::new_err(format!(
+                "NumPy shape {shape:?} does not match Tensor shape {:?}",
+                self.inner.shape()
+            )));
+        }
+        self.store(values)
+    }
+
+    fn fill_zero(&self) -> PyResult<()> {
+        self.fill(0.0)
+    }
+
+    /// `True` when a value is NaN.
+    fn isnan(&self) -> PyResult<bool> {
+        Ok(self.values()?.iter().any(|v| v.is_nan()))
+    }
+
+    fn min(&self) -> PyResult<f64> {
+        Ok(self.values()?.into_iter().fold(f64::INFINITY, f64::min))
+    }
+
+    fn max(&self) -> PyResult<f64> {
+        Ok(self.values()?.into_iter().fold(f64::NEG_INFINITY, f64::max))
+    }
+
+    fn sum(&self) -> PyResult<f64> {
+        Ok(self.values()?.iter().sum())
+    }
+
+    fn mean(&self) -> PyResult<f64> {
+        Ok(self.sum()? / self.inner.size() as f64)
+    }
+
+    /// The variance (BinaryBrain4 returns the mean of squares; issue 37).
+    fn var(&self) -> PyResult<f64> {
+        let mean = self.mean()?;
+        let values = self.values()?;
+        Ok(values.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / values.len() as f64)
+    }
+
+    fn std(&self) -> PyResult<f64> {
+        Ok(self.var()?.sqrt())
+    }
+
+    /// BinaryBrain4 `quantize`: a new tensor of `bits`-bit signed steps of
+    /// `scale` (default `1 / 2^(bits-1)`).
+    #[pyo3(signature = (bits, scale=0.0, offset=0))]
+    fn quantize(&self, bits: i32, scale: f64, offset: i32) -> PyResult<Self> {
+        let mut values = self.values()?;
+        compat::quantize(
+            &mut values,
+            bits,
+            scale,
+            offset,
+            self.inner.dtype() == DType::F32,
+        );
+        self.with_values(values)
+    }
+
+    fn clamp_inplace(&mut self, a: f64, b: f64) -> PyResult<()> {
+        let values = self
+            .values()?
+            .into_iter()
+            .map(|v| v.max(a).min(b))
+            .collect();
+        self.store(values)
+    }
+
+    fn sqrt_inplace(&mut self) -> PyResult<()> {
+        let values = self.values()?.into_iter().map(f64::sqrt).collect();
+        self.store(values)
+    }
+
+    fn exp_inplace(&mut self) -> PyResult<()> {
+        let values = self.values()?.into_iter().map(f64::exp).collect();
+        self.store(values)
+    }
+
+    /// Serializes the tensor in BinaryBrain4's object format.
+    fn dumps<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
+        let data = compat::dump_tensor(&self.inner).map_err(convert_error)?;
+        Ok(pyo3::types::PyBytes::new(py, &data))
+    }
+
+    /// Replaces the tensor by data written by `dumps` and returns the bytes
+    /// that follow it.
+    fn loads<'py>(
+        &mut self,
+        py: Python<'py>,
+        data: &[u8],
+    ) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
+        let host_only = self.inner.is_host_only().map_err(convert_error)?;
+        let (tensor, used) = compat::load_tensor(data, host_only).map_err(convert_error)?;
+        self.inner = tensor;
+        Ok(pyo3::types::PyBytes::new(py, &data[used..]))
+    }
+
+    fn dump(&self, py: Python<'_>, filename: std::path::PathBuf) -> PyResult<()> {
+        write_file(&filename, self.dumps(py)?.as_bytes())
+    }
+
+    fn load(&mut self, py: Python<'_>, filename: std::path::PathBuf) -> PyResult<()> {
+        let data = read_file(&filename)?;
+        warn_trailing(&self.loads(py, &data)?);
+        Ok(())
+    }
+
+    fn get_object_name(&self) -> &'static str {
+        "Tensor"
     }
 
     fn to_list(&self) -> PyResult<Vec<f64>> {
@@ -237,6 +405,96 @@ impl PyTensor {
 
     fn prefetch_device(&self) -> PyResult<()> {
         self.inner.prefetch_device().map_err(convert_error)
+    }
+}
+
+impl PyTensor {
+    fn values(&self) -> PyResult<Vec<f64>> {
+        self.inner.to_vec().map_err(convert_error)
+    }
+
+    /// A tensor of this shape, type and memory kind holding `values`.
+    fn with_values(&self, values: Vec<f64>) -> PyResult<Self> {
+        let host_only = self.inner.is_host_only().map_err(convert_error)?;
+        Ok(Self {
+            inner: Tensor::from_values(
+                self.inner.shape().to_vec(),
+                self.inner.dtype(),
+                values,
+                host_only,
+            )
+            .map_err(convert_error)?,
+        })
+    }
+
+    fn store(&mut self, values: Vec<f64>) -> PyResult<()> {
+        self.inner = self.with_values(values)?.inner;
+        Ok(())
+    }
+
+    /// `self op other` (`other op self` when `reversed`) element by element;
+    /// `other` is a tensor of the same size or a number.
+    fn arith(
+        &self,
+        other: &Bound<'_, PyAny>,
+        op: impl Fn(f64, f64) -> f64,
+        reversed: bool,
+    ) -> PyResult<Self> {
+        let lhs = self.values()?;
+        let rhs = if let Ok(tensor) = other.extract::<PyRef<'_, PyTensor>>() {
+            let rhs = tensor.values()?;
+            if rhs.len() != lhs.len() {
+                return Err(PyValueError::new_err("Tensor sizes differ"));
+            }
+            rhs
+        } else {
+            vec![other.extract::<f64>()?; lhs.len()]
+        };
+        let rounded = |v: f64| {
+            if self.inner.dtype() == DType::F32 {
+                v as f32 as f64
+            } else {
+                v
+            }
+        };
+        let values = lhs
+            .into_iter()
+            .zip(rhs)
+            .map(|(a, b)| rounded(if reversed { op(b, a) } else { op(a, b) }))
+            .collect();
+        self.with_values(values)
+    }
+}
+
+/// A loss function / metrics object: its name and an empty `Object`.
+fn stateless_dump(name: &str) -> Vec<u8> {
+    let mut writer = crate::layers::ObjectWriter::new();
+    writer.header(name);
+    writer.i64(0);
+    writer.into_bytes()
+}
+
+fn stateless_load(name: &str, data: &[u8]) -> PyResult<usize> {
+    let mut reader = crate::layers::ObjectReader::new(data);
+    reader.expect_header(&[name]).map_err(convert_error)?;
+    reader.version(&[0]).map_err(convert_error)?;
+    Ok(reader.position())
+}
+
+fn write_file(filename: &std::path::Path, data: &[u8]) -> PyResult<()> {
+    std::fs::write(filename, data)
+        .map_err(|e| pyo3::exceptions::PyOSError::new_err(format!("{}: {e}", filename.display())))
+}
+
+fn read_file(filename: &std::path::Path) -> PyResult<Vec<u8>> {
+    std::fs::read(filename)
+        .map_err(|e| pyo3::exceptions::PyOSError::new_err(format!("{}: {e}", filename.display())))
+}
+
+/// BinaryBrain4's warning when a file holds more than one object.
+fn warn_trailing(rest: &Bound<'_, pyo3::types::PyBytes>) {
+    if !rest.as_bytes().is_empty() {
+        println!("[Model.loads] warrning: data is too long");
     }
 }
 
@@ -478,6 +736,168 @@ impl PyFrameBuffer {
         self.inner.prefetch_device().map_err(convert_error)
     }
 
+    // ---- BinaryBrain4 compatible methods ----
+
+    /// `FrameBuffer.zeros(frame_size, node_shape, dtype=DType.FP32,
+    /// host_only=False)`.
+    #[staticmethod]
+    #[pyo3(signature = (frame_size, node_shape, dtype=None, host_only=false))]
+    fn zeros(
+        frame_size: usize,
+        node_shape: Vec<usize>,
+        dtype: Option<&Bound<'_, PyAny>>,
+        host_only: bool,
+    ) -> PyResult<Self> {
+        let buffer = Self::new(frame_size, Some(node_shape), dtype, host_only, None)?;
+        buffer.fill(0.0)?;
+        Ok(buffer)
+    }
+
+    /// A zero buffer like `buf`, with the given properties replaced.
+    #[staticmethod]
+    #[pyo3(signature = (buf, *, frame_size=None, node_shape=None, dtype=None, host_only=None))]
+    fn zeros_like(
+        buf: &PyFrameBuffer,
+        frame_size: Option<usize>,
+        node_shape: Option<Vec<usize>>,
+        dtype: Option<&Bound<'_, PyAny>>,
+        host_only: Option<bool>,
+    ) -> PyResult<Self> {
+        let dtype = match dtype.filter(|d| !d.is_none()) {
+            Some(dtype) => dtype_arg(Some(dtype))?,
+            None => buf.inner.dtype(),
+        };
+        let buffer = FrameBuffer::new(
+            frame_size.unwrap_or(buf.inner.frame_size()),
+            node_shape.unwrap_or_else(|| buf.inner.node_shape().to_vec()),
+            dtype,
+            host_only.unwrap_or(!buf.inner.is_device_available()),
+        )
+        .map_err(convert_error)?;
+        buffer.fill(0.0).map_err(convert_error)?;
+        Ok(Self { inner: buffer })
+    }
+
+    fn is_host_only(&self) -> bool {
+        !self.inner.is_device_available()
+    }
+
+    /// A copy converted to `dtype`.
+    fn astype(&self, dtype: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let dtype = dtype_arg(Some(dtype))?;
+        let inner = self.inner.convert_dtype(dtype).map_err(convert_error)?;
+        // convert_dtype shares the storage when the type already matches.
+        let inner = if dtype == self.inner.dtype() {
+            inner.deep_clone().map_err(convert_error)?
+        } else {
+            inner
+        };
+        Ok(Self { inner })
+    }
+
+    /// The BinaryBrain4 `DType` code.
+    fn get_type(&self) -> u32 {
+        compat::dtype_code(self.inner.dtype())
+    }
+
+    /// BinaryBrain4 `numpy`: `(frames, *node_shape)`; BIT data is packed
+    /// little-endian along the frames as `(get_frame_stride(), *node_shape)`
+    /// `uint8` (`np.unpackbits(a, axis=0, bitorder="little")`).
+    fn numpy<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let array = self.to_numpy(py)?;
+        if self.inner.dtype() != DType::Bit {
+            return Ok(array);
+        }
+        let numpy = PyModule::import(py, "numpy")?;
+        let mut pad = vec![(0usize, 0usize); 1 + self.inner.node_shape().len()];
+        pad[0].1 = compat::frame_stride_bytes(DType::Bit, self.inner.frame_size()) * 8
+            - self.inner.frame_size();
+        let padded = numpy
+            .getattr("pad")?
+            .call1((array.call_method1("astype", ("uint8",))?, pad))?;
+        let kwargs = pyo3::types::PyDict::new(py);
+        kwargs.set_item("axis", 0)?;
+        kwargs.set_item("bitorder", "little")?;
+        numpy.getattr("packbits")?.call((padded,), Some(&kwargs))
+    }
+
+    fn fill_zero(&self) -> PyResult<()> {
+        self.fill(0.0)
+    }
+
+    /// `True` when a value is NaN.
+    fn isnan(&self) -> PyResult<bool> {
+        Ok(self.to_list()?.iter().any(|v| v.is_nan()))
+    }
+
+    fn min(&self) -> PyResult<f64> {
+        Ok(self.to_list()?.into_iter().fold(f64::INFINITY, f64::min))
+    }
+
+    fn max(&self) -> PyResult<f64> {
+        Ok(self
+            .to_list()?
+            .into_iter()
+            .fold(f64::NEG_INFINITY, f64::max))
+    }
+
+    /// BinaryBrain4 `quantize`: a new buffer of `bits`-bit signed steps of
+    /// `scale` (default `1 / 2^(bits-1)`).
+    #[pyo3(signature = (bits, scale=0.0, offset=0))]
+    fn quantize(&self, bits: i32, scale: f64, offset: i32) -> PyResult<Self> {
+        let mut values = self.to_list()?;
+        compat::quantize(
+            &mut values,
+            bits,
+            scale,
+            offset,
+            self.inner.dtype() == DType::F32,
+        );
+        Ok(Self {
+            inner: FrameBuffer::from_values(
+                self.inner.frame_size(),
+                self.inner.node_shape().to_vec(),
+                self.inner.dtype(),
+                values,
+                !self.inner.is_device_available(),
+            )
+            .map_err(convert_error)?,
+        })
+    }
+
+    /// Serializes the buffer in BinaryBrain4's object format.
+    fn dumps<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
+        let data = compat::dump_frame_buffer(&self.inner).map_err(convert_error)?;
+        Ok(pyo3::types::PyBytes::new(py, &data))
+    }
+
+    /// Replaces the buffer by data written by `dumps` and returns the bytes
+    /// that follow it.
+    fn loads<'py>(
+        &mut self,
+        py: Python<'py>,
+        data: &[u8],
+    ) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
+        let host_only = !self.inner.is_device_available();
+        let (buffer, used) = compat::load_frame_buffer(data, host_only).map_err(convert_error)?;
+        self.inner = buffer;
+        Ok(pyo3::types::PyBytes::new(py, &data[used..]))
+    }
+
+    fn dump(&self, py: Python<'_>, filename: std::path::PathBuf) -> PyResult<()> {
+        write_file(&filename, self.dumps(py)?.as_bytes())
+    }
+
+    fn load(&mut self, py: Python<'_>, filename: std::path::PathBuf) -> PyResult<()> {
+        let data = read_file(&filename)?;
+        warn_trailing(&self.loads(py, &data)?);
+        Ok(())
+    }
+
+    fn get_object_name(&self) -> &'static str {
+        "FrameBuffer"
+    }
+
     fn copy_from_numpy(&self, array: &Bound<'_, PyAny>) -> PyResult<()> {
         let shape = array.getattr("shape")?.extract::<Vec<usize>>()?;
         if shape.len() < 2 {
@@ -530,6 +950,32 @@ macro_rules! py_loss {
                 let $args = ($($param),*);
                 Ok(PyClassInitializer::from(PyLossFunction).add_subclass(Self { inner: $new }))
             }
+            /// BinaryBrain4 object format (no data besides the name).
+            fn dumps<'py>(&self, py: Python<'py>) -> Bound<'py, pyo3::types::PyBytes> {
+                pyo3::types::PyBytes::new(py, &stateless_dump(&self.get_object_name()))
+            }
+
+            fn loads<'py>(&self, py: Python<'py>, data: &[u8]) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
+                let used = stateless_load(&self.get_object_name(), data)?;
+                Ok(pyo3::types::PyBytes::new(py, &data[used..]))
+            }
+
+            fn dump(&self, filename: std::path::PathBuf) -> PyResult<()> {
+                write_file(&filename, &stateless_dump(&self.get_object_name()))
+            }
+
+            fn load(&self, filename: std::path::PathBuf) -> PyResult<()> {
+                let data = read_file(&filename)?;
+                if stateless_load(&self.get_object_name(), &data)? != data.len() {
+                    println!("[Model.loads] warrning: data is too long");
+                }
+                Ok(())
+            }
+
+            fn get_object_name(&self) -> String {
+                format!("{}_fp32", $name)
+            }
+
             fn clear(&mut self) {
                 self.inner.clear();
             }
@@ -572,6 +1018,36 @@ macro_rules! py_metrics {
                     inner: <$ty>::new(),
                 })
             }
+            /// BinaryBrain4 object format (no data besides the name).
+            fn dumps<'py>(&self, py: Python<'py>) -> Bound<'py, pyo3::types::PyBytes> {
+                pyo3::types::PyBytes::new(py, &stateless_dump(&self.get_object_name()))
+            }
+
+            fn loads<'py>(
+                &self,
+                py: Python<'py>,
+                data: &[u8],
+            ) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
+                let used = stateless_load(&self.get_object_name(), data)?;
+                Ok(pyo3::types::PyBytes::new(py, &data[used..]))
+            }
+
+            fn dump(&self, filename: std::path::PathBuf) -> PyResult<()> {
+                write_file(&filename, &stateless_dump(&self.get_object_name()))
+            }
+
+            fn load(&self, filename: std::path::PathBuf) -> PyResult<()> {
+                let data = read_file(&filename)?;
+                if stateless_load(&self.get_object_name(), &data)? != data.len() {
+                    println!("[Model.loads] warrning: data is too long");
+                }
+                Ok(())
+            }
+
+            fn get_object_name(&self) -> String {
+                format!("{}_fp32", $name)
+            }
+
             fn clear(&mut self) {
                 self.inner.clear();
             }

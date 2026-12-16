@@ -536,3 +536,42 @@ fn binary_dense_affine_chains_affine_batch_norm_and_binarize() {
         }
     }
 }
+
+#[test]
+fn clear_drops_the_forward_data_of_contained_layers() {
+    let mut net = Sequential::new();
+    net.push(Box::new(Shared::new(BatchNormalization::new())));
+    net.push(Box::new(HardTanh::new()));
+    let x = buffer(4, &[2], &[0.1, -0.5, 0.3, 0.9, -0.2, 0.4, 0.7, -0.8], true);
+    let y = net.forward(&x, true).unwrap();
+    net.clear();
+    assert!(net.backward(&y).is_err());
+    let y = net.forward(&x, true).unwrap();
+    assert!(net.backward(&y).is_ok());
+}
+
+#[test]
+fn optimizer_objects_round_trip() {
+    let adam = OptimizerAdam::new(0.01, 0.8, 0.99);
+    let mut writer = ObjectWriter::new();
+    adam.dump_object(&mut writer);
+    let data = writer.into_bytes();
+    // header (6 + 8 + 8 + 18) + version + Object + 6 values
+    assert_eq!(data.len(), 40 + 16 + 24);
+    let mut restored = OptimizerAdam::default();
+    restored.load_object(&mut ObjectReader::new(&data)).unwrap();
+    assert_eq!(restored.learning_rate(), 0.01);
+    let mut writer = ObjectWriter::new();
+    restored.dump_object(&mut writer);
+    assert_eq!(writer.into_bytes(), data);
+    let mut sgd = OptimizerSgd::new(0.25);
+    let mut writer = ObjectWriter::new();
+    sgd.dump_object(&mut writer);
+    let data = writer.into_bytes();
+    assert!(sgd.load_object(&mut ObjectReader::new(&data)).is_ok());
+    assert!(
+        OptimizerAdaGrad::default()
+            .load_object(&mut ObjectReader::new(&data))
+            .is_err()
+    );
+}

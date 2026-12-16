@@ -224,6 +224,13 @@ HELPER_FUNCTIONS = [
 ]
 
 
+_DTYPE_BITS = {
+    "bit": 1, "binary": 8, "f16": 16, "f32": 32, "f64": 64,
+    "i8": 8, "i16": 16, "i32": 32, "i64": 64,
+    "u8": 8, "u16": 16, "u32": 32, "u64": 64,
+}
+
+
 def make_classes(bb):
     """Python classes that derive from the extension classes of `bb`."""
 
@@ -321,6 +328,17 @@ def make_classes(bb):
                     out.append(model)
         walk(net)
         return out
+
+    # BinaryBrain4 getter methods whose names PyO3 reserves for the
+    # BinaryBrain5 properties (`frame_size` -> `get_frame_size`, ...).
+    bb.FrameBuffer.get_frame_size = lambda self: self.frame_size
+    bb.FrameBuffer.get_node_size = lambda self: self.node_size
+    bb.FrameBuffer.get_node_shape = lambda self: self.node_shape
+    bb.FrameBuffer.get_frame_stride = lambda self: (
+        (self.frame_size * _DTYPE_BITS[self.dtype] + 255) // 256 * 32)
+    bb.FrameBuffer.get_frame_stride.__doc__ = (
+        "BinaryBrain4's bytes per node (a multiple of 32 bytes).")
+    bb.Tensor.get_shape = lambda self: self.shape
 
     return {
         "DifferentiableLutBlock": DifferentiableLutBlock,

@@ -146,6 +146,21 @@ impl BatchNormalization {
         self.momentum
     }
 
+    /// The mean and `1 / sqrt(var + eps)` of the last training forward
+    /// (BinaryBrain4 `mean` / `rstd`); empty after `backward` or before a
+    /// training forward.
+    pub fn batch_stats(&self) -> Result<(Vec<f32>, Vec<f32>), LayerError> {
+        match self.saved.as_ref().map(|saved| &saved.stats) {
+            None => Ok((Vec::new(), Vec::new())),
+            Some(Stats::Host { mean, rstd }) => Ok((mean.clone(), rstd.clone())),
+            #[cfg(feature = "cuda")]
+            Some(Stats::Device { mean, rstd }) => {
+                let nodes = node_size(&self.input_shape);
+                Ok((mean.to_vec(nodes)?, rstd.to_vec(nodes)?))
+            }
+        }
+    }
+
     accessor!(gamma);
     accessor!(beta);
     accessor!(dgamma);
@@ -492,6 +507,10 @@ fn check_len(actual: usize, expected: usize) -> Result<(), LayerError> {
 }
 
 impl Layer for BatchNormalization {
+    fn clear(&mut self) {
+        self.saved = None;
+    }
+
     fn name(&self) -> &'static str {
         "BatchNormalization"
     }
