@@ -2,6 +2,8 @@
 name = "binarybrain5"
 version = "0.1.0"
 edition = "2024"
+authors = ["Ryuji Fuchikami <ryuz@rtc-lab.com>"]
+license = "PolyForm-Small-Business-1.0.0"
 description = "Rust foundations for BinaryBrain5"
 
 [features]
