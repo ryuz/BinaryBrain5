@@ -16,6 +16,7 @@
 //! Padding is `"valid"` (default) or `"same"` with BinaryBrain4's border
 //! modes (`reflect_101` by default).
 
+use super::ForwardStack;
 use super::differentiable_lut::zeroed;
 use super::object::{self, ObjectReader, ObjectWriter};
 use super::parallel::{SharedMut, for_frame_ranges, map_ranges};
@@ -190,7 +191,7 @@ pub struct Convolution2d {
     /// Output shape of the filter layer (BinaryBrain4 saves it as the
     /// col2im input shape, e.g. `[36, 1, 1]`).
     sub_output_shape: Vec<usize>,
-    saved_frames: Option<usize>,
+    saved_frames: ForwardStack<usize>,
 }
 
 impl Convolution2d {
@@ -216,7 +217,7 @@ impl Convolution2d {
             im2col_frames: (1, 1),
             output_channels: 0,
             sub_output_shape: Vec::new(),
-            saved_frames: None,
+            saved_frames: ForwardStack::default(),
         })
     }
 
@@ -608,6 +609,11 @@ fn col2im_backward(
 }
 
 impl Layer for Convolution2d {
+    fn clear(&mut self) {
+        self.saved_frames.clear();
+        self.layer.clear();
+    }
+
     fn name(&self) -> &'static str {
         "Convolution2d"
     }
@@ -648,16 +654,13 @@ impl Layer for Convolution2d {
             vec![self.output_channels, self.geo.output_h, self.geo.output_w],
         )?;
         if train {
-            self.saved_frames = Some(frames);
+            self.saved_frames.push(frames);
         }
         Ok(output)
     }
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
-        let frames = self
-            .saved_frames
-            .take()
-            .ok_or(LayerError::NoForwardState("Convolution2d"))?;
+        let frames = self.saved_frames.pop("Convolution2d")?;
         require_f32(grad_output)?;
         let pixels = self.geo.output_h * self.geo.output_w;
         if grad_output.frame_size() != frames
@@ -825,7 +828,7 @@ pub struct ConvolutionIm2Col {
     geo: Im2Col,
     bit_dtype: bool,
     frames: (usize, usize),
-    saved_frames: Option<usize>,
+    saved_frames: ForwardStack<usize>,
 }
 
 impl ConvolutionIm2Col {
@@ -839,7 +842,7 @@ impl ConvolutionIm2Col {
             geo: Im2Col::new(filter_h, filter_w, stride_y, stride_x)?,
             bit_dtype: false,
             frames: (1, 1),
-            saved_frames: None,
+            saved_frames: ForwardStack::default(),
         })
     }
 
@@ -886,6 +889,10 @@ impl ConvolutionIm2Col {
 }
 
 impl Layer for ConvolutionIm2Col {
+    fn clear(&mut self) {
+        self.saved_frames.clear();
+    }
+
     fn name(&self) -> &'static str {
         "ConvolutionIm2Col"
     }
@@ -903,16 +910,13 @@ impl Layer for ConvolutionIm2Col {
         let frames = input.frame_size();
         self.frames = (frames, frames * self.geo.pixels());
         if train {
-            self.saved_frames = Some(frames);
+            self.saved_frames.push(frames);
         }
         self.geo.forward(input)
     }
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
-        let frames = self
-            .saved_frames
-            .take()
-            .ok_or(LayerError::NoForwardState("ConvolutionIm2Col"))?;
+        let frames = self.saved_frames.pop("ConvolutionIm2Col")?;
         require_f32(grad_output)?;
         if grad_output.frame_size() != frames * self.geo.pixels()
             || grad_output.node_size() != node_size(&self.geo.col_shape())
@@ -965,7 +969,7 @@ pub struct ConvolutionCol2Im {
     output_w: usize,
     bit_dtype: bool,
     input_shape: Vec<usize>,
-    saved_frames: Option<usize>,
+    saved_frames: ForwardStack<usize>,
 }
 
 impl ConvolutionCol2Im {
@@ -980,7 +984,7 @@ impl ConvolutionCol2Im {
             output_w,
             bit_dtype: false,
             input_shape: Vec::new(),
-            saved_frames: None,
+            saved_frames: ForwardStack::default(),
         })
     }
 
@@ -1006,6 +1010,10 @@ impl ConvolutionCol2Im {
 }
 
 impl Layer for ConvolutionCol2Im {
+    fn clear(&mut self) {
+        self.saved_frames.clear();
+    }
+
     fn name(&self) -> &'static str {
         "ConvolutionCol2Im"
     }
@@ -1029,16 +1037,13 @@ impl Layer for ConvolutionCol2Im {
         }
         let frames = input.frame_size() / pixels;
         if train {
-            self.saved_frames = Some(frames);
+            self.saved_frames.push(frames);
         }
         col2im(input, frames, self.channels(), pixels, shape)
     }
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
-        let frames = self
-            .saved_frames
-            .take()
-            .ok_or(LayerError::NoForwardState("ConvolutionCol2Im"))?;
+        let frames = self.saved_frames.pop("ConvolutionCol2Im")?;
         require_f32(grad_output)?;
         let pixels = self.output_h * self.output_w;
         if grad_output.frame_size() != frames || grad_output.node_size() != self.channels() * pixels

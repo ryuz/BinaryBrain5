@@ -8,6 +8,15 @@ BinaryBrain5 の層は、BinaryBrain4 と同じモデルインターフェース
 `binarybrain5` 直下のクラス（`import binarybrain5 as bb` で `bb.DifferentiableLut`
 など）である。
 
+学習時の `forward(x, train=True)` が backward 用に残すデータ（入力、マスク、
+バッチ統計量など）は、BinaryBrain4 と同じく層ごとのスタックに積む。backward は
+最後の forward のデータを取り出して使う。そのため、同じ層を 1 ステップの中で
+何度も通す使い方（RNN の展開、重みの共有）でも、forward を呼んだ逆順に
+backward を呼べば、各 backward はそれぞれの forward のデータで勾配を計算し、
+パラメータの勾配は加算される。推論時の `forward(x, train=False)` は何も積まない。
+`clear()` はスタックを空にする（backward を呼ばずに forward だけした学習時の
+データを捨てるとき）。
+
 実装は `src/layers/`（コンテナ・LUT 層・Adam）と `src/models/`（FP32 層）。
 保存・読み込み（BinaryBrain4 の `.bb_net` 形式）と Verilog 出力は
 [fpga.md](fpga.md) を参照。

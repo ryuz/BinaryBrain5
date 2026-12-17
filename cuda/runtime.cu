@@ -78,6 +78,18 @@ extern "C" int bb5_cuda_memcpy_h2d(
         destination, source, size, cudaMemcpyHostToDevice, stream));
 }
 
+// Device-to-device copy ordered on the compute stream (see
+// bb5_cuda_memcpy_h2d).
+extern "C" int bb5_cuda_memcpy_d2d(
+    void* destination, const void* source, unsigned long long size)
+{
+    const cudaStream_t stream = bb5_cuda_stream();
+    if (stream == nullptr)
+        return static_cast<int>(cudaErrorInitializationError);
+    return static_cast<int>(cudaMemcpyAsync(
+        destination, source, size, cudaMemcpyDeviceToDevice, stream));
+}
+
 // Memset ordered on the compute stream (see bb5_cuda_memcpy_h2d).
 extern "C" int bb5_cuda_memset(void* destination, int value, unsigned long long size)
 {

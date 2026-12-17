@@ -16,6 +16,7 @@
 //! or `AverageLut` ([`BinaryLut::import_layer`]). Backward returns zeros, as
 //! BinaryBrain4.
 
+use super::ForwardStack;
 use super::differentiable_lut::zeroed;
 use super::object::{self, ObjectReader, ObjectWriter};
 use super::parallel::{SharedMut, for_frame_ranges, tiles};
@@ -69,7 +70,7 @@ pub struct BinaryLut {
     input_table: Vec<u32>,
     /// Bit `p` of `lut[node]` is the output for input pattern `p`.
     lut: Vec<u64>,
-    saved_frames: Option<usize>,
+    saved_frames: ForwardStack<usize>,
     #[cfg(feature = "cuda")]
     device: Option<(super::device::DeviceArray, super::device::DeviceArray)>,
 }
@@ -91,7 +92,7 @@ impl BinaryLut {
             bit_dtype: false,
             input_table: Vec::new(),
             lut: Vec::new(),
-            saved_frames: None,
+            saved_frames: ForwardStack::default(),
             #[cfg(feature = "cuda")]
             device: None,
         })
@@ -249,6 +250,10 @@ fn not_a_lut(layer: &dyn Layer) -> LayerError {
 }
 
 impl Layer for BinaryLut {
+    fn clear(&mut self) {
+        self.saved_frames.clear();
+    }
+
     fn input_shape(&self) -> Vec<usize> {
         BinaryLut::input_shape(self).to_vec()
     }
@@ -299,7 +304,7 @@ impl Layer for BinaryLut {
         let nodes = self.output_node_size();
         let frames = input.frame_size();
         if train {
-            self.saved_frames = Some(frames);
+            self.saved_frames.push(frames);
         }
         #[cfg(feature = "cuda")]
         if super::device::use_device(input) {
@@ -362,10 +367,7 @@ impl Layer for BinaryLut {
     }
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
-        let frames = self
-            .saved_frames
-            .take()
-            .ok_or(LayerError::NoForwardState("BinaryLut"))?;
+        let frames = self.saved_frames.pop("BinaryLut")?;
         #[cfg(feature = "cuda")]
         if super::device::use_device(grad_output) {
             // A new buffer reads as zeros (it is cleared on first device use).

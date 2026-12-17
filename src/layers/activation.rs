@@ -11,6 +11,7 @@
 //! Both use BinaryBrain4's hard-tanh backward: the gradient passes where
 //! `hardtanh_min < x < hardtanh_max` and is zero elsewhere.
 
+use super::ForwardStack;
 use super::object::{ObjectReader, ObjectWriter};
 use super::{Layer, LayerError, binary_output, f32_input, require_f32};
 use crate::tensor::{DType, FrameBuffer};
@@ -114,7 +115,7 @@ pub struct Binarize {
     /// BIT output frame buffers (`bin_dtype=BIT`, levels 0 / 1).
     bit_dtype: bool,
     input_shape: Vec<usize>,
-    saved_input: Option<FrameBuffer>,
+    saved_input: ForwardStack<FrameBuffer>,
 }
 
 impl Default for Binarize {
@@ -133,7 +134,7 @@ impl Binarize {
             hardtanh_max: 1.0,
             bit_dtype: false,
             input_shape: Vec::new(),
-            saved_input: None,
+            saved_input: ForwardStack::default(),
         }
     }
 
@@ -177,7 +178,7 @@ impl Binarize {
 
 impl Layer for Binarize {
     fn clear(&mut self) {
-        self.saved_input = None;
+        self.saved_input.clear();
     }
 
     fn name(&self) -> &'static str {
@@ -202,7 +203,7 @@ impl Layer for Binarize {
         self.set_input_shape(input.node_shape())?;
         let (th, lo, hi) = (self.binary_th, self.binary_low, self.binary_high);
         if train {
-            self.saved_input = Some(input.clone());
+            self.saved_input.push(input.clone());
         }
         #[cfg(feature = "cuda")]
         if super::device::use_device(input) {
@@ -232,10 +233,7 @@ impl Layer for Binarize {
     }
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
-        let input = self
-            .saved_input
-            .take()
-            .ok_or(LayerError::NoForwardState("Binarize"))?;
+        let input = self.saved_input.pop("Binarize")?;
         hardtanh_backward(&input, grad_output, self.hardtanh_min, self.hardtanh_max)
     }
 
@@ -295,7 +293,7 @@ pub struct HardTanh {
     hardtanh_min: f32,
     hardtanh_max: f32,
     input_shape: Vec<usize>,
-    saved_input: Option<FrameBuffer>,
+    saved_input: ForwardStack<FrameBuffer>,
 }
 
 impl Default for HardTanh {
@@ -310,7 +308,7 @@ impl HardTanh {
             hardtanh_min: -1.0,
             hardtanh_max: 1.0,
             input_shape: Vec::new(),
-            saved_input: None,
+            saved_input: ForwardStack::default(),
         }
     }
 
@@ -328,7 +326,7 @@ impl HardTanh {
 
 impl Layer for HardTanh {
     fn clear(&mut self) {
-        self.saved_input = None;
+        self.saved_input.clear();
     }
 
     fn name(&self) -> &'static str {
@@ -345,7 +343,7 @@ impl Layer for HardTanh {
         self.set_input_shape(input.node_shape())?;
         let (min_value, max_value) = (self.hardtanh_min, self.hardtanh_max);
         if train {
-            self.saved_input = Some(input.clone());
+            self.saved_input.push(input.clone());
         }
         #[cfg(feature = "cuda")]
         if super::device::use_device(input) {
@@ -380,10 +378,7 @@ impl Layer for HardTanh {
     }
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
-        let input = self
-            .saved_input
-            .take()
-            .ok_or(LayerError::NoForwardState("HardTanh"))?;
+        let input = self.saved_input.pop("HardTanh")?;
         hardtanh_backward(&input, grad_output, self.hardtanh_min, self.hardtanh_max)
     }
 

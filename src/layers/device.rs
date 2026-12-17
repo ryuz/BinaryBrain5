@@ -58,6 +58,22 @@ impl DeviceArray {
         Ok(guard.as_mut_ptr().cast())
     }
 
+    /// A copy of the array made on the device.
+    pub(crate) fn clone_device(&self) -> Result<Self, LayerError> {
+        let bytes = self.memory.size().map_err(TensorError::from)?;
+        let copy = Self::new(bytes)?;
+        let source = self.ptr::<u8>()?;
+        let destination = copy.mut_ptr::<u8>()?;
+        check(unsafe {
+            crate::cuda::runtime::bb5_cuda_memcpy_d2d(
+                destination.cast(),
+                source.cast(),
+                bytes as u64,
+            )
+        })?;
+        Ok(copy)
+    }
+
     pub(crate) fn to_vec<T: Copy + Default>(&self, len: usize) -> Result<Vec<T>, LayerError> {
         let guard = self.memory.lock_const().map_err(TensorError::from)?;
         let mut values = vec![T::default(); len];

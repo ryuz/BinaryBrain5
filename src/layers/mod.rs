@@ -281,6 +281,53 @@ pub trait Layer: Send {
     }
 }
 
+/// Data a layer keeps from `forward(train = true)` for `backward`, kept as a
+/// stack as in BinaryBrain4 (`PushFrameBuffer` / `PopFrameBuffer`). A layer
+/// used several times in one training step (an unrolled recurrent network,
+/// shared weights) gets the data of each `forward` back in reverse order:
+/// `forward(a)`, `forward(b)`, `backward(db)`, `backward(da)`.
+#[derive(Clone, Debug)]
+pub(crate) struct ForwardStack<T>(Vec<T>);
+
+impl<T> Default for ForwardStack<T> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<T> ForwardStack<T> {
+    pub(crate) fn push(&mut self, value: T) {
+        self.0.push(value);
+    }
+
+    /// Takes the data of the latest `forward`.
+    pub(crate) fn pop(&mut self, layer: &'static str) -> Result<T, LayerError> {
+        self.0.pop().ok_or(LayerError::NoForwardState(layer))
+    }
+
+    /// [`Self::pop`] without the error.
+    pub(crate) fn pop_last(&mut self) -> Option<T> {
+        self.0.pop()
+    }
+
+    /// The data of the latest `forward`, left on the stack.
+    pub(crate) fn top(&self) -> Option<&T> {
+        self.0.last()
+    }
+
+    pub(crate) fn top_mut(&mut self) -> Option<&mut T> {
+        self.0.last_mut()
+    }
+
+    pub(crate) fn iter_mut(&mut self) -> std::slice::IterMut<'_, T> {
+        self.0.iter_mut()
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
 /// BinaryBrain4 `send_command`: the layer takes the command when `send_to`
 /// is `"all"`, its layer name or its instance name, then passes it on to its
 /// sub layers.
@@ -419,6 +466,8 @@ pub fn info_string(layer: &dyn Layer, depth: usize, columns: usize, nest: usize)
 
 #[cfg(test)]
 mod bit_tests;
+#[cfg(test)]
+mod recurrent_tests;
 #[cfg(test)]
 mod serialization_tests;
 #[cfg(test)]

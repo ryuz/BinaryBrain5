@@ -17,6 +17,7 @@
 //! `BinaryToReal` averages each group of `M`
 //! consecutive frames back into one frame and spreads the gradient as `dy / M`.
 
+use super::ForwardStack;
 use super::object::{self, ObjectReader, ObjectWriter};
 use super::parallel::{SharedMut, for_frame_ranges};
 use super::{Layer, LayerError, binary_output, f32_input, node_size, require_binary, require_f32};
@@ -28,7 +29,7 @@ pub struct RealToBinary {
     input_range: (f32, f32),
     bit_dtype: bool,
     input_shape: Vec<usize>,
-    saved_frames: Option<usize>,
+    saved_frames: ForwardStack<usize>,
 }
 
 impl RealToBinary {
@@ -44,7 +45,7 @@ impl RealToBinary {
             input_range: (0.0, 1.0),
             bit_dtype: false,
             input_shape: Vec::new(),
-            saved_frames: None,
+            saved_frames: ForwardStack::default(),
         })
     }
 
@@ -125,6 +126,10 @@ impl RealToBinary {
 }
 
 impl Layer for RealToBinary {
+    fn clear(&mut self) {
+        self.saved_frames.clear();
+    }
+
     fn name(&self) -> &'static str {
         "RealToBinary"
     }
@@ -169,7 +174,7 @@ impl Layer for RealToBinary {
                 )
             })?;
             if train {
-                self.saved_frames = Some(frames);
+                self.saved_frames.push(frames);
             }
             return Ok(output);
         }
@@ -196,17 +201,14 @@ impl Layer for RealToBinary {
             })
         })??;
         if train {
-            self.saved_frames = Some(frames);
+            self.saved_frames.push(frames);
         }
         binary_output(output, self.bit_dtype)
     }
 
     /// Sums the gradients of the `M` modulated frames (straight-through).
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
-        let frames = self
-            .saved_frames
-            .take()
-            .ok_or(LayerError::NoForwardState("RealToBinary"))?;
+        let frames = self.saved_frames.pop("RealToBinary")?;
         require_f32(grad_output)?;
         let m = self.frame_modulation_size;
         let dm = self.depth_modulation_size;
@@ -321,7 +323,7 @@ pub struct BinaryToReal {
     bit_dtype: bool,
     input_shape: Vec<usize>,
     output_shape: Vec<usize>,
-    saved_frames: Option<usize>,
+    saved_frames: ForwardStack<usize>,
 }
 
 impl BinaryToReal {
@@ -338,7 +340,7 @@ impl BinaryToReal {
             bit_dtype: false,
             input_shape: Vec::new(),
             output_shape: Vec::new(),
-            saved_frames: None,
+            saved_frames: ForwardStack::default(),
         })
     }
 
@@ -371,6 +373,10 @@ impl BinaryToReal {
 }
 
 impl Layer for BinaryToReal {
+    fn clear(&mut self) {
+        self.saved_frames.clear();
+    }
+
     fn name(&self) -> &'static str {
         "BinaryToReal"
     }
@@ -445,7 +451,7 @@ impl Layer for BinaryToReal {
                 )
             })?;
             if train {
-                self.saved_frames = Some(frames);
+                self.saved_frames.push(frames);
             }
             return Ok(output);
         }
@@ -468,16 +474,13 @@ impl Layer for BinaryToReal {
             })
         })??;
         if train {
-            self.saved_frames = Some(frames);
+            self.saved_frames.push(frames);
         }
         Ok(output)
     }
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
-        let frames = self
-            .saved_frames
-            .take()
-            .ok_or(LayerError::NoForwardState("BinaryToReal"))?;
+        let frames = self.saved_frames.pop("BinaryToReal")?;
         require_f32(grad_output)?;
         let m = self.frame_integration_size;
         check_grad(grad_output, frames, &self.output_shape)?;

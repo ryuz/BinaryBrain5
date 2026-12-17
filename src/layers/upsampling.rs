@@ -13,6 +13,7 @@
 //! `(fh / 2, fw / 2)` with the rest 0 (`fill = false`). The backward sums the
 //! gradients of the pixels each input wrote. BIT input gives BIT output.
 
+use super::ForwardStack;
 use super::differentiable_lut::zeroed;
 use super::object::{self, ObjectReader, ObjectWriter};
 use super::parallel::{SharedMut, for_item_ranges};
@@ -27,7 +28,7 @@ pub struct UpSampling {
     /// follows the input).
     bit_dtype: bool,
     input_shape: Vec<usize>,
-    saved_frames: Option<usize>,
+    saved_frames: ForwardStack<usize>,
 }
 
 impl UpSampling {
@@ -43,7 +44,7 @@ impl UpSampling {
             fill: true,
             bit_dtype: false,
             input_shape: Vec::new(),
-            saved_frames: None,
+            saved_frames: ForwardStack::default(),
         })
     }
 
@@ -74,6 +75,10 @@ impl UpSampling {
 }
 
 impl Layer for UpSampling {
+    fn clear(&mut self) {
+        self.saved_frames.clear();
+    }
+
     fn name(&self) -> &'static str {
         "UpSampling"
     }
@@ -96,7 +101,7 @@ impl Layer for UpSampling {
         let (fh, fw) = (self.filter_h, self.filter_w);
         let frames = input.frame_size();
         if train {
-            self.saved_frames = Some(frames);
+            self.saved_frames.push(frames);
         }
         #[cfg(feature = "cuda")]
         if super::device::use_device(input) {
@@ -148,10 +153,7 @@ impl Layer for UpSampling {
     }
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
-        let frames = self
-            .saved_frames
-            .take()
-            .ok_or(LayerError::NoForwardState("UpSampling"))?;
+        let frames = self.saved_frames.pop("UpSampling")?;
         require_f32(grad_output)?;
         let (c, h, w) = self.dims();
         let (fh, fw) = (self.filter_h, self.filter_w);

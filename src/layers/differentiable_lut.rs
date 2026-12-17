@@ -28,6 +28,7 @@
 //! on the pattern. They are computed once per node and pattern, which makes
 //! the per-frame work a table lookup.
 
+use super::ForwardStack;
 use super::object::{self, ObjectReader, ObjectWriter};
 use super::parallel::{SharedMut, for_frame_ranges, for_item_ranges, tiles};
 use super::random::Rng;
@@ -64,16 +65,8 @@ pub struct DifferentiableLut {
     running_mean: Vec<f32>,
     running_var: Vec<f32>,
     clamp_pending: bool,
-    saved_input: Option<FrameBuffer>,
-    /// Binary mode: input patterns of the last training forward.
-    saved_patterns: Option<SavedPatterns>,
-    /// Binary mode: per node and pattern LUT outputs of the last training
-    /// forward (W does not change before the matching backward).
-    saved_table: Option<Vec<f32>>,
-    /// Real mode on the GPU: LUT outputs before the batch normalization of
-    /// the last training forward.
-    #[cfg(feature = "cuda")]
-    saved_raw: Option<FrameBuffer>,
+    /// What each training forward keeps for its backward.
+    saved: ForwardStack<Saved>,
     #[cfg(feature = "cuda")]
     device_table: Option<super::device::DeviceArray>,
     /// Reverse connection table for the gather form of the input gradient:
@@ -100,6 +93,47 @@ struct DeviceState {
     table: super::device::DeviceArray,
     bits: super::device::DeviceArray,
     mask: super::device::DeviceArray,
+}
+
+/// What a training forward keeps for its backward pass.
+struct Saved {
+    input: FrameBuffer,
+    /// Binary mode: input patterns.
+    patterns: Option<SavedPatterns>,
+    /// Binary mode on the host: per node and pattern LUT outputs (W does not
+    /// change before the matching backward).
+    table: Option<Vec<f32>>,
+    /// Real mode on the GPU: LUT outputs before the batch normalization.
+    raw: Option<FrameBuffer>,
+    /// Batch normalization: the batch statistics of this forward (the layer
+    /// keeps only the latest ones, BinaryBrain4 `m_mean` / `m_rstd`).
+    stats: Option<SavedStats>,
+}
+
+impl Saved {
+    fn new(input: FrameBuffer) -> Self {
+        Self {
+            input,
+            patterns: None,
+            table: None,
+            raw: None,
+            stats: None,
+        }
+    }
+}
+
+/// Batch statistics kept for the backward pass.
+enum SavedStats {
+    Host {
+        mean: Vec<f32>,
+        rstd: Vec<f32>,
+    },
+    #[cfg(feature = "cuda")]
+    Device {
+        mean: super::device::DeviceArray,
+        rstd: super::device::DeviceArray,
+        mask: super::device::DeviceArray,
+    },
 }
 
 /// Input patterns kept from the training forward for the backward pass.
@@ -143,11 +177,7 @@ impl DifferentiableLut {
             running_mean: Vec::new(),
             running_var: Vec::new(),
             clamp_pending: false,
-            saved_input: None,
-            saved_patterns: None,
-            saved_table: None,
-            #[cfg(feature = "cuda")]
-            saved_raw: None,
+            saved: ForwardStack::default(),
             #[cfg(feature = "cuda")]
             device: None,
             #[cfg(feature = "cuda")]
@@ -280,7 +310,9 @@ impl DifferentiableLut {
         }
         self.w.copy_from_slice(w);
         // Backward recomputes the pattern table from the new W, as BinaryBrain4.
-        self.saved_table = None;
+        for saved in self.saved.iter_mut() {
+            saved.table = None;
+        }
         Ok(())
     }
 
@@ -385,11 +417,57 @@ impl DifferentiableLut {
             self.running_var = device.running_var.to_vec(nodes)?;
             self.mean = device.mean.to_vec(nodes)?;
             self.rstd = device.rstd.to_vec(nodes)?;
-            // A pending backward would need the device patterns.
-            self.saved_patterns = None;
-            self.saved_raw = None;
+            // A pending backward runs on the host: it recomputes the patterns
+            // and LUT outputs, and takes the batch statistics to the host.
+            for saved in self.saved.iter_mut() {
+                if matches!(saved.patterns, Some(SavedPatterns::Device(_))) {
+                    saved.patterns = None;
+                }
+                saved.raw = None;
+                if let Some(SavedStats::Device { mean, rstd, .. }) = &saved.stats {
+                    let host = SavedStats::Host {
+                        mean: mean.to_vec(nodes)?,
+                        rstd: rstd.to_vec(nodes)?,
+                    };
+                    saved.stats = Some(host);
+                }
+            }
         }
         Ok(())
+    }
+
+    /// The batch statistics of the forward just run, for its backward.
+    fn batch_stats_snapshot(&self) -> Result<SavedStats, LayerError> {
+        #[cfg(feature = "cuda")]
+        if let Some(device) = &self.device {
+            return Ok(SavedStats::Device {
+                mean: device.mean.clone_device()?,
+                rstd: device.rstd.clone_device()?,
+                mask: device.mask.clone_device()?,
+            });
+        }
+        Ok(SavedStats::Host {
+            mean: self.mean.clone(),
+            rstd: self.rstd.clone(),
+        })
+    }
+
+    /// Puts back the batch statistics of the forward being differentiated.
+    fn restore_batch_stats(&mut self, stats: SavedStats) {
+        match stats {
+            SavedStats::Host { mean, rstd } => {
+                self.mean = mean;
+                self.rstd = rstd;
+            }
+            #[cfg(feature = "cuda")]
+            SavedStats::Device { mean, rstd, mask } => {
+                if let Some(device) = &mut self.device {
+                    device.mean = mean;
+                    device.rstd = rstd;
+                    device.mask = mask;
+                }
+            }
+        }
     }
 
     #[cfg(feature = "cuda")]
@@ -664,9 +742,9 @@ impl DifferentiableLut {
                 }
             });
         })?;
-        if train {
-            self.saved_patterns = Some(SavedPatterns::Host(patterns));
-            self.saved_table = Some(table);
+        if train && let Some(saved) = self.saved.top_mut() {
+            saved.patterns = Some(SavedPatterns::Host(patterns));
+            saved.table = Some(table);
         }
         binary_output(output, self.bit_dtype)
     }
@@ -757,8 +835,8 @@ impl DifferentiableLut {
                 frames as u64,
             )
         })?;
-        if train {
-            self.saved_patterns = Some(SavedPatterns::Device(patterns));
+        if train && let Some(saved) = self.saved.top_mut() {
+            saved.patterns = Some(SavedPatterns::Device(patterns));
         }
         Ok(output)
     }
@@ -875,19 +953,21 @@ impl DifferentiableLut {
         &mut self,
         input: &FrameBuffer,
         grad_output: &FrameBuffer,
+        patterns: Option<SavedPatterns>,
+        table: Option<Vec<f32>>,
     ) -> Result<FrameBuffer, LayerError> {
         let n = self.n;
         let nodes = self.output_node_size();
         let size = self.table_size();
         let frames = input.frame_size();
         #[cfg(feature = "cuda")]
-        if let Some(SavedPatterns::Device(_)) = &self.saved_patterns {
-            let Some(SavedPatterns::Device(patterns)) = self.saved_patterns.take() else {
-                unreachable!("checked above");
-            };
-            return self.backward_binary_device(patterns, grad_output, frames);
-        }
-        let table = match self.saved_table.take() {
+        let patterns = match patterns {
+            Some(SavedPatterns::Device(patterns)) => {
+                return self.backward_binary_device(patterns, grad_output, frames);
+            }
+            patterns => patterns,
+        };
+        let table = match table {
             Some(table) if table.len() == nodes * size => table,
             _ => self.pattern_outputs(),
         };
@@ -906,8 +986,7 @@ impl DifferentiableLut {
             }
         }
 
-        let saved = self.saved_patterns.take();
-        let patterns = match saved {
+        let patterns = match patterns {
             Some(SavedPatterns::Host(patterns)) if patterns.len() == nodes * frames => patterns,
             _ => self.compute_patterns(input)?,
         };
@@ -1204,8 +1283,8 @@ impl DifferentiableLut {
                 frames as u64,
             )
         })?;
-        if train {
-            self.saved_raw = Some(raw);
+        if train && let Some(saved) = self.saved.top_mut() {
+            saved.raw = Some(raw);
         }
         Ok(output)
     }
@@ -1265,9 +1344,10 @@ impl DifferentiableLut {
         &mut self,
         input: &FrameBuffer,
         grad_output: &FrameBuffer,
+        #[cfg_attr(not(feature = "cuda"), allow(unused_variables))] raw: Option<FrameBuffer>,
     ) -> Result<FrameBuffer, LayerError> {
         #[cfg(feature = "cuda")]
-        if let Some(raw) = self.saved_raw.take()
+        if let Some(raw) = raw
             && self.device.is_some()
         {
             return self.backward_real_device(input, raw, grad_output);
@@ -1335,13 +1415,7 @@ impl DifferentiableLut {
 
 impl Layer for DifferentiableLut {
     fn clear(&mut self) {
-        self.saved_input = None;
-        self.saved_patterns = None;
-        self.saved_table = None;
-        #[cfg(feature = "cuda")]
-        {
-            self.saved_raw = None;
-        }
+        self.saved.clear();
     }
 
     fn input_shape(&self) -> Vec<usize> {
@@ -1418,22 +1492,35 @@ impl Layer for DifferentiableLut {
             self.pull_to_host()?;
         }
         self.clamp_if_pending();
-        let output = if self.binary_mode {
-            self.forward_binary(input, train)?
-        } else {
-            self.forward_real(input, train)?
-        };
         if train {
-            self.saved_input = Some(input.clone());
+            self.saved.push(Saved::new(input.clone()));
+        }
+        let output = if self.binary_mode {
+            self.forward_binary(input, train)
+        } else {
+            self.forward_real(input, train)
+        };
+        let output = match output {
+            Ok(output) => output,
+            Err(error) => {
+                if train {
+                    self.saved.pop_last();
+                }
+                return Err(error);
+            }
+        };
+        if train && self.batch_norm {
+            let stats = self.batch_stats_snapshot()?;
+            if let Some(saved) = self.saved.top_mut() {
+                saved.stats = Some(stats);
+            }
         }
         Ok(output)
     }
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
-        let input = self
-            .saved_input
-            .take()
-            .ok_or(LayerError::NoForwardState("DifferentiableLut"))?;
+        let saved = self.saved.pop("DifferentiableLut")?;
+        let input = saved.input;
         require_f32(grad_output)?;
         if grad_output.frame_size() != input.frame_size()
             || grad_output.node_size() != self.output_node_size()
@@ -1445,13 +1532,16 @@ impl Layer for DifferentiableLut {
         }
         // BinaryBrain4 clamps the parameters at the next forward pass.
         self.clamp_pending = true;
+        if let Some(stats) = saved.stats {
+            self.restore_batch_stats(stats);
+        }
         if self.parameter_lock && self.batch_norm {
             self.use_running_stats_for_backward()?;
         }
         if self.binary_mode {
-            self.backward_binary(&input, grad_output)
+            self.backward_binary(&input, grad_output, saved.patterns, saved.table)
         } else {
-            self.backward_real(&input, grad_output)
+            self.backward_real(&input, grad_output, saved.raw)
         }
     }
 
@@ -1671,9 +1761,7 @@ impl Layer for DifferentiableLut {
         self.w = w;
         self.running_mean = running_mean;
         self.running_var = running_var;
-        self.saved_input = None;
-        self.saved_patterns = None;
-        self.saved_table = None;
+        self.saved.clear();
         Ok(())
     }
 }
