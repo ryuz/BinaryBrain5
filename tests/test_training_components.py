@@ -1008,3 +1008,23 @@ def test_layer_reused_in_one_step_backpropagates_each_forward():
         assert np.allclose(single.backward(bb.FrameBuffer.from_numpy(d)).numpy(), dxs[i], atol=1e-5)
         expected_dw = expected_dw + single.dW()
     assert np.allclose(shared.dW(), expected_dw, atol=1e-4)
+
+
+def test_same_buffer_as_both_operands():
+    # Both operands may be one buffer (`a + a`, `loss(y, y)`): they used to
+    # wait on their own lock forever on the GPU.
+    x = np.random.default_rng(5).random((4, 3)).astype(np.float32)
+    devices = [True] + ([False] if bb.is_device_available() else [])
+    for host_only in devices:
+        a = bb.FrameBuffer.from_numpy(x, host_only=host_only)
+        assert np.allclose((a + a).to_numpy(), 2 * x)
+        assert np.allclose((a - a).to_numpy(), 0)
+        assert np.allclose((a * a).to_numpy(), x * x)
+        assert np.allclose(a.add(a).to_numpy(), 2 * x)
+        assert np.allclose(bb.LossMeanSquaredError().calculate(a, a).to_numpy(), 0)
+        for loss in [bb.LossSoftmaxCrossEntropy(), bb.LossSigmoidCrossEntropy(),
+                     bb.LossBinaryCrossEntropy(), bb.LossCrossEntropy()]:
+            loss.calculate(a, a)
+        for metrics in [bb.MetricsCategoricalAccuracy(), bb.MetricsMeanSquaredError(),
+                        bb.MetricsBinaryCategoricalAccuracy()]:
+            metrics.calculate(a, a)
