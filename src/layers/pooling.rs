@@ -22,6 +22,7 @@
 //! In both, the gradient is dropped when every input of the window is `0`
 //! (the fixed BinaryBrain4; it gave the gradient to the first input in FP32).
 
+use super::ForwardStack;
 use super::differentiable_lut::zeroed;
 use super::object::{self, ObjectReader, ObjectWriter};
 use super::parallel::{SharedMut, for_frame_ranges};
@@ -36,7 +37,7 @@ pub struct MaxPooling {
     filter_w: usize,
     binary: bool,
     input_shape: Vec<usize>,
-    saved_input: Option<FrameBuffer>,
+    saved_input: ForwardStack<FrameBuffer>,
 }
 
 impl MaxPooling {
@@ -51,7 +52,7 @@ impl MaxPooling {
             filter_w,
             binary: false,
             input_shape: Vec::new(),
-            saved_input: None,
+            saved_input: ForwardStack::default(),
         })
     }
 
@@ -87,7 +88,7 @@ impl MaxPooling {
 
 impl Layer for MaxPooling {
     fn clear(&mut self) {
-        self.saved_input = None;
+        self.saved_input.clear();
     }
 
     fn name(&self) -> &'static str {
@@ -135,7 +136,7 @@ impl Layer for MaxPooling {
                 )
             })?;
             if train {
-                self.saved_input = Some(input.clone());
+                self.saved_input.push(input.clone());
             }
             return Ok(output);
         }
@@ -168,16 +169,13 @@ impl Layer for MaxPooling {
             })
         })??;
         if train {
-            self.saved_input = Some(input.clone());
+            self.saved_input.push(input.clone());
         }
         binary_output(output, bit_output)
     }
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
-        let input = self
-            .saved_input
-            .take()
-            .ok_or(LayerError::NoForwardState("MaxPooling"))?;
+        let input = self.saved_input.pop("MaxPooling")?;
         require_f32(grad_output)?;
         let (channels, h, w, oh, ow) = self.dims();
         let (fh, fw) = (self.filter_h, self.filter_w);

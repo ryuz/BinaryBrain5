@@ -27,6 +27,7 @@
 //! `dW` uses `xQ`. `output_bits` and `output_scale` are stored but not used,
 //! as in BinaryBrain4.
 
+use super::ForwardStack;
 use super::object::{ObjectReader, ObjectWriter};
 use super::{Layer, LayerError, Parameter, eval_bool, f32_input, node_size, require_f32};
 use crate::tensor::{DType, FrameBuffer};
@@ -112,7 +113,7 @@ pub struct DepthwiseDenseAffineQuantize {
     b: Vec<f32>,
     dw: Vec<f32>,
     db: Vec<f32>,
-    saved_input: Option<FrameBuffer>,
+    saved_input: ForwardStack<FrameBuffer>,
     #[cfg(feature = "cuda")]
     device: Option<DeviceState>,
 }
@@ -155,7 +156,7 @@ impl DepthwiseDenseAffineQuantize {
             b: Vec::new(),
             dw: Vec::new(),
             db: Vec::new(),
-            saved_input: None,
+            saved_input: ForwardStack::default(),
             #[cfg(feature = "cuda")]
             device: None,
         })
@@ -504,7 +505,7 @@ impl DepthwiseDenseAffineQuantize {
 
 impl Layer for DepthwiseDenseAffineQuantize {
     fn clear(&mut self) {
-        self.saved_input = None;
+        self.saved_input.clear();
     }
 
     fn input_shape(&self) -> Vec<usize> {
@@ -533,7 +534,7 @@ impl Layer for DepthwiseDenseAffineQuantize {
         self.input_point = ip;
         self.output_point = op;
         self.initialize();
-        self.saved_input = None;
+        self.saved_input.clear();
         #[cfg(feature = "cuda")]
         {
             self.device = None;
@@ -555,15 +556,14 @@ impl Layer for DepthwiseDenseAffineQuantize {
         };
         #[cfg(not(feature = "cuda"))]
         let output = self.forward_host(&x)?;
-        self.saved_input = train.then_some(x);
+        if train {
+            self.saved_input.push(x);
+        }
         Ok(output)
     }
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
-        let x = self
-            .saved_input
-            .take()
-            .ok_or(LayerError::NoForwardState("DepthwiseDenseAffineQuantize"))?;
+        let x = self.saved_input.pop("DepthwiseDenseAffineQuantize")?;
         require_f32(grad_output)?;
         let outputs = node_size(&self.config.output_shape);
         if grad_output.frame_size() != x.frame_size() || grad_output.node_size() != outputs {

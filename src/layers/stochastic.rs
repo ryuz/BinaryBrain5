@@ -9,6 +9,7 @@
 //! Layers for stochastic (real valued probability) LUT networks:
 //! BinaryBrain4 `StochasticMaxPooling` and `Reduce`.
 
+use super::ForwardStack;
 use super::object::{ObjectReader, ObjectWriter};
 use super::parallel::{SharedMut, for_item_ranges};
 use super::{Filter2dInfo, Filter2dKind, Layer, LayerError, f32_input, node_size, require_f32};
@@ -26,7 +27,7 @@ pub struct StochasticMaxPooling {
     /// The filter size fields of BinaryBrain4's `MaxPooling` base object
     /// (left uninitialized by BinaryBrain4), kept for byte-identical saves.
     base_filter: (i64, i64),
-    saved_input: Option<FrameBuffer>,
+    saved_input: ForwardStack<FrameBuffer>,
 }
 
 impl StochasticMaxPooling {
@@ -41,7 +42,7 @@ impl StochasticMaxPooling {
             filter_w,
             input_shape: Vec::new(),
             base_filter: (filter_h as i64, filter_w as i64),
-            saved_input: None,
+            saved_input: ForwardStack::default(),
         })
     }
 
@@ -75,7 +76,7 @@ impl StochasticMaxPooling {
 
 impl Layer for StochasticMaxPooling {
     fn clear(&mut self) {
-        self.saved_input = None;
+        self.saved_input.clear();
     }
 
     fn name(&self) -> &'static str {
@@ -121,7 +122,7 @@ impl Layer for StochasticMaxPooling {
                 )
             })?;
             if train {
-                self.saved_input = Some(input);
+                self.saved_input.push(input);
             }
             return Ok(output);
         }
@@ -146,16 +147,13 @@ impl Layer for StochasticMaxPooling {
             })
         })??;
         if train {
-            self.saved_input = Some(input);
+            self.saved_input.push(input);
         }
         Ok(output)
     }
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
-        let input = self
-            .saved_input
-            .take()
-            .ok_or(LayerError::NoForwardState("StochasticMaxPooling"))?;
+        let input = self.saved_input.pop("StochasticMaxPooling")?;
         require_f32(grad_output)?;
         let frames = input.frame_size();
         #[cfg_attr(not(feature = "cuda"), allow(unused_variables))]
@@ -318,7 +316,7 @@ pub struct Reduce {
     /// are both accepted, the output is F32).
     bit_dtype: bool,
     input_shape: Vec<usize>,
-    saved_frames: Option<usize>,
+    saved_frames: ForwardStack<usize>,
 }
 
 impl Reduce {
@@ -328,7 +326,7 @@ impl Reduce {
             integration_size,
             bit_dtype: false,
             input_shape: Vec::new(),
-            saved_frames: None,
+            saved_frames: ForwardStack::default(),
         }
     }
 
@@ -344,6 +342,10 @@ impl Reduce {
 }
 
 impl Layer for Reduce {
+    fn clear(&mut self) {
+        self.saved_frames.clear();
+    }
+
     fn name(&self) -> &'static str {
         "Reduce"
     }
@@ -380,7 +382,7 @@ impl Layer for Reduce {
         let (outputs, mux) = self.sizes();
         let frames = input.frame_size();
         if train {
-            self.saved_frames = Some(frames);
+            self.saved_frames.push(frames);
         }
         #[cfg(feature = "cuda")]
         if super::device::use_device(&input) {
@@ -418,10 +420,7 @@ impl Layer for Reduce {
     }
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
-        let frames = self
-            .saved_frames
-            .take()
-            .ok_or(LayerError::NoForwardState("Reduce"))?;
+        let frames = self.saved_frames.pop("Reduce")?;
         require_f32(grad_output)?;
         let (outputs, mux) = self.sizes();
         if grad_output.frame_size() != frames || grad_output.node_size() != outputs {

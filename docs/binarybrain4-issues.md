@@ -8,7 +8,7 @@ BinaryBrain5 への移植中に見つけた BinaryBrain4（4.3.2）の不具合�
 BinaryBrain4 リポジトリのブランチ `fix/b5-found-issues` で、1・3・4・8・10・12・13・
 15・16・17・19・20・21・22・23・24・25・26・28・29・30・31・32・33・34・35・36・37・38・
 39・40・2・27・5・6・7・9・11・41 を修正した（1 件 1 コミット）。修正後の BinaryBrain4 で各現象が解消することを確認済み。
-14・18 は大きな変更が必要なため修正していない。20・21 の修正後は、`MnistStochasticLutCnn` を
+14・18・42 はまだ修正していない。20・21 の修正後は、`MnistStochasticLutCnn` を
 同じ初期値から学習すると BinaryBrain4（GPU）と BinaryBrain5 の経過が一致する。
 
 ## 不具合
@@ -432,3 +432,21 @@ GPU 版と host 版の出力に残る差は、`BinaryToReal` の計算順序に�
 
 BinaryBrain5 のカーネルは出力範囲を確認しており、この不具合はない（GPU 版の出力は host 版、
 修正後の BinaryBrain4 と argmax がすべて一致する）。
+
+### 42. 一部の層が forward のデータをスタックに積まない
+
+BinaryBrain4 の層は、学習時の forward のデータを `PushFrameBuffer` でスタックに積み、
+backward で `PopFrameBuffer` で取り出す。同じ層を 1 ステップで何度も通す（RNN の展開）
+と、各 backward はそれぞれの forward のデータを使う。ところが次のデータはスタックに
+積まず、最後の forward の値だけを持つ。
+
+- `DifferentiableLutN` の BN のバッチ統計量（`m_mean`・`m_rstd`）と、
+  `StochasticBatchNormalization` の `m_mean` など
+- `Dropout` のマスク、`Softmax` の出力、`StochasticLutN`・`StochasticMaxPooling`・
+  `MicroMlpAffine` の入力など、単一の `m_x_buf` / `m_y_buf` を使う層
+
+そのため、これらの層を同じステップで複数回通すと、最後の forward 以外の backward が
+誤った値で勾配を計算する（コードを読んで確認した。実行しての確認はしていない）。
+
+BinaryBrain5 は、backward に使うデータ（BN の統計量やマスクを含む）をすべての層で
+スタックに積む（`docs/layers.md`）。

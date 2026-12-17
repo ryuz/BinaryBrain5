@@ -9,6 +9,7 @@
 //! BinaryBrain4 compatible utility layers: [`Dropout`], [`Shuffle`],
 //! [`BitEncode`], [`InsertBitError`] and [`Concatenate`].
 
+use super::ForwardStack;
 use super::object::{self, ObjectReader, ObjectWriter};
 use super::{Layer, LayerError, Rng, binary_output, f32_input, node_size, require_binary};
 use crate::tensor::{ArithOp, ArithOperand, DType, FrameBuffer};
@@ -31,7 +32,8 @@ pub struct Dropout {
     bit_dtype: bool,
     mask: Vec<bool>,
     input_shape: Vec<usize>,
-    saved_frames: Option<usize>,
+    /// Frame count and mask of each training forward.
+    saved: ForwardStack<(usize, Vec<bool>)>,
 }
 
 impl Dropout {
@@ -47,7 +49,7 @@ impl Dropout {
             bit_dtype: false,
             mask: Vec::new(),
             input_shape: Vec::new(),
-            saved_frames: None,
+            saved: ForwardStack::default(),
         })
     }
 
@@ -68,6 +70,10 @@ impl Dropout {
 }
 
 impl Layer for Dropout {
+    fn clear(&mut self) {
+        self.saved.clear();
+    }
+
     fn name(&self) -> &'static str {
         "Dropout"
     }
@@ -85,7 +91,7 @@ impl Layer for Dropout {
             self.mask = (0..input.node_size())
                 .map(|_| self.rng.next_f64() > rate)
                 .collect();
-            self.saved_frames = Some(input.frame_size());
+            self.saved.push((input.frame_size(), self.mask.clone()));
             return Ok(input.mask_nodes(&self.mask)?);
         }
         if input.is_bit() {
@@ -99,18 +105,15 @@ impl Layer for Dropout {
     }
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
-        let frames = self
-            .saved_frames
-            .take()
-            .ok_or(LayerError::NoForwardState("Dropout"))?;
+        let (frames, mask) = self.saved.pop("Dropout")?;
         super::require_f32(grad_output)?;
-        if grad_output.frame_size() != frames || grad_output.node_size() != self.mask.len() {
+        if grad_output.frame_size() != frames || grad_output.node_size() != mask.len() {
             return Err(LayerError::ShapeMismatch {
-                expected: vec![frames, self.mask.len()],
+                expected: vec![frames, mask.len()],
                 actual: vec![grad_output.frame_size(), grad_output.node_size()],
             });
         }
-        Ok(grad_output.mask_nodes(&self.mask)?)
+        Ok(grad_output.mask_nodes(&mask)?)
     }
 
     fn input_shape(&self) -> Vec<usize> {
@@ -300,7 +303,7 @@ pub struct BitEncode {
     bit_dtype: bool,
     input_shape: Vec<usize>,
     output_shape: Vec<usize>,
-    saved_frames: Option<usize>,
+    saved_frames: ForwardStack<usize>,
 }
 
 impl BitEncode {
@@ -316,7 +319,7 @@ impl BitEncode {
             bit_dtype: false,
             input_shape: Vec::new(),
             output_shape,
-            saved_frames: None,
+            saved_frames: ForwardStack::default(),
         })
     }
 
@@ -332,6 +335,10 @@ impl BitEncode {
 }
 
 impl Layer for BitEncode {
+    fn clear(&mut self) {
+        self.saved_frames.clear();
+    }
+
     fn name(&self) -> &'static str {
         "BitEncode"
     }
@@ -358,7 +365,7 @@ impl Layer for BitEncode {
         let shape = self.set_input_shape(input.node_shape())?;
         let (frames, nodes) = (input.frame_size(), input.node_size());
         if train {
-            self.saved_frames = Some(frames);
+            self.saved_frames.push(frames);
         }
         let scale = ((1u32 << self.bit_size) - 1) as f32;
         #[cfg(feature = "cuda")]
@@ -398,10 +405,7 @@ impl Layer for BitEncode {
     }
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
-        let frames = self
-            .saved_frames
-            .take()
-            .ok_or(LayerError::NoForwardState("BitEncode"))?;
+        let frames = self.saved_frames.pop("BitEncode")?;
         Ok(FrameBuffer::zeros(
             frames,
             self.input_shape.clone(),
@@ -482,7 +486,7 @@ pub struct InsertBitError {
     mask_mode: bool,
     bit_dtype: bool,
     rng: Rng,
-    seeds: Vec<(i32, usize)>,
+    seeds: ForwardStack<(i32, usize)>,
     shape: Vec<usize>,
 }
 
@@ -498,7 +502,7 @@ impl InsertBitError {
             mask_mode,
             bit_dtype: false,
             rng: Rng::new(1),
-            seeds: Vec::new(),
+            seeds: ForwardStack::default(),
             shape: Vec::new(),
         })
     }
@@ -523,6 +527,10 @@ impl InsertBitError {
 }
 
 impl Layer for InsertBitError {
+    fn clear(&mut self) {
+        self.seeds.clear();
+    }
+
     fn name(&self) -> &'static str {
         "InsertBitError"
     }
@@ -584,10 +592,7 @@ impl Layer for InsertBitError {
     }
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
-        let (seed, frames) = self
-            .seeds
-            .pop()
-            .ok_or(LayerError::NoForwardState("InsertBitError"))?;
+        let (seed, frames) = self.seeds.pop("InsertBitError")?;
         super::require_f32(grad_output)?;
         let nodes = grad_output.node_size();
         if grad_output.frame_size() != frames {
@@ -700,7 +705,7 @@ impl Layer for InsertBitError {
 pub struct Concatenate {
     input_shapes: Vec<Vec<usize>>,
     output_shape: Vec<usize>,
-    saved_shapes: Vec<Vec<Vec<usize>>>,
+    saved_shapes: ForwardStack<Vec<Vec<usize>>>,
 }
 
 impl Concatenate {
@@ -756,10 +761,7 @@ impl Concatenate {
         &mut self,
         grad_output: &FrameBuffer,
     ) -> Result<Vec<FrameBuffer>, LayerError> {
-        let shapes = self
-            .saved_shapes
-            .pop()
-            .ok_or(LayerError::NoForwardState("Concatenate"))?;
+        let shapes = self.saved_shapes.pop("Concatenate")?;
         let shape = self.set_input_shape_multi(&shapes)?;
         if grad_output.node_size() != node_size(&shape) {
             return Err(LayerError::ShapeMismatch {
@@ -780,6 +782,10 @@ impl Concatenate {
 }
 
 impl Layer for Concatenate {
+    fn clear(&mut self) {
+        self.saved_shapes.clear();
+    }
+
     fn name(&self) -> &'static str {
         "Concatenate"
     }

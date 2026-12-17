@@ -162,7 +162,7 @@ pub struct DenseAffine {
     binary_mode: bool,
     /// `Some`: BinaryBrain4 `DenseAffineQuantize`.
     quantize: Option<DenseQuantize>,
-    cached_input: Option<FrameBuffer>,
+    cached_input: ForwardStack<FrameBuffer>,
     /// Quantized weights and bias of the last forward (`quantize` only).
     #[cfg(feature = "cuda")]
     quantized_device: Option<(Tensor, Tensor)>,
@@ -198,7 +198,7 @@ impl DenseAffine {
             parameter_lock: false,
             binary_mode: false,
             quantize: None,
-            cached_input: None,
+            cached_input: ForwardStack::default(),
             #[cfg(feature = "cuda")]
             quantized_device: None,
             #[cfg(feature = "cuda")]
@@ -430,7 +430,7 @@ impl DenseAffine {
         self.bias = (0..self.output_size).map(|_| sample(&mut rng)).collect();
         self.grad_weights = vec![0.0; self.weights.len()];
         self.grad_bias = vec![0.0; self.output_size];
-        self.cached_input = None;
+        self.cached_input.clear();
         #[cfg(feature = "cuda")]
         {
             self.weights_device = None;
@@ -552,7 +552,11 @@ impl DenseAffine {
         Ok(())
     }
 
-    fn forward_impl(&mut self, input: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
+    fn forward_impl(
+        &mut self,
+        input: &FrameBuffer,
+        train: bool,
+    ) -> Result<FrameBuffer, ModelError> {
         // BIT inputs (from LUT layers with `bin_dtype=BIT`) are unpacked to F32.
         // The original input is kept for backward (a BIT input is 1/32 of
         // its F32 form; BinaryBrain4 also converts it again in backward).
@@ -579,7 +583,7 @@ impl DenseAffine {
                 input.to_vec()?,
                 false,
             )?;
-            return self.forward_impl(&device_input);
+            return self.forward_impl(&device_input, train);
         }
         #[cfg(feature = "cuda")]
         if input.is_device_available() && cublas_ready() {
@@ -620,7 +624,9 @@ impl DenseAffine {
             if code != 0 {
                 return Err(ModelError::Tensor(TensorError::Cuda { code }));
             }
-            self.cached_input = Some(original.clone());
+            if train {
+                self.cached_input.push(original.clone());
+            }
             return self.quantize_frames(output, false);
         }
         let input_values = input.to_vec()?;
@@ -641,7 +647,9 @@ impl DenseAffine {
                 output.push(value as f64);
             }
         }
-        self.cached_input = Some(original.clone());
+        if train {
+            self.cached_input.push(original.clone());
+        }
         let output = output_buffer(
             input.frame_size(),
             self.output_size,
@@ -652,21 +660,24 @@ impl DenseAffine {
     }
 
     fn backward_impl(&mut self, gradient: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
+        let cached = self
+            .cached_input
+            .pop_last()
+            .ok_or(ModelError::MissingForwardState)?;
+        self.backward_cached(&cached, gradient)
+    }
+
+    fn backward_cached(
+        &mut self,
+        cached: &FrameBuffer,
+        gradient: &FrameBuffer,
+    ) -> Result<FrameBuffer, ModelError> {
         require_f32(gradient)?;
         #[cfg(feature = "cuda")]
-        if self
-            .cached_input
-            .as_ref()
-            .is_some_and(FrameBuffer::is_device_available)
-            && cublas_ready()
-        {
+        if cached.is_device_available() && cublas_ready() {
             self.ensure_device_state()?;
         }
-        let input = &f32_model_input(
-            self.cached_input
-                .as_ref()
-                .ok_or(ModelError::MissingForwardState)?,
-        )?;
+        let input = &f32_model_input(cached)?;
         if gradient.frame_size() != input.frame_size() || gradient.node_size() != self.output_size {
             return Err(ModelError::ShapeMismatch);
         }
@@ -679,7 +690,7 @@ impl DenseAffine {
                 gradient.to_vec()?,
                 false,
             )?;
-            return self.backward_impl(&device_gradient);
+            return self.backward_cached(cached, &device_gradient);
         }
         #[cfg(feature = "cuda")]
         if input.is_device_available() && gradient.is_device_available() && cublas_ready() {
@@ -768,15 +779,15 @@ fn cublas_ready() -> bool {
 /// hard-tanh backward on `[-1, 1]`.
 #[derive(Default)]
 pub struct ReLU {
-    cached_input: Option<FrameBuffer>,
+    cached_input: ForwardStack<FrameBuffer>,
     /// Node shape of the last input (saved by serialization).
     shape: Vec<usize>,
     /// BIT output (`ReLU_bit_fp32`); always in the binary mode.
     bit_dtype: bool,
     binary_mode: bool,
     binarize: Option<crate::layers::Binarize>,
-    /// The last training forward ran in the binary mode.
-    binary_forward: bool,
+    /// Whether each training forward ran in the binary mode.
+    binary_forward: ForwardStack<bool>,
 }
 
 impl ReLU {
@@ -804,7 +815,11 @@ impl ReLU {
         })
     }
 
-    fn forward_impl(&mut self, input: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
+    fn forward_impl(
+        &mut self,
+        input: &FrameBuffer,
+        train: bool,
+    ) -> Result<FrameBuffer, ModelError> {
         // BIT inputs (from LUT layers with `bin_dtype=BIT`) are unpacked to F32.
         // The original input is kept for backward (a BIT input is 1/32 of
         // its F32 form; BinaryBrain4 also converts it again in backward).
@@ -833,7 +848,9 @@ impl ReLU {
             if code != 0 {
                 return Err(ModelError::Tensor(TensorError::Cuda { code }));
             }
-            self.cached_input = Some(original.clone());
+            if train {
+                self.cached_input.push(original.clone());
+            }
             return Ok(output);
         }
         let values = input
@@ -841,7 +858,9 @@ impl ReLU {
             .into_iter()
             .map(|value| value.max(0.0))
             .collect();
-        self.cached_input = Some(original.clone());
+        if train {
+            self.cached_input.push(original.clone());
+        }
         output_buffer_with_shape(
             input.frame_size(),
             input.node_shape().to_vec(),
@@ -850,11 +869,12 @@ impl ReLU {
         )
     }
 
-    fn backward_impl(&self, gradient: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
+    fn backward_impl(&mut self, gradient: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
         require_f32(gradient)?;
         let input = &f32_model_input(
-            self.cached_input
-                .as_ref()
+            &self
+                .cached_input
+                .pop_last()
                 .ok_or(ModelError::MissingForwardState)?,
         )?;
         if gradient.frame_size() != input.frame_size() || gradient.node_size() != input.node_size()
@@ -920,7 +940,7 @@ impl ReLU {
 /// Element-wise sigmoid activation.
 #[derive(Default)]
 pub struct Sigmoid {
-    cached_output: Option<FrameBuffer>,
+    cached_output: ForwardStack<FrameBuffer>,
     /// Node shape of the last input (saved by serialization).
     shape: Vec<usize>,
 }
@@ -930,7 +950,11 @@ impl Sigmoid {
         Self::default()
     }
 
-    fn forward_impl(&mut self, input: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
+    fn forward_impl(
+        &mut self,
+        input: &FrameBuffer,
+        train: bool,
+    ) -> Result<FrameBuffer, ModelError> {
         // BIT inputs (from LUT layers with `bin_dtype=BIT`) are unpacked to F32.
         let input = &f32_model_input(input)?;
         let values = input
@@ -944,15 +968,17 @@ impl Sigmoid {
             values,
             input.is_device_available(),
         )?;
-        self.cached_output = Some(output.clone());
+        if train {
+            self.cached_output.push(output.clone());
+        }
         Ok(output)
     }
 
-    fn backward_impl(&self, gradient: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
+    fn backward_impl(&mut self, gradient: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
         require_f32(gradient)?;
-        let output = self
+        let output = &self
             .cached_output
-            .as_ref()
+            .pop_last()
             .ok_or(ModelError::MissingForwardState)?;
         if gradient.frame_size() != output.frame_size()
             || gradient.node_size() != output.node_size()
@@ -977,7 +1003,7 @@ impl Sigmoid {
 /// Numerically stable softmax over nodes for each frame.
 #[derive(Default)]
 pub struct Softmax {
-    cached_output: Option<FrameBuffer>,
+    cached_output: ForwardStack<FrameBuffer>,
     /// Node shape of the last input (saved by serialization).
     shape: Vec<usize>,
 }
@@ -987,7 +1013,11 @@ impl Softmax {
         Self::default()
     }
 
-    fn forward_impl(&mut self, input: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
+    fn forward_impl(
+        &mut self,
+        input: &FrameBuffer,
+        train: bool,
+    ) -> Result<FrameBuffer, ModelError> {
         // BIT inputs (from LUT layers with `bin_dtype=BIT`) are unpacked to F32.
         let input = &f32_model_input(input)?;
         let input_values = input.to_vec()?;
@@ -1006,15 +1036,17 @@ impl Softmax {
             values,
             input.is_device_available(),
         )?;
-        self.cached_output = Some(output.clone());
+        if train {
+            self.cached_output.push(output.clone());
+        }
         Ok(output)
     }
 
-    fn backward_impl(&self, gradient: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
+    fn backward_impl(&mut self, gradient: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
         require_f32(gradient)?;
-        let output = self
+        let output = &self
             .cached_output
-            .as_ref()
+            .pop_last()
             .ok_or(ModelError::MissingForwardState)?;
         if gradient.frame_size() != output.frame_size()
             || gradient.node_size() != output.node_size()
@@ -1049,7 +1081,7 @@ pub struct AveragePooling2d {
     filter_height: usize,
     filter_width: usize,
     input_shape: Option<[usize; 3]>,
-    cached_input: Option<FrameBuffer>,
+    cached_input: ForwardStack<FrameBuffer>,
 }
 
 impl AveragePooling2d {
@@ -1063,7 +1095,7 @@ impl AveragePooling2d {
             filter_height,
             filter_width,
             input_shape: None,
-            cached_input: None,
+            cached_input: ForwardStack::default(),
         })
     }
 
@@ -1077,7 +1109,11 @@ impl AveragePooling2d {
         })
     }
 
-    fn forward_impl(&mut self, input: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
+    fn forward_impl(
+        &mut self,
+        input: &FrameBuffer,
+        train: bool,
+    ) -> Result<FrameBuffer, ModelError> {
         // BIT inputs (from LUT layers with `bin_dtype=BIT`) are unpacked to F32.
         // The original input is kept for backward (a BIT input is 1/32 of
         // its F32 form; BinaryBrain4 also converts it again in backward).
@@ -1124,7 +1160,9 @@ impl AveragePooling2d {
             }
         }
         self.input_shape = Some(input_shape);
-        self.cached_input = Some(original.clone());
+        if train {
+            self.cached_input.push(original.clone());
+        }
         output_buffer_with_shape(
             input.frame_size(),
             vec![input_shape[0], output_height, output_width],
@@ -1133,14 +1171,17 @@ impl AveragePooling2d {
         )
     }
 
-    fn backward_impl(&self, gradient: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
+    fn backward_impl(&mut self, gradient: &FrameBuffer) -> Result<FrameBuffer, ModelError> {
         require_f32(gradient)?;
         let input = &f32_model_input(
-            self.cached_input
-                .as_ref()
+            &self
+                .cached_input
+                .pop_last()
                 .ok_or(ModelError::MissingForwardState)?,
         )?;
-        let input_shape = self.input_shape.ok_or(ModelError::MissingForwardState)?;
+        // The shape of this forward's input (checked there to be 3D).
+        let shape = input.node_shape();
+        let input_shape = [shape[0], shape[1], shape[2]];
         let output_height = input_shape[1].div_ceil(self.filter_height);
         let output_width = input_shape[2].div_ceil(self.filter_width);
         if gradient.frame_size() != input.frame_size()
@@ -1270,7 +1311,7 @@ impl Reshape {
 // Layer implementations (BinaryBrain4 compatible model interface)
 // ---------------------------------------------------------------------------
 
-use crate::layers::{Layer, LayerError, ObjectReader, ObjectWriter, Parameter};
+use crate::layers::{ForwardStack, Layer, LayerError, ObjectReader, ObjectWriter, Parameter};
 
 fn pooled_shape(
     name: &'static str,
@@ -1288,7 +1329,7 @@ fn pooled_shape(
 
 impl Layer for DenseAffine {
     fn clear(&mut self) {
-        self.cached_input = None;
+        self.cached_input.clear();
     }
 
     fn name(&self) -> &'static str {
@@ -1316,11 +1357,11 @@ impl Layer for DenseAffine {
         Ok(self.output_shape.clone())
     }
 
-    fn forward(&mut self, input: &FrameBuffer, _train: bool) -> Result<FrameBuffer, LayerError> {
+    fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LayerError> {
         if input.node_size() != self.input_size || input.node_shape() != self.input_shape {
             self.set_input_shape(input.node_shape())?;
         }
-        let output = DenseAffine::forward_impl(self, input)?;
+        let output = DenseAffine::forward_impl(self, input, train)?;
         Ok(output.reshape(self.output_shape.clone())?)
     }
 
@@ -1487,7 +1528,7 @@ macro_rules! shape_preserving_layer {
     ($ty:ident, $name:literal, $object:literal, $binarize_base:literal) => {
         impl Layer for $ty {
             fn clear(&mut self) {
-                self.cached_output = None;
+                self.cached_output.clear();
             }
 
             fn name(&self) -> &'static str {
@@ -1502,12 +1543,12 @@ macro_rules! shape_preserving_layer {
             fn forward(
                 &mut self,
                 input: &FrameBuffer,
-                _train: bool,
+                train: bool,
             ) -> Result<FrameBuffer, LayerError> {
                 if self.shape.as_slice() != input.node_shape() {
                     self.shape = input.node_shape().to_vec();
                 }
-                Ok($ty::forward_impl(self, input)?)
+                Ok($ty::forward_impl(self, input, train)?)
             }
 
             fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
@@ -1548,7 +1589,11 @@ macro_rules! shape_preserving_layer {
 
 impl Layer for ReLU {
     fn clear(&mut self) {
-        self.cached_input = None;
+        self.cached_input.clear();
+        self.binary_forward.clear();
+        if let Some(binarize) = &mut self.binarize {
+            binarize.clear();
+        }
     }
 
     fn name(&self) -> &'static str {
@@ -1564,18 +1609,21 @@ impl Layer for ReLU {
         if self.shape.as_slice() != input.node_shape() {
             self.shape = input.node_shape().to_vec();
         }
-        if self.binary_mode() {
-            self.binary_forward = train;
+        let binary = self.binary_mode();
+        let output = if binary {
             let input = f32_model_input(input)?;
-            return self.binarize().forward(&input, train);
+            self.binarize().forward(&input, train)?
+        } else {
+            self.forward_impl(input, train)?
+        };
+        if train {
+            self.binary_forward.push(binary);
         }
-        self.binary_forward = false;
-        Ok(self.forward_impl(input)?)
+        Ok(output)
     }
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
-        if self.binary_forward {
-            self.binary_forward = false;
+        if self.binary_forward.pop("ReLU")? {
             return self.binarize().backward(grad_output);
         }
         Ok(self.backward_impl(grad_output)?)
@@ -1623,7 +1671,7 @@ shape_preserving_layer!(Softmax, "Softmax", "Softmax_fp32", false);
 
 impl Layer for AveragePooling2d {
     fn clear(&mut self) {
-        self.cached_input = None;
+        self.cached_input.clear();
     }
 
     fn name(&self) -> &'static str {
@@ -1637,8 +1685,8 @@ impl Layer for AveragePooling2d {
         })
     }
 
-    fn forward(&mut self, input: &FrameBuffer, _train: bool) -> Result<FrameBuffer, LayerError> {
-        Ok(AveragePooling2d::forward_impl(self, input)?)
+    fn forward(&mut self, input: &FrameBuffer, train: bool) -> Result<FrameBuffer, LayerError> {
+        Ok(AveragePooling2d::forward_impl(self, input, train)?)
     }
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
@@ -1802,7 +1850,7 @@ mod tests {
         let cpu_output = cpu.forward(&cpu_input, true).unwrap().to_vec().unwrap();
         let gpu_output = gpu.forward(&gpu_input, true).unwrap().to_vec().unwrap();
         assert_eq!(cpu_output, gpu_output);
-        assert!(gpu.cached_input.as_ref().unwrap().is_device_available());
+        assert!(gpu.cached_input.top().unwrap().is_device_available());
         let cpu_backward = cpu.backward(&cpu_gradient).unwrap().to_vec().unwrap();
         let gpu_backward = gpu.backward(&gpu_gradient).unwrap().to_vec().unwrap();
         assert_eq!(cpu_backward, gpu_backward);

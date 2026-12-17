@@ -23,6 +23,7 @@
 //! On the GPU the parameters and statistics stay on the device; the host
 //! copies are refreshed when they are read or the layer runs on the host.
 
+use super::ForwardStack;
 use super::object::{ObjectReader, ObjectWriter};
 use super::{Layer, LayerError, Parameter, f32_input, node_size, require_f32};
 use crate::tensor::{DType, FrameBuffer};
@@ -59,7 +60,7 @@ pub struct BatchNormalization {
     dbeta: Vec<f32>,
     running_mean: Vec<f32>,
     running_var: Vec<f32>,
-    saved: Option<Saved>,
+    saved: ForwardStack<Saved>,
     #[cfg(feature = "cuda")]
     device: Option<DeviceState>,
 }
@@ -115,7 +116,7 @@ impl BatchNormalization {
             dbeta: Vec::new(),
             running_mean: Vec::new(),
             running_var: Vec::new(),
-            saved: None,
+            saved: ForwardStack::default(),
             #[cfg(feature = "cuda")]
             device: None,
         }
@@ -150,7 +151,7 @@ impl BatchNormalization {
     /// (BinaryBrain4 `mean` / `rstd`); empty after `backward` or before a
     /// training forward.
     pub fn batch_stats(&self) -> Result<(Vec<f32>, Vec<f32>), LayerError> {
-        match self.saved.as_ref().map(|saved| &saved.stats) {
+        match self.saved.top().map(|saved| &saved.stats) {
             None => Ok((Vec::new(), Vec::new())),
             Some(Stats::Host { mean, rstd }) => Ok((mean.clone(), rstd.clone())),
             #[cfg(feature = "cuda")]
@@ -198,14 +199,15 @@ impl BatchNormalization {
             self.dbeta = device.dbeta.to_vec(n)?;
             self.running_mean = device.running_mean.to_vec(n)?;
             self.running_var = device.running_var.to_vec(n)?;
-            if matches!(
-                self.saved,
-                Some(Saved {
-                    stats: Stats::Device { .. },
-                    ..
-                })
-            ) {
-                self.saved = None;
+            // A pending backward runs on the host.
+            for saved in self.saved.iter_mut() {
+                if let Stats::Device { mean, rstd } = &saved.stats {
+                    let host = Stats::Host {
+                        mean: mean.to_vec(n)?,
+                        rstd: rstd.to_vec(n)?,
+                    };
+                    saved.stats = host;
+                }
             }
         }
         Ok(())
@@ -304,7 +306,7 @@ impl BatchNormalization {
                 }
             })
         })??;
-        self.saved = Some(Saved {
+        self.saved.push(Saved {
             input: input.clone(),
             stats: Stats::Host {
                 mean: means,
@@ -450,7 +452,7 @@ impl BatchNormalization {
                 1,
             )
         })?;
-        self.saved = Some(Saved {
+        self.saved.push(Saved {
             input: input.clone(),
             stats: Stats::Device { mean, rstd },
         });
@@ -508,7 +510,7 @@ fn check_len(actual: usize, expected: usize) -> Result<(), LayerError> {
 
 impl Layer for BatchNormalization {
     fn clear(&mut self) {
-        self.saved = None;
+        self.saved.clear();
     }
 
     fn name(&self) -> &'static str {
@@ -540,7 +542,7 @@ impl Layer for BatchNormalization {
         self.dbeta = vec![0.0; nodes];
         self.running_mean = vec![0.0; nodes];
         self.running_var = vec![1.0; nodes];
-        self.saved = None;
+        self.saved.clear();
         #[cfg(feature = "cuda")]
         {
             self.device = None;
@@ -562,13 +564,10 @@ impl Layer for BatchNormalization {
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
         if self.parameter_lock {
-            self.saved = None;
+            self.saved.pop_last();
             return self.backward_lock(grad_output);
         }
-        let saved = self
-            .saved
-            .take()
-            .ok_or(LayerError::NoForwardState("BatchNormalization"))?;
+        let saved = self.saved.pop("BatchNormalization")?;
         require_f32(grad_output)?;
         let input = &saved.input;
         if grad_output.frame_size() != input.frame_size()

@@ -19,6 +19,7 @@
 //! when binarized. `binarize_input` binarizes the inputs first (`> 0.5`).
 //! Backward passes `dy` to the first input holding the maximum.
 
+use super::ForwardStack;
 use super::differentiable_lut::zeroed;
 use super::object::{self, ObjectReader, ObjectWriter};
 use super::parallel::{SharedMut, for_frame_ranges, tiles};
@@ -65,9 +66,9 @@ pub struct LutPool<K: LutPoolKind> {
     seed: u64,
     bit_dtype: bool,
     input_table: Vec<u32>,
-    saved_frames: Option<usize>,
+    saved_frames: ForwardStack<usize>,
     /// `MaxLut`: the input of the training forward.
-    saved_input: Option<FrameBuffer>,
+    saved_input: ForwardStack<FrameBuffer>,
     #[cfg(feature = "cuda")]
     device_table: Option<super::device::DeviceArray>,
 }
@@ -93,8 +94,8 @@ impl<K: LutPoolKind> LutPool<K> {
             seed: 1,
             bit_dtype: false,
             input_table: Vec::new(),
-            saved_frames: None,
-            saved_input: None,
+            saved_frames: ForwardStack::default(),
+            saved_input: ForwardStack::default(),
             #[cfg(feature = "cuda")]
             device_table: None,
         })
@@ -180,7 +181,8 @@ impl<K: LutPoolKind> LutPool<K> {
 
 impl<K: LutPoolKind> Layer for LutPool<K> {
     fn clear(&mut self) {
-        self.saved_input = None;
+        self.saved_frames.clear();
+        self.saved_input.clear();
     }
 
     fn input_shape(&self) -> Vec<usize> {
@@ -270,15 +272,15 @@ impl<K: LutPoolKind> Layer for LutPool<K> {
                 }
             })?;
             if train {
-                self.saved_frames = Some(frames);
+                self.saved_frames.push(frames);
                 if K::MAX {
-                    self.saved_input = Some(input.clone());
+                    self.saved_input.push(input.clone());
                 }
             }
             return Ok(output);
         }
         if train && K::MAX {
-            self.saved_input = Some(input.clone());
+            self.saved_input.push(input.clone());
         }
         let input = &f32_input(input)?;
         let output = FrameBuffer::new(frames, self.output_shape.clone(), DType::F32, true)?;
@@ -333,16 +335,13 @@ impl<K: LutPoolKind> Layer for LutPool<K> {
             })
         })??;
         if train {
-            self.saved_frames = Some(frames);
+            self.saved_frames.push(frames);
         }
         binary_output(output, bit_output)
     }
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
-        let frames = self
-            .saved_frames
-            .take()
-            .ok_or(LayerError::NoForwardState(K::NAME))?;
+        let frames = self.saved_frames.pop(K::NAME)?;
         require_f32(grad_output)?;
         if grad_output.frame_size() != frames || grad_output.node_size() != self.output_node_size()
         {
@@ -352,10 +351,7 @@ impl<K: LutPoolKind> Layer for LutPool<K> {
             });
         }
         if K::MAX {
-            let input = self
-                .saved_input
-                .take()
-                .ok_or(LayerError::NoForwardState(K::NAME))?;
+            let input = self.saved_input.pop(K::NAME)?;
             return self.max_backward(&input, grad_output, frames);
         }
         let n = self.n;

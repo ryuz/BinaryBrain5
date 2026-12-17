@@ -853,7 +853,7 @@ def test_binarybrain4_layer_methods(tmp_path):
         net.backward(y)
         raise AssertionError("backward after clear")
     except Exception as e:
-        assert "before forward" in str(e)
+        assert "forward" in str(e)
 
     a, b, c = bb.ReLU(), bb.Sigmoid(), bb.Binarize()
     seq = bb.Sequential([a, b])
@@ -965,3 +965,46 @@ def test_binarybrain4_object_dumps_of_losses_and_optimizers():
     assert restored.dumps() == adam.dumps() and abs(restored.learning_rate - 0.01) < 1e-9
     sgd = bb.OptimizerSgd(learning_rate=0.5)
     assert sgd.dumps() == header("OptimizerSgd_fp32") + (1).to_bytes(8, "little") + bytes(8) + np.float32(0.5).tobytes()
+
+
+def test_layer_reused_in_one_step_backpropagates_each_forward():
+    # A layer used twice in one step (an unrolled recurrent network): each
+    # backward uses the data of its own forward (BinaryBrain4 forward stack).
+    rng = np.random.default_rng(3)
+    x1 = rng.standard_normal((4, 3)).astype(np.float32)
+    x2 = rng.standard_normal((4, 3)).astype(np.float32)
+    dy = np.ones((4, 3), np.float32)
+    layer = bb.Sigmoid()
+    layer.forward(bb.FrameBuffer.from_numpy(x1))
+    layer.forward(bb.FrameBuffer.from_numpy(x2))
+    dx2 = layer.backward(bb.FrameBuffer.from_numpy(dy)).numpy()
+    dx1 = layer.backward(bb.FrameBuffer.from_numpy(dy)).numpy()
+    sigmoid_grad = lambda x: (1 / (1 + np.exp(-x))) * (1 - 1 / (1 + np.exp(-x)))
+    assert np.allclose(dx1, sigmoid_grad(x1), atol=1e-6)
+    assert np.allclose(dx2, sigmoid_grad(x2), atol=1e-6)
+    try:
+        layer.backward(bb.FrameBuffer.from_numpy(dy))
+        raise AssertionError("backward without forward")
+    except ValueError:
+        pass
+
+    # Parameter gradients of the shared layer add up.
+    def lut():
+        return bb.DifferentiableLut([8], seed=1)
+
+    xs = [(rng.random((32, 24)) > 0.5).astype(np.float32) for _ in range(2)]
+    dys = [rng.standard_normal((32, 8)).astype(np.float32) for _ in range(2)]
+    shared = lut()
+    for x in xs:
+        shared.forward(bb.FrameBuffer.from_numpy(x))
+    dxs = [shared.backward(bb.FrameBuffer.from_numpy(d)).numpy() for d in reversed(dys)][::-1]
+    expected_dw = 0
+    for i, (x, d) in enumerate(zip(xs, dys)):
+        single = lut()
+        for x_before in xs[:i]:
+            single.forward(bb.FrameBuffer.from_numpy(x_before))
+        single.clear()
+        single.forward(bb.FrameBuffer.from_numpy(x))
+        assert np.allclose(single.backward(bb.FrameBuffer.from_numpy(d)).numpy(), dxs[i], atol=1e-5)
+        expected_dw = expected_dw + single.dW()
+    assert np.allclose(shared.dW(), expected_dw, atol=1e-4)
