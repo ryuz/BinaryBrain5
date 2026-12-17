@@ -858,18 +858,32 @@ impl FrameBuffer {
         }
     }
 
+    /// Sets every value (the stride padding keeps its contents).
     pub fn fill(&self, value: f64) -> Result<(), TensorError> {
-        for frame in 0..self.frame_size {
-            for node in 0..self.node_size {
-                self.set(frame, node, value)?;
+        // One read and one write of the storage (`set` per value copied the
+        // whole buffer each time).
+        let mut bytes = self.storage.to_bytes()?;
+        for node in 0..self.node_size {
+            for frame in 0..self.frame_size {
+                let offset = self.value_offset(frame, node)?;
+                if self.data_type == DType::Bit {
+                    let mask = 1 << (frame % 8);
+                    if value > 0.0 {
+                        bytes[offset] |= mask;
+                    } else {
+                        bytes[offset] &= !mask;
+                    }
+                } else {
+                    encode_value(self.data_type, &mut bytes[offset..], 0, value);
+                }
             }
         }
-        Ok(())
+        self.storage_bytes(&bytes)
     }
 
     pub fn get(&self, frame: usize, node: usize) -> Result<f64, TensorError> {
         let offset = self.value_offset(frame, node)?;
-        let bytes = self.storage.to_bytes()?;
+        let bytes = self.storage.memory.lock_const()?;
         if self.data_type == DType::Bit {
             return Ok(if bytes[offset] & (1 << (frame % 8)) != 0 {
                 1.0
@@ -882,7 +896,8 @@ impl FrameBuffer {
 
     pub fn set(&self, frame: usize, node: usize, value: f64) -> Result<(), TensorError> {
         let offset = self.value_offset(frame, node)?;
-        let mut bytes = self.storage.to_bytes()?;
+        // Only this value is written (the host copy becomes the current one).
+        let mut bytes = self.storage.memory.lock(false)?;
         if self.data_type == DType::Bit {
             let mask = 1 << (frame % 8);
             if value > 0.0 {
@@ -890,10 +905,10 @@ impl FrameBuffer {
             } else {
                 bytes[offset] &= !mask;
             }
-            return self.storage_bytes(&bytes);
+            return Ok(());
         }
         encode_value(self.data_type, &mut bytes[offset..], 0, value);
-        self.storage_bytes(&bytes)
+        Ok(())
     }
 
     pub fn to_vec(&self) -> Result<Vec<f64>, TensorError> {
@@ -1666,6 +1681,45 @@ mod tests {
         .unwrap();
         assert_eq!(buffer.frame_stride(), 32);
         assert_eq!(buffer.to_bytes().unwrap()[0], 0b0101_0101);
+    }
+
+    #[test]
+    fn frame_buffer_fill_get_and_set() {
+        for dtype in [DType::F32, DType::Bit] {
+            // 11 frames: a partial BIT byte.
+            let buffer = FrameBuffer::new(11, vec![3, 2], dtype, true).unwrap();
+            buffer.fill(1.0).unwrap();
+            assert!(buffer.to_vec().unwrap().iter().all(|&v| v == 1.0));
+            buffer.set(4, 5, 0.0).unwrap();
+            buffer.set(10, 0, 0.0).unwrap();
+            assert_eq!(buffer.get(4, 5).unwrap(), 0.0);
+            assert_eq!(buffer.get(10, 0).unwrap(), 0.0);
+            assert_eq!(buffer.get(3, 5).unwrap(), 1.0);
+            let ones = buffer
+                .to_vec()
+                .unwrap()
+                .iter()
+                .filter(|&&v| v == 1.0)
+                .count();
+            assert_eq!(ones, 11 * 6 - 2);
+            buffer.fill(0.0).unwrap();
+            assert!(buffer.to_vec().unwrap().iter().all(|&v| v == 0.0));
+            assert!(buffer.set(11, 0, 1.0).is_err());
+        }
+    }
+
+    #[cfg(feature = "cuda")]
+    #[test]
+    fn frame_buffer_set_on_device_data() {
+        if !crate::memory::is_device_available() {
+            return;
+        }
+        let buffer =
+            FrameBuffer::from_values(2, vec![2], DType::F32, vec![1.0, 2.0, 3.0, 4.0], false)
+                .unwrap();
+        let doubled = buffer.add(&buffer).unwrap(); // computed on the device
+        doubled.set(1, 0, 9.0).unwrap();
+        assert_eq!(doubled.to_vec().unwrap(), vec![2.0, 4.0, 9.0, 8.0]);
     }
 
     #[test]
