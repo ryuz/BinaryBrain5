@@ -179,6 +179,123 @@ def test_bptt_gradients_match_pytorch():
         bb.set_host_only(False)
 
 
+def _mipmap_network():
+    """The example's IIR mipmap network, importable from ``examples/``."""
+    import os
+    import sys
+
+    examples = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "examples")
+    if examples not in sys.path:
+        sys.path.insert(0, examples)
+    import mnist_iir_segmentation
+
+    return mnist_iir_segmentation.MipmapNetwork
+
+
+def _torch_mipmap_gradients(net, affines, act, x, dys):
+    """The mipmap network in float64 PyTorch (the convolutions are 3x3
+    DenseAffine with zero padding, followed by Sigmoid when `act` is
+    "sigmoid"); loss = sum_i <y_i, dy_i>."""
+    import torch.nn.functional as F
+
+    def param(a):
+        return torch.tensor(np.asarray(a), dtype=torch.float64, requires_grad=True)
+
+    weights = {}
+    for name, affine in affines.items():
+        W = affine.W()
+        out_ch, in_size = W.shape
+        weights[name] = (param(W.reshape(out_ch, in_size // 9, 3, 3)), param(affine.b()))
+
+    def conv_block(prefix, x):
+        for blk in ("_blk0", "_blk1"):
+            W, b = weights[prefix + blk]
+            x = F.conv2d(x, W, b, padding=1)
+            if act == "sigmoid":
+                x = torch.sigmoid(x)
+        return x
+
+    def scaled(prefix, top, x0, x1, u):
+        x = torch.cat([x0, F.interpolate(x1, scale_factor=2, mode="nearest")], 1)
+        x = conv_block(prefix + "_cnv0", x)
+        v = F.max_pool2d(x, 2)
+        if not top:
+            x = torch.cat([u, x], 1)
+        return conv_block(prefix + "_cnv1", x), v
+
+    xt = param(x)
+    frames = x.shape[0]
+    mipmap = [torch.zeros([frames] + net.level_shape(i), dtype=torch.float64)
+              for i in range(net.depth + 1)]
+    total = 0
+    for i in range(net.loops):
+        y, v = scaled("m", True, xt, mipmap[0], None)
+        if i < net.loops - 1:
+            for j in range(net.depth):
+                mipmap[j], v = scaled("s", False, mipmap[j], mipmap[j + 1], v)
+        total = total + (y * torch.tensor(dys[i], dtype=torch.float64)).sum()
+    total.backward()
+    grads = {}
+    for name, (W, b) in weights.items():
+        grads[name + ".dW"] = W.grad.reshape(W.shape[0], -1).numpy()
+        grads[name + ".db"] = b.grad.numpy()
+    grads["dx"] = xt.grad.numpy()
+    return grads
+
+
+def test_iir_mipmap_network_gradients_match_pytorch():
+    # The IIR segmentation example: m_net / s_net are reused in every loop
+    # and s_net on two image sizes. Its backward matches autograd; the
+    # BinaryBrain4 notebook's backward (level 0 gradient overwritten) does
+    # not. The dropped gradient goes through many Sigmoid layers, so it is
+    # checked with linear convolutions, where it is not attenuated.
+    if _skip_without_torch():
+        return
+    MipmapNetwork = _mipmap_network()
+    try:
+        for host_only, act in [(h, a) for h in _devices() for a in ["sigmoid", "linear"]]:
+            bb.set_host_only(host_only)
+            errors = {}
+            for ver4_backward in [False, True]:
+                affines = {}
+
+                def make_conv(out_ch, name):
+                    affine = bb.DenseAffine([out_ch, 1, 1], initialize_std=0.5,
+                                            seed=len(affines) + 1)
+                    affines[name] = affine
+                    layers = [affine, bb.Sigmoid()] if act == "sigmoid" else [affine]
+                    return bb.Convolution2d(bb.Sequential(layers), (3, 3),
+                                            padding="same", border_mode="constant")
+
+                net = MipmapNetwork(loops=3, depth=2, ch=3, make_conv=make_conv,
+                                    frame_modulation_size=None, bin_dtype=bb.DType.FP32,
+                                    ver4_backward=ver4_backward)
+                net.set_input_shape([1, 16, 16])
+                rng = np.random.default_rng(0)
+                x = rng.random((4, 1, 16, 16)).astype(np.float32)
+                ys = net.forward(fb(x), train=True)
+                dys = [rng.standard_normal(y.numpy().shape).astype(np.float32) for y in ys]
+                dx = net.backward([fb(d) for d in dys]).numpy()
+                expected = _torch_mipmap_gradients(net, affines, act, x, dys)
+                worst = 0.0
+                for key, ref in expected.items():
+                    if key == "dx":
+                        actual = dx
+                    else:
+                        name, grad = key.rsplit(".", 1)
+                        actual = getattr(affines[name], grad)()
+                    actual = np.asarray(actual).reshape(ref.shape)
+                    scale = max(np.max(np.abs(ref)), 1e-2)
+                    worst = max(worst, np.max(np.abs(actual - ref)) / scale)
+                errors[ver4_backward] = worst
+            case = f"host_only={host_only} act={act}"
+            assert errors[False] < 1e-4, f"{case}: relative error {errors[False]}"
+            if act == "linear":
+                assert errors[True] > 1e-2, f"{case}: the notebook backward should differ"
+    finally:
+        bb.set_host_only(False)
+
+
 def _train_echo(act, bptt, delay=2, steps=10, frames=64, iters=600, seed=0):
     """Learn y_t = x_{t-delay} for random +-1 inputs; returns test accuracy."""
     rng = np.random.default_rng(seed)
@@ -226,5 +343,6 @@ def test_bptt_learns_a_delayed_echo():
 
 if __name__ == "__main__":
     test_bptt_gradients_match_pytorch()
+    test_iir_mipmap_network_gradients_match_pytorch()
     test_bptt_learns_a_delayed_echo()
     print("ok")
