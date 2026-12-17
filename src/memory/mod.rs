@@ -14,17 +14,27 @@ use std::ptr;
 use std::ptr::NonNull;
 #[cfg(feature = "cuda")]
 use std::sync::OnceLock;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::thread::{self, ThreadId};
 
 const ALIGNMENT: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MemoryError {
-    AllocationFailed { size: usize, alignment: usize },
+    AllocationFailed {
+        size: usize,
+        alignment: usize,
+    },
     DeviceUnavailable,
     InvalidDevicePointer,
     LockPoisoned,
-    Cuda { code: i32, operation: &'static str },
+    /// The buffer is already borrowed by this thread in a way that conflicts
+    /// (it is written while it is read, or written twice, by one operation).
+    BorrowConflict,
+    Cuda {
+        code: i32,
+        operation: &'static str,
+    },
 }
 
 impl fmt::Display for MemoryError {
@@ -39,6 +49,10 @@ impl fmt::Display for MemoryError {
             Self::DeviceUnavailable => write!(f, "CUDA device memory is unavailable"),
             Self::InvalidDevicePointer => write!(f, "device pointer is invalid"),
             Self::LockPoisoned => write!(f, "memory lock was poisoned"),
+            Self::BorrowConflict => write!(
+                f,
+                "the same buffer is written while it is read (or written twice) in one operation"
+            ),
             Self::Cuda { code, operation } => {
                 write!(
                     f,
@@ -64,8 +78,8 @@ struct AlignedBytes {
     allocated: bool,
 }
 
-// The allocation is owned exclusively by MemoryState and is protected by its
-// mutex whenever it is accessed.
+// The allocation is owned by MemoryState: its bookkeeping is changed under
+// the state mutex, its bytes are accessed under a `Memory` borrow.
 unsafe impl Send for AlignedBytes {}
 
 impl AlignedBytes {
@@ -129,16 +143,8 @@ impl AlignedBytes {
             })
     }
 
-    fn as_slice(&self) -> &[u8] {
-        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
-    }
-
     fn as_mut_slice(&mut self) -> &mut [u8] {
         unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
-    }
-
-    fn copy_from(&mut self, source: &[u8]) {
-        self.as_mut_slice().copy_from_slice(source);
     }
 }
 
@@ -501,8 +507,61 @@ pub fn is_device_available() -> bool {
     false
 }
 
+/// Who holds a [`Memory`]'s contents: any number of readers, or one writer.
+#[derive(Default)]
+struct Borrows {
+    readers: Vec<ThreadId>,
+    writer: Option<ThreadId>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Shared,
+    Exclusive,
+}
+
+/// A held borrow of a [`Memory`]'s contents, released on drop.
+struct Borrow<'a> {
+    memory: &'a Memory,
+    access: Access,
+    thread: ThreadId,
+}
+
+impl Drop for Borrow<'_> {
+    fn drop(&mut self) {
+        // A poisoned lock still holds consistent data (no code panics while
+        // the bookkeeping is half updated).
+        let mut borrows = self
+            .memory
+            .borrows
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match self.access {
+            Access::Shared => {
+                if let Some(index) = borrows.readers.iter().position(|t| *t == self.thread) {
+                    borrows.readers.swap_remove(index);
+                }
+            }
+            Access::Exclusive => borrows.writer = None,
+        }
+        drop(borrows);
+        self.memory.released.notify_all();
+    }
+}
+
+/// A host or device buffer with its host / device copies kept in sync.
+///
+/// The guards returned by the `lock*` methods borrow the contents: any number
+/// of read guards (`lock_const`, `lock_device_const`) at once, or one write
+/// guard (`lock`, `lock_device`). Another thread waits for a conflicting
+/// borrow to end. The same thread gets [`MemoryError::BorrowConflict`]
+/// instead, since waiting would never end; reading one buffer twice (for
+/// example both operands of `a + a`) is allowed. The state mutex is only held
+/// while the copies are synchronized, not for the life of a guard.
 pub struct Memory {
     state: Mutex<MemoryState>,
+    borrows: Mutex<Borrows>,
+    released: Condvar,
     device_available: bool,
 }
 
@@ -530,6 +589,8 @@ impl Memory {
 
         Ok(Self {
             state: Mutex::new(state),
+            borrows: Mutex::new(Borrows::default()),
+            released: Condvar::new(),
             device_available,
         })
     }
@@ -547,6 +608,7 @@ impl Memory {
     }
 
     pub fn lock(&self, new_buffer: bool) -> Result<HostGuard<'_>, MemoryError> {
+        let borrow = self.borrow(Access::Exclusive)?;
         let mut state = self.lock_state()?;
         state.host.ensure()?;
         if new_buffer {
@@ -557,14 +619,23 @@ impl Memory {
         if state.size != 0 {
             state.freshness = Freshness::Host;
         }
-        Ok(HostGuard { state })
+        Ok(HostGuard {
+            ptr: state.host.ptr.as_ptr(),
+            len: state.host.len,
+            _borrow: borrow,
+        })
     }
 
     pub fn lock_const(&self) -> Result<HostConstGuard<'_>, MemoryError> {
+        let borrow = self.borrow(Access::Shared)?;
         let mut state = self.lock_state()?;
         state.host.ensure()?;
         state.sync_device_to_host()?;
-        Ok(HostConstGuard { state })
+        Ok(HostConstGuard {
+            ptr: state.host.ptr.as_ptr(),
+            len: state.host.len,
+            _borrow: borrow,
+        })
     }
 
     pub fn lock_device(&self, new_buffer: bool) -> Result<DeviceGuard<'_>, MemoryError> {
@@ -572,6 +643,7 @@ impl Memory {
             return Err(MemoryError::DeviceUnavailable);
         }
 
+        let borrow = self.borrow(Access::Exclusive)?;
         #[cfg(feature = "cuda")]
         let mut state = self.lock_state()?;
         #[cfg(not(feature = "cuda"))]
@@ -598,11 +670,14 @@ impl Memory {
             if state.size != 0 {
                 state.freshness = Freshness::Device;
             }
-            return Ok(DeviceGuard { _state: state, ptr });
+            return Ok(DeviceGuard {
+                _borrow: borrow,
+                ptr,
+            });
         }
         #[cfg(not(feature = "cuda"))]
         {
-            let _ = (new_buffer, state);
+            let _ = (new_buffer, state, borrow);
             Err(MemoryError::DeviceUnavailable)
         }
     }
@@ -612,6 +687,7 @@ impl Memory {
             return Err(MemoryError::DeviceUnavailable);
         }
 
+        let borrow = self.borrow(Access::Shared)?;
         #[cfg(feature = "cuda")]
         let mut state = self.lock_state()?;
         #[cfg(not(feature = "cuda"))]
@@ -628,16 +704,20 @@ impl Memory {
                 .as_ref()
                 .ok_or(MemoryError::InvalidDevicePointer)?
                 .as_raw();
-            return Ok(DeviceConstGuard { _state: state, ptr });
+            return Ok(DeviceConstGuard {
+                _borrow: borrow,
+                ptr,
+            });
         }
         #[cfg(not(feature = "cuda"))]
         {
-            drop(state);
+            drop((state, borrow));
             Err(MemoryError::DeviceUnavailable)
         }
     }
 
     pub fn fill_zero(&self) -> Result<(), MemoryError> {
+        let _borrow = self.borrow(Access::Exclusive)?;
         let mut state = self.lock_state()?;
         if state.host.is_allocated() {
             state.host.as_mut_slice().fill(0);
@@ -675,6 +755,7 @@ impl Memory {
 
         #[cfg(feature = "cuda")]
         {
+            let _borrow = self.borrow(Access::Shared)?;
             let mut state = self.lock_state()?;
             if state.device.is_none() {
                 state.device = Some(DeviceAllocation::new(state.size)?);
@@ -710,12 +791,14 @@ impl Memory {
     }
 
     pub fn dispose(&self) -> Result<(), MemoryError> {
+        let _borrow = self.borrow(Access::Exclusive)?;
         let mut state = self.lock_state()?;
         state.freshness = Freshness::None;
         Ok(())
     }
 
     pub fn resize(&self, size: usize) -> Result<(), MemoryError> {
+        let _borrow = self.borrow(Access::Exclusive)?;
         let mut state = self.lock_state()?;
         state.host = AlignedBytes::lazy(size);
         state.size = size;
@@ -733,6 +816,7 @@ impl Memory {
     }
 
     pub fn set_host_only(&self, host_only: bool) -> Result<(), MemoryError> {
+        let _borrow = self.borrow(Access::Exclusive)?;
         let mut state = self.lock_state()?;
         if state.host_only == host_only {
             return Ok(());
@@ -764,67 +848,118 @@ impl Memory {
     fn lock_state(&self) -> Result<MutexGuard<'_, MemoryState>, MemoryError> {
         self.state.lock().map_err(|_| MemoryError::LockPoisoned)
     }
+
+    /// Borrows the contents, waiting while another thread holds a
+    /// conflicting borrow.
+    fn borrow(&self, access: Access) -> Result<Borrow<'_>, MemoryError> {
+        let thread = thread::current().id();
+        let mut borrows = self.borrows.lock().map_err(|_| MemoryError::LockPoisoned)?;
+        loop {
+            let conflict = borrows.writer.is_some()
+                || (access == Access::Exclusive && !borrows.readers.is_empty());
+            if !conflict {
+                break;
+            }
+            if borrows.writer == Some(thread)
+                || (access == Access::Exclusive && borrows.readers.contains(&thread))
+            {
+                return Err(MemoryError::BorrowConflict);
+            }
+            borrows = self
+                .released
+                .wait(borrows)
+                .map_err(|_| MemoryError::LockPoisoned)?;
+        }
+        match access {
+            Access::Shared => borrows.readers.push(thread),
+            Access::Exclusive => borrows.writer = Some(thread),
+        }
+        Ok(Borrow {
+            memory: self,
+            access,
+            thread,
+        })
+    }
 }
 
+/// Read access to the host copy (see [`Memory`]).
 pub struct HostConstGuard<'a> {
-    state: MutexGuard<'a, MemoryState>,
+    ptr: *mut u8,
+    len: usize,
+    _borrow: Borrow<'a>,
 }
+
+// The guard only hands out `&[u8]` of memory that no writer can touch while
+// the borrow lives.
+unsafe impl Sync for HostConstGuard<'_> {}
 
 impl Deref for HostConstGuard<'_> {
     type Target = [u8];
 
     fn deref(&self) -> &Self::Target {
-        self.state.host.as_slice()
+        // SAFETY: `ptr` is the host allocation of `len` bytes (dangling only
+        // when `len` is 0); the shared borrow keeps writers and reallocation out.
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
     }
 }
 
 impl HostConstGuard<'_> {
     pub fn as_ptr(&self) -> *const u8 {
-        self.state.host.ptr.as_ptr()
+        self.ptr
     }
 }
 
+/// Write access to the host copy (see [`Memory`]).
 pub struct HostGuard<'a> {
-    state: MutexGuard<'a, MemoryState>,
+    ptr: *mut u8,
+    len: usize,
+    _borrow: Borrow<'a>,
 }
+
+// `&HostGuard` only hands out `&[u8]`; the exclusive borrow keeps every other
+// access out.
+unsafe impl Sync for HostGuard<'_> {}
 
 impl Deref for HostGuard<'_> {
     type Target = [u8];
 
     fn deref(&self) -> &Self::Target {
-        self.state.host.as_slice()
+        // SAFETY: as in `HostConstGuard`; the borrow is exclusive.
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
     }
 }
 
 impl DerefMut for HostGuard<'_> {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        self.state.host.as_mut_slice()
+        // SAFETY: as in `HostConstGuard`; the borrow is exclusive.
+        unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
     }
 }
 
 impl HostGuard<'_> {
     pub fn as_ptr(&self) -> *const u8 {
-        self.state.host.ptr.as_ptr()
+        self.ptr
     }
 
     pub fn as_mut_ptr(&mut self) -> *mut u8 {
-        self.state.host.ptr.as_ptr()
+        self.ptr
     }
 
     fn copy_from(&mut self, source: &[u8]) {
-        self.state.host.copy_from(source);
+        self.copy_from_slice(source);
     }
 }
 
+/// Read access to the device copy (see [`Memory`]).
 #[cfg(feature = "cuda")]
 pub struct DeviceConstGuard<'a> {
-    _state: MutexGuard<'a, MemoryState>,
+    _borrow: Borrow<'a>,
     ptr: *mut u8,
 }
 
 #[cfg(not(feature = "cuda"))]
 pub struct DeviceConstGuard<'a> {
-    _state: MutexGuard<'a, MemoryState>,
+    _borrow: Borrow<'a>,
 }
 
 #[cfg(feature = "cuda")]
@@ -834,15 +969,16 @@ impl DeviceConstGuard<'_> {
     }
 }
 
+/// Write access to the device copy (see [`Memory`]).
 #[cfg(feature = "cuda")]
 pub struct DeviceGuard<'a> {
-    _state: MutexGuard<'a, MemoryState>,
+    _borrow: Borrow<'a>,
     ptr: *mut u8,
 }
 
 #[cfg(not(feature = "cuda"))]
 pub struct DeviceGuard<'a> {
-    _state: MutexGuard<'a, MemoryState>,
+    _borrow: Borrow<'a>,
 }
 
 #[cfg(feature = "cuda")]
@@ -934,5 +1070,68 @@ mod tests {
             memory.lock_device_const().err(),
             Some(MemoryError::DeviceUnavailable)
         );
+    }
+
+    #[test]
+    fn one_thread_can_read_a_buffer_twice() {
+        // `a + a`: both operands are read guards of the same memory.
+        let memory = Memory::new(4, true).unwrap();
+        memory.lock(false).unwrap().copy_from(&[1, 2, 3, 4]);
+        let first = memory.lock_const().unwrap();
+        let second = memory.lock_const().unwrap();
+        assert_eq!(&*first, &*second);
+        // The state is not locked by the guards.
+        assert_eq!(memory.size().unwrap(), 4);
+        assert!(memory.is_host_only().unwrap());
+    }
+
+    #[test]
+    fn conflicting_borrows_in_one_thread_fail_instead_of_waiting() {
+        let memory = Memory::new(4, true).unwrap();
+        {
+            let _read = memory.lock_const().unwrap();
+            assert_eq!(memory.lock(false).err(), Some(MemoryError::BorrowConflict));
+            assert_eq!(memory.fill_zero().err(), Some(MemoryError::BorrowConflict));
+            assert_eq!(memory.resize(8).err(), Some(MemoryError::BorrowConflict));
+        }
+        {
+            let _write = memory.lock(false).unwrap();
+            assert_eq!(memory.lock_const().err(), Some(MemoryError::BorrowConflict));
+            assert_eq!(memory.lock(true).err(), Some(MemoryError::BorrowConflict));
+        }
+        // Every borrow was released.
+        memory.lock(false).unwrap().copy_from(&[5, 6, 7, 8]);
+        assert_eq!(&*memory.lock_const().unwrap(), &[5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn another_thread_waits_for_a_writer() {
+        let memory = std::sync::Arc::new(Memory::new(4, true).unwrap());
+        let mut write = memory.lock(false).unwrap();
+        let reader = {
+            let memory = memory.clone();
+            std::thread::spawn(move || memory.lock_const().unwrap().to_vec())
+        };
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        write.copy_from(&[4, 3, 2, 1]);
+        drop(write);
+        assert_eq!(reader.join().unwrap(), vec![4, 3, 2, 1]);
+    }
+
+    #[cfg(feature = "cuda")]
+    #[test]
+    fn one_thread_can_read_a_device_buffer_twice() {
+        if !is_device_available() {
+            return;
+        }
+        let memory = Memory::new(4, false).unwrap();
+        memory.lock(false).unwrap().copy_from(&[1, 2, 3, 4]);
+        let first = memory.lock_device_const().unwrap();
+        let second = memory.lock_device_const().unwrap();
+        let host = memory.lock_const().unwrap();
+        assert_eq!(first.as_ptr(), second.as_ptr());
+        assert_eq!(&*host, &[1, 2, 3, 4]);
+        drop((first, second, host));
+        assert!(memory.lock_device(false).is_ok());
     }
 }

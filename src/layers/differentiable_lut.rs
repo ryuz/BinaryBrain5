@@ -128,12 +128,16 @@ enum SavedStats {
         mean: Vec<f32>,
         rstd: Vec<f32>,
     },
+    /// Boxed: three device arrays are much larger than the host variant.
     #[cfg(feature = "cuda")]
-    Device {
-        mean: super::device::DeviceArray,
-        rstd: super::device::DeviceArray,
-        mask: super::device::DeviceArray,
-    },
+    Device(Box<DeviceStats>),
+}
+
+#[cfg(feature = "cuda")]
+struct DeviceStats {
+    mean: super::device::DeviceArray,
+    rstd: super::device::DeviceArray,
+    mask: super::device::DeviceArray,
 }
 
 /// Input patterns kept from the training forward for the backward pass.
@@ -424,10 +428,10 @@ impl DifferentiableLut {
                     saved.patterns = None;
                 }
                 saved.raw = None;
-                if let Some(SavedStats::Device { mean, rstd, .. }) = &saved.stats {
+                if let Some(SavedStats::Device(stats)) = &saved.stats {
                     let host = SavedStats::Host {
-                        mean: mean.to_vec(nodes)?,
-                        rstd: rstd.to_vec(nodes)?,
+                        mean: stats.mean.to_vec(nodes)?,
+                        rstd: stats.rstd.to_vec(nodes)?,
                     };
                     saved.stats = Some(host);
                 }
@@ -440,11 +444,11 @@ impl DifferentiableLut {
     fn batch_stats_snapshot(&self) -> Result<SavedStats, LayerError> {
         #[cfg(feature = "cuda")]
         if let Some(device) = &self.device {
-            return Ok(SavedStats::Device {
+            return Ok(SavedStats::Device(Box::new(DeviceStats {
                 mean: device.mean.clone_device()?,
                 rstd: device.rstd.clone_device()?,
                 mask: device.mask.clone_device()?,
-            });
+            })));
         }
         Ok(SavedStats::Host {
             mean: self.mean.clone(),
@@ -460,8 +464,9 @@ impl DifferentiableLut {
                 self.rstd = rstd;
             }
             #[cfg(feature = "cuda")]
-            SavedStats::Device { mean, rstd, mask } => {
+            SavedStats::Device(stats) => {
                 if let Some(device) = &mut self.device {
+                    let DeviceStats { mean, rstd, mask } = *stats;
                     device.mean = mean;
                     device.rstd = rstd;
                     device.mask = mask;
