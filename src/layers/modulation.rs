@@ -29,7 +29,8 @@ pub struct RealToBinary {
     input_range: (f32, f32),
     bit_dtype: bool,
     input_shape: Vec<usize>,
-    saved_frames: ForwardStack<usize>,
+    /// Frame count and input node shape of each training forward.
+    saved_frames: ForwardStack<(usize, Vec<usize>)>,
 }
 
 impl RealToBinary {
@@ -174,7 +175,7 @@ impl Layer for RealToBinary {
                 )
             })?;
             if train {
-                self.saved_frames.push(frames);
+                self.saved_frames.push((frames, self.input_shape.clone()));
             }
             return Ok(output);
         }
@@ -201,14 +202,15 @@ impl Layer for RealToBinary {
             })
         })??;
         if train {
-            self.saved_frames.push(frames);
+            self.saved_frames.push((frames, self.input_shape.clone()));
         }
         binary_output(output, self.bit_dtype)
     }
 
     /// Sums the gradients of the `M` modulated frames (straight-through).
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
-        let frames = self.saved_frames.pop("RealToBinary")?;
+        let (frames, input_shape) = self.saved_frames.pop("RealToBinary")?;
+        self.set_input_shape(&input_shape)?;
         require_f32(grad_output)?;
         let m = self.frame_modulation_size;
         let dm = self.depth_modulation_size;
@@ -323,7 +325,8 @@ pub struct BinaryToReal {
     bit_dtype: bool,
     input_shape: Vec<usize>,
     output_shape: Vec<usize>,
-    saved_frames: ForwardStack<usize>,
+    /// Frame count and input node shape of each training forward.
+    saved_frames: ForwardStack<(usize, Vec<usize>)>,
 }
 
 impl BinaryToReal {
@@ -451,7 +454,7 @@ impl Layer for BinaryToReal {
                 )
             })?;
             if train {
-                self.saved_frames.push(frames);
+                self.saved_frames.push((frames, self.input_shape.clone()));
             }
             return Ok(output);
         }
@@ -474,13 +477,16 @@ impl Layer for BinaryToReal {
             })
         })??;
         if train {
-            self.saved_frames.push(frames);
+            self.saved_frames.push((frames, self.input_shape.clone()));
         }
         Ok(output)
     }
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
-        let frames = self.saved_frames.pop("BinaryToReal")?;
+        let (frames, input_shape) = self.saved_frames.pop("BinaryToReal")?;
+        if self.input_shape != input_shape {
+            self.set_input_shape(&input_shape)?;
+        }
         require_f32(grad_output)?;
         let m = self.frame_integration_size;
         check_grad(grad_output, frames, &self.output_shape)?;

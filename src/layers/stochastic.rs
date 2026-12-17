@@ -154,6 +154,8 @@ impl Layer for StochasticMaxPooling {
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
         let input = self.saved_input.pop("StochasticMaxPooling")?;
+        // The size of this backward's forward.
+        self.set_input_shape(input.node_shape())?;
         require_f32(grad_output)?;
         let frames = input.frame_size();
         #[cfg_attr(not(feature = "cuda"), allow(unused_variables))]

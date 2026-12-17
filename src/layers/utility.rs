@@ -303,7 +303,8 @@ pub struct BitEncode {
     bit_dtype: bool,
     input_shape: Vec<usize>,
     output_shape: Vec<usize>,
-    saved_frames: ForwardStack<usize>,
+    /// Frame count and input node shape of each training forward.
+    saved_frames: ForwardStack<(usize, Vec<usize>)>,
 }
 
 impl BitEncode {
@@ -365,7 +366,7 @@ impl Layer for BitEncode {
         let shape = self.set_input_shape(input.node_shape())?;
         let (frames, nodes) = (input.frame_size(), input.node_size());
         if train {
-            self.saved_frames.push(frames);
+            self.saved_frames.push((frames, self.input_shape.clone()));
         }
         let scale = ((1u32 << self.bit_size) - 1) as f32;
         #[cfg(feature = "cuda")]
@@ -405,10 +406,10 @@ impl Layer for BitEncode {
     }
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
-        let frames = self.saved_frames.pop("BitEncode")?;
+        let (frames, input_shape) = self.saved_frames.pop("BitEncode")?;
         Ok(FrameBuffer::zeros(
             frames,
-            self.input_shape.clone(),
+            input_shape,
             DType::F32,
             !grad_output.is_device_available(),
         )?)

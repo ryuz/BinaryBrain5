@@ -28,7 +28,8 @@ pub struct UpSampling {
     /// follows the input).
     bit_dtype: bool,
     input_shape: Vec<usize>,
-    saved_frames: ForwardStack<usize>,
+    /// Frame count and input node shape of each training forward.
+    saved_frames: ForwardStack<(usize, Vec<usize>)>,
 }
 
 impl UpSampling {
@@ -101,7 +102,7 @@ impl Layer for UpSampling {
         let (fh, fw) = (self.filter_h, self.filter_w);
         let frames = input.frame_size();
         if train {
-            self.saved_frames.push(frames);
+            self.saved_frames.push((frames, self.input_shape.clone()));
         }
         #[cfg(feature = "cuda")]
         if super::device::use_device(input) {
@@ -153,7 +154,8 @@ impl Layer for UpSampling {
     }
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
-        let frames = self.saved_frames.pop("UpSampling")?;
+        let (frames, input_shape) = self.saved_frames.pop("UpSampling")?;
+        self.input_shape = input_shape;
         require_f32(grad_output)?;
         let (c, h, w) = self.dims();
         let (fh, fw) = (self.filter_h, self.filter_w);
