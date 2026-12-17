@@ -176,6 +176,8 @@ impl Layer for MaxPooling {
 
     fn backward(&mut self, grad_output: &FrameBuffer) -> Result<FrameBuffer, LayerError> {
         let input = self.saved_input.pop("MaxPooling")?;
+        // The size of this backward's forward (BinaryBrain4 `SetInputShape`).
+        self.set_input_shape(input.node_shape())?;
         require_f32(grad_output)?;
         let (channels, h, w, oh, ow) = self.dims();
         let (fh, fw) = (self.filter_h, self.filter_w);

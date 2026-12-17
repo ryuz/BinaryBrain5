@@ -96,28 +96,37 @@ fn assert_close(name: &str, actual: &[f32], expected: &[f32]) {
 
 /// Runs `forward(x1)`, `forward(x2)`, `backward(dy2)`, `backward(dy1)` on one
 /// layer and compares with layers that see one input each:
-/// `dx1` / `dx2` match, and the parameter gradients add up.
+/// `dx1` / `dx2` match, and the parameter gradients add up. `x1` and `x2`
+/// have the node shapes `shapes[0]` and `shapes[1]`.
 fn check_reuse(
     name: &str,
     make: &dyn Fn() -> Box<dyn Layer>,
-    shape: &[usize],
+    shapes: [&[usize]; 2],
     frames: [usize; 2],
     kind: Input,
     host_only: bool,
 ) {
     let name = format!("{name} ({})", if host_only { "host" } else { "device" });
     let mut rng = Lcg(7);
-    let x1 = input(&mut rng, frames[0], shape, kind, host_only);
-    let x2 = input(&mut rng, frames[1], shape, kind, host_only);
+    let x1 = input(&mut rng, frames[0], shapes[0], kind, host_only);
+    let x2 = input(&mut rng, frames[1], shapes[1], kind, host_only);
 
     // One layer, used twice.
     let mut shared = make();
-    let y1 = shared.forward(&x1, true).unwrap();
-    let y2 = shared.forward(&x2, true).unwrap();
+    let y1 = shared
+        .forward(&x1, true)
+        .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    let y2 = shared
+        .forward(&x2, true)
+        .unwrap_or_else(|e| panic!("{name}: {e:?}"));
     let dy1 = gradient(&mut rng, &y1, host_only);
     let dy2 = gradient(&mut rng, &y2, host_only);
-    let dx2 = shared.backward(&dy2).unwrap();
-    let dx1 = shared.backward(&dy1).unwrap();
+    let dx2 = shared
+        .backward(&dy2)
+        .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    let dx1 = shared
+        .backward(&dy1)
+        .unwrap_or_else(|e| panic!("{name}: {e:?}"));
     assert!(
         shared.backward(&dy1).is_err(),
         "{name}: a third backward has no forward"
@@ -422,10 +431,142 @@ fn cases() -> Vec<Case> {
     ]
 }
 
+/// Name, layer factory, the two input node shapes, frame counts and input kind.
+type ResizedCase = (&'static str, Maker, [Vec<usize>; 2], [usize; 2], Input);
+
+/// Layers that take inputs of any image size, used on two sizes (as in a
+/// mipmap network): each backward restores the size of its own forward.
+fn resized_cases() -> Vec<ResizedCase> {
+    fn case(
+        name: &'static str,
+        make: impl Fn() -> Box<dyn Layer> + 'static,
+        shapes: [&[usize]; 2],
+        kind: Input,
+    ) -> ResizedCase {
+        let shapes = [shapes[0].to_vec(), shapes[1].to_vec()];
+        (name, Box::new(make), shapes, [6, 3], kind)
+    }
+    let sizes: [&[usize]; 2] = [&[2, 8, 6], &[2, 4, 4]];
+    vec![
+        case(
+            "Convolution2d (resized)",
+            || {
+                Box::new(
+                    Convolution2d::new(Box::new(DifferentiableLut::new(vec![4]).unwrap()), 3, 3)
+                        .unwrap(),
+                )
+            },
+            sizes,
+            Input::Binary,
+        ),
+        case(
+            "Convolution2d same (resized)",
+            || {
+                Box::new(
+                    Convolution2d::new(Box::new(DifferentiableLut::new(vec![4]).unwrap()), 3, 3)
+                        .unwrap()
+                        .with_padding("same", BorderMode::Reflect101, 0.0)
+                        .unwrap(),
+                )
+            },
+            sizes,
+            Input::Binary,
+        ),
+        case(
+            "ConvolutionIm2Col (resized)",
+            || Box::new(ConvolutionIm2Col::new(3, 3, 1, 1).unwrap()),
+            sizes,
+            Input::Real,
+        ),
+        case(
+            "MaxPooling (resized)",
+            || Box::new(MaxPooling::new(2, 2).unwrap()),
+            sizes,
+            Input::Real,
+        ),
+        case(
+            "StochasticMaxPooling (resized)",
+            || Box::new(StochasticMaxPooling::new(2, 2).unwrap()),
+            sizes,
+            Input::Unit,
+        ),
+        case(
+            "AveragePooling2d (resized)",
+            || Box::new(AveragePooling2d::new(2, 2).unwrap()),
+            sizes,
+            Input::Real,
+        ),
+        case(
+            "UpSampling (resized)",
+            || Box::new(UpSampling::new(2, 2).unwrap()),
+            sizes,
+            Input::Real,
+        ),
+        case(
+            "Binarize (resized)",
+            || Box::new(Binarize::new()),
+            sizes,
+            Input::Real,
+        ),
+        case(
+            "HardTanh (resized)",
+            || Box::new(HardTanh::new()),
+            sizes,
+            Input::Real,
+        ),
+        case(
+            "ReLU (resized)",
+            || Box::new(ReLU::new()),
+            sizes,
+            Input::Real,
+        ),
+        case(
+            "Sigmoid (resized)",
+            || Box::new(Sigmoid::new()),
+            sizes,
+            Input::Real,
+        ),
+        case(
+            "Dropout (resized)",
+            || Box::new(Dropout::new(0.5, 1).unwrap()),
+            sizes,
+            Input::Binary,
+        ),
+        case(
+            "InsertBitError (resized)",
+            || Box::new(InsertBitError::new(0.3, false).unwrap()),
+            sizes,
+            Input::Binary,
+        ),
+        case(
+            "RealToBinary (resized)",
+            || Box::new(RealToBinary::new(3).unwrap()),
+            sizes,
+            Input::Unit,
+        ),
+        case(
+            "BinaryToReal (resized)",
+            || Box::new(BinaryToReal::new(3).unwrap()),
+            sizes,
+            Input::Binary,
+        ),
+        case(
+            "BitEncode (resized)",
+            || Box::new(BitEncode::new(4, Vec::new()).unwrap()),
+            sizes,
+            Input::Unit,
+        ),
+    ]
+}
+
 #[test]
 fn reused_layers_backpropagate_each_forward() {
     for (name, make, shape, frames, kind) in cases() {
-        check_reuse(name, make.as_ref(), &shape, frames, kind, true);
+        check_reuse(name, make.as_ref(), [&shape, &shape], frames, kind, true);
+    }
+    for (name, make, shapes, frames, kind) in resized_cases() {
+        let shapes = [shapes[0].as_slice(), shapes[1].as_slice()];
+        check_reuse(name, make.as_ref(), shapes, frames, kind, true);
     }
 }
 
@@ -440,6 +581,10 @@ fn cuda_reused_layers_backpropagate_each_forward() {
         return;
     }
     for (name, make, shape, frames, kind) in cases() {
-        check_reuse(name, make.as_ref(), &shape, frames, kind, false);
+        check_reuse(name, make.as_ref(), [&shape, &shape], frames, kind, false);
+    }
+    for (name, make, shapes, frames, kind) in resized_cases() {
+        let shapes = [shapes[0].as_slice(), shapes[1].as_slice()];
+        check_reuse(name, make.as_ref(), shapes, frames, kind, false);
     }
 }
