@@ -16,6 +16,9 @@ backward を呼べば、各 backward はそれぞれの forward のデータで�
 パラメータの勾配は加算される。推論時の `forward(x, train=False)` は何も積まない。
 `clear()` はスタックを空にする（backward を呼ばずに forward だけした学習時の
 データを捨てるとき）。
+BPTT（時間方向の誤差逆伝播）の書き方の例は `tests/test_bptt.py` にある。小さな
+RNN を展開し、勾配が PyTorch の autograd と一致すること、時間方向の勾配で
+記憶の必要なタスクを学習できることを確かめている。
 
 実装は `src/layers/`（コンテナ・LUT 層・Adam）と `src/models/`（FP32 層）。
 保存・読み込み（BinaryBrain4 の `.bb_net` 形式）と Verilog 出力は
