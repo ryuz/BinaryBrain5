@@ -15,6 +15,7 @@
 | `examples/mnist_semantic_segmentation.py` | 同上の非 Simple 版（31 層、LUT 側は MobileNet 型ブロック、ノイズなし、出力 26×26） | `samples/python/mnist/MnistSemanticSegmentation.ipynb` |
 | `examples/mnist_segmentation_and_classification.py` | セグメンテーションと分類の 2 出力（画素ごとの数字クラスと数字領域）。29 層の共有畳み込みと 2 つの 1×1 ヘッド。共有層・ヘッドを順に LUT に蒸留・学習 | `samples/python/mnist/MnistSegmentationAndClassification.ipynb` |
 | `examples/mnist_segmentation.py` | セグメンテーションサンプル共通のデータ生成・ネットワーク・学習段階・画像出力 | — |
+| `examples/mnist_iir_segmentation.py` | 再帰型（IIR）ミップマップネットワークのセグメンテーション（2×2 枚の数字の 64×64 画像の画素ごとに 11 クラス）。状態をミップマップに持ち、同じ 2 つのネットワークを毎ループ使い回すので、学習は BPTT になる。ノートブックの backward の勾配の欠落（level 0 の上書き）を修正済みで、`--ver4-backward` で元の backward も選べる | `tests/python/mnist/MnistIirSegmentation.ipynb`（[解説記事](https://blog.rtc-lab.com/entry/2021/08/12/120436)） |
 | `examples/cifar10_lut_cnn.py` | CIFAR-10 LUT-Network CNN（RealToBinary の時間・深さ方向変調 7・15、DifferentiableLutBlock）。`--verilog` で Cnv0〜2 を出力 | `samples/python/cifar10/Cifar10DifferentiableLutCnn.ipynb` |
 | `examples/cifar10_dense_cnn.py` | CIFAR-10 の DenseAffine CNN。FP32 と、BIT 型 2 値化（`ReLU(bin_dtype=BIT)`）の時間・深さ方向変調の 8 パターン（`--pattern`） | `samples/python/cifar10/Cifar10DenseCnn.ipynb` |
 | `examples/cifar10_data.py` | CIFAR-10（バイナリ版、MD5 検査）の読み込み。torchvision の `ToTensor` と同じ値 | — |
