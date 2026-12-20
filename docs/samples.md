@@ -4,6 +4,7 @@
 |---|---|---|
 | `examples/mnist_lut_cnn.py` | LUT-Network CNN（全層 LUT）。`--variant script` で `.py` 版のネット（AverageLut の代わりに DifferentiableLut） | `samples/python/mnist/MnistDifferentiableLutCnn.ipynb`、`MnistDifferentiableLutCnn.py` |
 | `examples/mnist_differentiable_lut_simple.py` | LUT-Network MLP（全層 LUT） | `samples/python/mnist/MnistDifferentiableLutSimple.py`、`MnistDifferentiableLutSimple.ipynb`（後半の接続・LUT テーブルの確認は `get_connection_list()` 等で同様に可能） |
+| `examples/verilog/mnist_lut_simple/` | LUT-MLP の Verilog を RTL シミュレーション（Verilator、Icarus Verilog、xsim）し、BinaryBrain5 の推論とビット単位で照合する（[fpga.md](fpga.md)） | `samples/verilog/mnist/tb_mnist_lut_simple` |
 | `examples/mnist_dense.py` | FP32 MLP | `samples/python/mnist/MnistDenseAffine.ipynb` |
 | `examples/mnist_stochastic_lut_cnn.py` | 確率的 LUT-CNN（非 2 値 DifferentiableLut + StochasticMaxPooling + Reduce）。学習後に BinaryLut（BIT 型）へ変換して評価 | `samples/python/mnist/MnistStochasticLutCnn.ipynb` |
 | `examples/mnist_differentiable_lut_hls.py` | HLS 向け LUT-MLP（Binarize + DifferentiableLut 3 層 + DepthwiseDenseAffineQuantize）。学習後に HLS ソースとテストベンチ用データを出力 | `samples/python/mnist/MnistDifferentiableLutHls.ipynb` |
@@ -44,7 +45,7 @@ Python サンプルは共通のオプションを持つ。
 | `--progress N` | N ステップごとに途中経過を表示 |
 | `--save-path DIR`、`--load` | 各エポックの終わりに `DIR/<日時>/` へ保存（BinaryBrain4 の `save_networks` 形式）。`--load` は学習前に最新を読む |
 | `--epochs`、`--distill-epochs`、`--layer-epochs`、`--lut-layers`（セグメンテーション。分類付きは `--post-distill-epochs`、`--post-epochs` も） | Dense 学習・層ごとの蒸留・層ごとの学習のエポック数と、LUT に置き換える層数。既定値は BinaryBrain4 と同じだが非常に長い（Simple 版で約 1 日） |
-| `--verilog FILE`（LUT 層のサンプル） | 学習後に Verilog を出力。`mnist_differentiable_lut_simple.py` は `--readmemb FILE` で RTL シミュレーション用データも出力（[fpga.md](fpga.md)） |
+| `--verilog FILE`（LUT 層のサンプル） | 学習後に Verilog を出力。`mnist_differentiable_lut_simple.py` は `--readmemb FILE` で RTL シミュレーション用データを、`--rtl-expect FILE` で照合用の期待出力も出力（[fpga.md](fpga.md)） |
 
 ネットワークの書き方は BinaryBrain4 と同じで、`import binarybrain as bb` を
 `import binarybrain5 as bb` に置き換えたコードになっている（層の仕様は

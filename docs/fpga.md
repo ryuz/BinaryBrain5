@@ -139,18 +139,85 @@ backward は 0 を返す。N は 1〜6 で、CPU と CUDA の両方で動く。
   テーブルを計算するので、全ノードを読むときは `get_lut_table_list` か
   HLS / Verilog 出力の関数を使う方が速い。
 
-### RTL シミュレーションでの確認
+## RTL シミュレーション
 
-MNIST の LUT-MLP サンプルで、出力した Verilog を Verilator 5.052 で
-シミュレーションした（`USE_REG=1` のパイプライン）。テスト画像 1000 枚を
-`x > 0.5` で 2 値化して入力した結果は、次の 3 つとすべて一致した。
+`examples/verilog/` に、出力した Verilog を RTL シミュレーションで動かし、
+BinaryBrain5 の推論とビット単位で照合するサンプルがある。次の 3 つの
+シミュレータで同じテストベンチが動く。
 
-- BinaryBrain5 の `BinaryLut`（CPU）の出力
-- 同じく `BinaryLut`（GPU）の出力
-- `DifferentiableLut` の推論出力
+- Verilator 5（`--binary --timing`）
+- Icarus Verilog
+- Vivado xsim
 
-`USE_REG=0`（組み合わせ回路）を iverilog で動かすと、6 層ぶんのグリッチの
-伝搬で非常に遅くなる。クロック駆動のパイプラインでのシミュレーションを勧める。
+| ファイル | 内容 |
+|---|---|
+| `examples/verilog/rtl_sim.py` | 3 つのシミュレータを同じ手順で動かす補助モジュール（コンパイル、実行、出力の照合） |
+| `examples/verilog/common/bb_lut.v` | `device="RTL"` や Xilinx デバイス向けの出力が使う LUT モジュール |
+| `examples/verilog/mnist_lut_simple/` | LUT-MLP（`mnist_differentiable_lut_simple.py`）のテストベンチ `tb_mnist_lut_simple.v` と実行スクリプト `run_sim.py` |
+
+### LUT-MLP の手順
+
+```bash
+cd BinaryBrain5
+D=examples/verilog/mnist_lut_simple
+
+# 学習し、Verilog、テストデータ、BinaryBrain5 の期待出力を書き出す
+python examples/mnist_differentiable_lut_simple.py --data-path ../data \
+    --verilog $D/MnistLutSimple.v --readmemb $D/mnist_test.txt \
+    --rtl-expect $D/mnist_test_expect.txt
+
+# シミュレーションして照合する（--simulator を省くと、見つかったものを使う）
+python $D/run_sim.py --simulator verilator
+```
+
+各ファイルの中身は次のとおり。
+
+- `mnist_test.txt`: テスト画像 1 万枚を `x > 0.5` で 2 値化した `$readmemb`
+  データ（ラベル 8 ビット + 784 画素）。
+- `mnist_test_expect.txt`: BinaryBrain5 の期待出力。LUT 層を `BinaryLut` に
+  変換し、同じ 2 値画像を入力したときの出力ビットを、1 行 1 枚で書く。最上位
+  ビットがクラス 9。
+- `rtl_output.txt`: テストベンチが同じ形式で書く RTL の出力。
+
+テストベンチは 1 クロックに 1 枚ずつ画像を入れ、各画像の出力ビットを
+`rtl_output.txt` に書き、正解率を表示する。正解率は BinaryBrain4 のテストベンチと
+同じく、出力が 1 のクラスのうち番号が最も小さいものを予測とみなして数える。
+`run_sim.py` は、さらに全画像の出力ビットを `mnist_test_expect.txt` と照合し、
+すべて一致しなければ失敗で終わる。
+
+`run_sim.py` のオプションは次のとおり。
+
+- `--data-size N`: シミュレーションする枚数
+- `--use-reg 0`: 組み合わせ回路（`USE_REG=0`）にする
+- `--work-dir DIR`: 上の 3 つのファイルを別の場所に置いたときの場所
+
+### 確認した結果
+
+MNIST の LUT-MLP（4 エポック学習、テスト精度 0.925）で確認した。
+
+| シミュレータ | 枚数 | BinaryBrain5 との一致 | 所要時間 |
+|---|---|---|---|
+| Verilator 5.052 | 10000 | 10000/10000 | 8.5 秒（ビルドを含む） |
+| Vivado xsim | 1000 | 1000/1000 | 66 秒 |
+| Icarus Verilog 12 | 20 | 20/20 | 257 秒 |
+
+- RTL の正解率（1 万枚で 0.69 前後）は、学習時のテスト精度より低い。
+  - 学習時は、フレーム変調（15 フレーム）の出力を積分して評価する。
+  - RTL は、1 回の 2 値化（`x > 0.5`）で 1 フレームだけを入力する。
+  - BinaryBrain4 のテストベンチも同じ条件である。
+- Icarus Verilog は非常に遅い。
+  - 生成された Verilog では、各 LUT が幅の広いベクトル（例: 2304 ビット）の
+    1 ビットずつに書き込む。
+  - Icarus Verilog は、どれか 1 ビットが変わるたびに、そのベクトルを読む
+    LUT をすべて評価し直す。このため、1 クロックあたりの計算量が LUT 数の
+    2 乗に比例して増える。
+  - 少ない枚数で確かめるときだけ使い、大量の照合には Verilator を勧める。
+- `tests/test_verilog.py` は、小さな LUT ネットワーク（784 → 60 → 10）の
+  `device=""` と `"RTL"` の出力を、見つかったすべてのシミュレータで動かして
+  照合する（3 つで約 13 秒）。シミュレータが無ければ何もせずに終わる。
+- `device="RTL"` や Xilinx デバイス向けの出力は、`bb_lut` に `INIT_REG`
+  パラメータを渡す。BinaryBrain4 の `bb_lut.v` にはこのパラメータが無いので、
+  `examples/verilog/common/bb_lut.v` を使う（binarybrain4-issues.md の 43）。
 
 ## サンプル
 

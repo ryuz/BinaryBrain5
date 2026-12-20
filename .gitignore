@@ -4,3 +4,11 @@
 __pycache__/
 /examples/data/
 /data/
+# RTL simulation outputs of examples/verilog
+/examples/verilog/*/*.v
+!/examples/verilog/*/tb_*.v
+!/examples/verilog/common/*.v
+/examples/verilog/*/*.txt
+/examples/verilog/*/build_*/
+/examples/verilog/*/*.log
+/examples/verilog/*/*.vcd
