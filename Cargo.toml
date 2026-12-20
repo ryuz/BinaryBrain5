@@ -9,7 +9,7 @@ repository = "https://github.com/ryuz/BinaryBrain5"
 readme = "README.en.md"
 keywords = ["fpga", "lut", "neural-network", "binary", "cuda"]
 categories = ["science", "hardware-support"]
-exclude = ["/examples/data", "/data", "/wheels", "/wheels-cuda"]
+exclude = ["/examples/data", "/data", "/wheels", "/wheels-cuda", "/jelly"]
 
 [features]
 default = []
