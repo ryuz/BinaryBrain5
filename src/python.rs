@@ -65,11 +65,28 @@ fn values_to_numpy<'py>(
     Ok(array.call_method1("reshape", (shape,))?)
 }
 
+/// テンソル
+///
+/// 多次元の配列。CUDA 版では、CPU と GPU のメモリを必要に応じて同期する。
+/// `Tensor.from_numpy` で NumPy の配列から作り、`numpy()` で NumPy に戻せる。
+/// `+`、`-`、`*`、`/` で要素ごとの演算ができる。
+///
+/// Args:
+///     shape (List[int]): シェイプ
+///     dtype (DType): データ型（`DType` の値か `'f32'` などの名前。既定は FP32）
+///     host_only (bool): True で CPU のみ
 #[pyclass(module = "binarybrain5", name = "Tensor")]
 pub struct PyTensor {
     inner: Tensor,
 }
 
+/// MNIST データセット（BinaryBrain5 の拡張）
+///
+/// IDX 形式（`.gz` でもよい）の画像とラベルを読み込む。画素値は `[0, 1]`。
+///
+/// Args:
+///     images_path (str): 画像ファイルのパス
+///     labels_path (str): ラベルファイルのパス
 #[pyclass(module = "binarybrain5", name = "MnistDataset")]
 pub struct PyMnistDataset {
     inner: MnistDataset,
@@ -89,21 +106,31 @@ impl PyMnistDataset {
         Ok(Self { inner })
     }
 
+    /// サンプル数
     #[getter]
     fn len(&self) -> usize {
         self.inner.len()
     }
 
+    /// 画像の高さ
     #[getter]
     fn rows(&self) -> usize {
         self.inner.rows()
     }
 
+    /// 画像の幅
     #[getter]
     fn columns(&self) -> usize {
         self.inner.columns()
     }
 
+    /// 画像の取得
+    ///
+    /// Args:
+    ///     index (int): サンプル番号
+    ///
+    /// Returns:
+    ///     numpy.ndarray: `(高さ, 幅)` の画像
     fn image<'py>(&self, py: Python<'py>, index: usize) -> PyResult<Bound<'py, PyAny>> {
         values_to_numpy(
             py,
@@ -118,10 +145,24 @@ impl PyMnistDataset {
         )
     }
 
+    /// ラベルの取得
+    ///
+    /// Args:
+    ///     index (int): サンプル番号
+    ///
+    /// Returns:
+    ///     int: クラス番号
     fn label(&self, index: usize) -> PyResult<u8> {
         self.inner.label(index).map_err(convert_error)
     }
 
+    /// ミニバッチの取得
+    ///
+    /// Args:
+    ///     indices (List[int]): サンプル番号のリスト
+    ///
+    /// Returns:
+    ///     Tuple[FrameBuffer, List[int]]: 画像のフレームバッファとラベル
     fn batch(&self, indices: Vec<usize>) -> PyResult<(PyFrameBuffer, Vec<u32>)> {
         let (inner, labels) = self.inner.batch(&indices).map_err(convert_error)?;
         Ok((
@@ -133,8 +174,6 @@ impl PyMnistDataset {
 
 #[pymethods]
 impl PyTensor {
-    /// `Tensor(shape, dtype=DType.FP32, host_only=False)`; `dtype` is a
-    /// BinaryBrain4 `DType` or a name (`"f32"`, ...).
     #[new]
     #[pyo3(signature = (shape, dtype=None, host_only=false))]
     fn new(shape: Vec<usize>, dtype: Option<&Bound<'_, PyAny>>, host_only: bool) -> PyResult<Self> {
@@ -144,6 +183,15 @@ impl PyTensor {
         })
     }
 
+    /// NumPy の配列からの生成
+    ///
+    /// Args:
+    ///     array (numpy.ndarray): 配列
+    ///     dtype (DType): データ型（省略すると配列の型）
+    ///     host_only (bool): True で CPU のみ
+    ///
+    /// Returns:
+    ///     Tensor: 生成したテンソル
     #[staticmethod]
     #[pyo3(signature = (array, dtype=None, host_only=false))]
     fn from_numpy(
@@ -158,55 +206,97 @@ impl PyTensor {
         })
     }
 
+    /// シェイプ
     #[getter]
     fn shape(&self) -> Vec<usize> {
         self.inner.shape().to_vec()
     }
 
+    /// ストライド（要素数）
     #[getter]
     fn strides(&self) -> Vec<usize> {
         self.inner.strides().to_vec()
     }
 
+    /// 要素数
     #[getter]
     fn size(&self) -> usize {
         self.inner.size()
     }
 
+    /// データ型の名前（`'f32'` など）
     #[getter]
     fn dtype(&self) -> &'static str {
         self.inner.dtype().name()
     }
 
+    /// GPU のメモリを使えるか
     #[getter]
     fn device_available(&self) -> bool {
         self.inner.is_device_available()
     }
 
+    /// 全要素を同じ値にする。
+    ///
+    /// Args:
+    ///     value (float): 値
     fn fill(&self, value: f64) -> PyResult<()> {
         self.inner.fill(value).map_err(convert_error)
     }
 
+    /// 要素の取得
+    ///
+    /// Args:
+    ///     indices (List[int]): 添字
+    ///
+    /// Returns:
+    ///     float: 値
     fn get(&self, indices: Vec<usize>) -> PyResult<f64> {
         self.inner.get(&indices).map_err(convert_error)
     }
 
+    /// 要素の設定
+    ///
+    /// Args:
+    ///     indices (List[int]): 添字
+    ///     value (float): 値
     fn set(&self, indices: Vec<usize>, value: f64) -> PyResult<()> {
         self.inner.set(&indices, value).map_err(convert_error)
     }
 
+    /// 加算
+    ///
+    /// Args:
+    ///     rhs (Tensor): 同じシェイプのテンソル
+    ///
+    /// Returns:
+    ///     Tensor: 和
     fn add(&self, rhs: &PyTensor) -> PyResult<Self> {
         Ok(Self {
             inner: self.inner.add(&rhs.inner).map_err(convert_error)?,
         })
     }
 
+    /// シェイプの変更
+    ///
+    /// Args:
+    ///     shape (List[int]): 新しいシェイプ（要素数は同じ）
+    ///
+    /// Returns:
+    ///     Tensor: シェイプを変えたテンソル
     fn reshape(&self, shape: Vec<usize>) -> PyResult<Self> {
         Ok(Self {
             inner: self.inner.clone().reshape(shape).map_err(convert_error)?,
         })
     }
 
+    /// 軸の入れ替え
+    ///
+    /// Args:
+    ///     axes (List[int]): 新しい軸の順
+    ///
+    /// Returns:
+    ///     Tensor: 軸を入れ替えたテンソル
     fn transpose(&self, axes: Vec<usize>) -> PyResult<Self> {
         Ok(Self {
             inner: self.inner.transpose(axes).map_err(convert_error)?,
@@ -257,21 +347,34 @@ impl PyTensor {
 
     // ---- BinaryBrain4 compatible methods ----
 
-    /// The BinaryBrain4 `DType` code.
+    /// データ型の取得
+    ///
+    /// Returns:
+    ///     int: `DType` の値
     fn get_type(&self) -> u32 {
         compat::dtype_code(self.inner.dtype())
     }
 
+    /// CPU のみか
+    ///
+    /// Returns:
+    ///     bool: CPU のみなら True
     fn is_host_only(&self) -> PyResult<bool> {
         self.inner.is_host_only().map_err(convert_error)
     }
 
-    /// The values as a NumPy array of the tensor's shape.
+    /// NumPy の配列への変換
+    ///
+    /// Returns:
+    ///     numpy.ndarray: 同じシェイプの配列（コピー）
     fn numpy<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         self.to_numpy(py)
     }
 
-    /// Copies `array` (same shape) into the tensor.
+    /// NumPy の配列の値を書き込む。
+    ///
+    /// Args:
+    ///     array (numpy.ndarray): 同じシェイプの配列
     fn set_numpy(&mut self, array: &Bound<'_, PyAny>) -> PyResult<()> {
         let (shape, values) = numpy_values(array, self.inner.dtype())?;
         if shape != self.inner.shape() {
@@ -283,44 +386,80 @@ impl PyTensor {
         self.store(values)
     }
 
+    /// 全要素を 0 にする。
     fn fill_zero(&self) -> PyResult<()> {
         self.fill(0.0)
     }
 
-    /// `True` when a value is NaN.
+    /// NaN を含むか
+    ///
+    /// Returns:
+    ///     bool: NaN があれば True
     fn isnan(&self) -> PyResult<bool> {
         Ok(self.values()?.iter().any(|v| v.is_nan()))
     }
 
+    /// 最小値
+    ///
+    /// Returns:
+    ///     float: 最小値
     fn min(&self) -> PyResult<f64> {
         Ok(self.values()?.into_iter().fold(f64::INFINITY, f64::min))
     }
 
+    /// 最大値
+    ///
+    /// Returns:
+    ///     float: 最大値
     fn max(&self) -> PyResult<f64> {
         Ok(self.values()?.into_iter().fold(f64::NEG_INFINITY, f64::max))
     }
 
+    /// 総和
+    ///
+    /// Returns:
+    ///     float: 総和
     fn sum(&self) -> PyResult<f64> {
         Ok(self.values()?.iter().sum())
     }
 
+    /// 平均
+    ///
+    /// Returns:
+    ///     float: 平均
     fn mean(&self) -> PyResult<f64> {
         Ok(self.sum()? / self.inner.size() as f64)
     }
 
-    /// The variance (BinaryBrain4 returns the mean of squares; issue 37).
+    /// 分散（BinaryBrain4 は 2 乗の平均を返す不具合がある）
+    ///
+    /// Returns:
+    ///     float: 分散
     fn var(&self) -> PyResult<f64> {
         let mean = self.mean()?;
         let values = self.values()?;
         Ok(values.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / values.len() as f64)
     }
 
+    /// 標準偏差
+    ///
+    /// Returns:
+    ///     float: 標準偏差
     fn std(&self) -> PyResult<f64> {
         Ok(self.var()?.sqrt())
     }
 
-    /// BinaryBrain4 `quantize`: a new tensor of `bits`-bit signed steps of
-    /// `scale` (default `1 / 2^(bits-1)`).
+    /// 量子化
+    ///
+    /// `bits` ビットの符号付き整数の刻み `scale` に量子化した、新しいテンソルを返す。
+    ///
+    /// Args:
+    ///     bits (int): ビット数
+    ///     scale (float): 刻み（0 なら `1 / 2^(bits-1)`）
+    ///     offset (int): オフセット
+    ///
+    /// Returns:
+    ///     Tensor: 量子化したテンソル
     #[pyo3(signature = (bits, scale=0.0, offset=0))]
     fn quantize(&self, bits: i32, scale: f64, offset: i32) -> PyResult<Self> {
         let mut values = self.values()?;
@@ -334,6 +473,11 @@ impl PyTensor {
         self.with_values(values)
     }
 
+    /// 各要素を `[a, b]` に切り詰める。
+    ///
+    /// Args:
+    ///     a (float): 下限
+    ///     b (float): 上限
     fn clamp_inplace(&mut self, a: f64, b: f64) -> PyResult<()> {
         let values = self
             .values()?
@@ -343,24 +487,34 @@ impl PyTensor {
         self.store(values)
     }
 
+    /// 各要素を平方根にする。
     fn sqrt_inplace(&mut self) -> PyResult<()> {
         let values = self.values()?.into_iter().map(f64::sqrt).collect();
         self.store(values)
     }
 
+    /// 各要素を `exp` にする。
     fn exp_inplace(&mut self) -> PyResult<()> {
         let values = self.values()?.into_iter().map(f64::exp).collect();
         self.store(values)
     }
 
-    /// Serializes the tensor in BinaryBrain4's object format.
+    /// バイトデータにシリアライズ（BinaryBrain4 と同じ形式）
+    ///
+    /// Returns:
+    ///     bytes: シリアライズしたデータ
     fn dumps<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
         let data = compat::dump_tensor(&self.inner).map_err(convert_error)?;
         Ok(pyo3::types::PyBytes::new(py, &data))
     }
 
-    /// Replaces the tensor by data written by `dumps` and returns the bytes
-    /// that follow it.
+    /// バイトデータからロード
+    ///
+    /// Args:
+    ///     data (bytes): シリアライズしたデータ
+    ///
+    /// Returns:
+    ///     bytes: 読み込んだオブジェクトの後に続くデータ
     fn loads<'py>(
         &mut self,
         py: Python<'py>,
@@ -372,24 +526,44 @@ impl PyTensor {
         Ok(pyo3::types::PyBytes::new(py, &data[used..]))
     }
 
+    /// ファイルに保存
+    ///
+    /// Args:
+    ///     filename (str): ファイル名
     fn dump(&self, py: Python<'_>, filename: std::path::PathBuf) -> PyResult<()> {
         write_file(&filename, self.dumps(py)?.as_bytes())
     }
 
+    /// ファイルからロード
+    ///
+    /// Args:
+    ///     filename (str): ファイル名
     fn load(&mut self, py: Python<'_>, filename: std::path::PathBuf) -> PyResult<()> {
         let data = read_file(&filename)?;
         warn_trailing(&self.loads(py, &data)?);
         Ok(())
     }
 
+    /// オブジェクト名の取得
+    ///
+    /// Returns:
+    ///     str: `'Tensor'`
     fn get_object_name(&self) -> &'static str {
         "Tensor"
     }
 
+    /// リストへの変換
+    ///
+    /// Returns:
+    ///     List[float]: 全要素を平坦にしたリスト
     fn to_list(&self) -> PyResult<Vec<f64>> {
         self.inner.to_vec().map_err(convert_error)
     }
 
+    /// NumPy の配列への変換（`numpy()` と同じ）
+    ///
+    /// Returns:
+    ///     numpy.ndarray: 同じシェイプの配列（コピー）
     fn to_numpy<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         values_to_numpy(
             py,
@@ -399,10 +573,12 @@ impl PyTensor {
         )
     }
 
+    /// GPU の内容を CPU のメモリに同期する。
     fn synchronize(&self) -> PyResult<()> {
         self.inner.device_sync().map_err(convert_error)
     }
 
+    /// 内容を GPU のメモリに先に転送しておく。
     fn prefetch_device(&self) -> PyResult<()> {
         self.inner.prefetch_device().map_err(convert_error)
     }
@@ -498,6 +674,21 @@ fn warn_trailing(rest: &Bound<'_, pyo3::types::PyBytes>) {
     }
 }
 
+/// フレームバッファ
+///
+/// ミニバッチのデータを持つ。各フレーム（サンプル）が `node_shape` のノードを持つ。
+/// `FrameBuffer.from_numpy` で `(フレーム数, *node_shape)` の NumPy 配列から作り、
+/// `numpy()` で戻せる。CUDA 版では、CPU と GPU のメモリを必要に応じて同期する。
+///
+/// 内部の並びは BinaryBrain4 と同じく、ノードごとにフレームが並ぶ（ノードが外側）。
+/// `DType.BIT` では 0/1 を 1 ビットに詰めて持つ。
+///
+/// Args:
+///     frame_size (int): フレーム数
+///     shape (List[int]): ノードのシェイプ
+///     dtype (DType): データ型（`DType` の値か `'f32'`、`'bit'` などの名前。既定は FP32）
+///     host_only (bool): True で CPU のみ
+///     node_shape (List[int]): `shape` の別名
 #[pyclass(module = "binarybrain5", name = "FrameBuffer")]
 pub struct PyFrameBuffer {
     inner: FrameBuffer,
@@ -532,10 +723,6 @@ fn dtype_arg(dtype: Option<&Bound<'_, PyAny>>) -> PyResult<DType> {
 
 #[pymethods]
 impl PyFrameBuffer {
-    /// `FrameBuffer(frame_size, shape, dtype=DType.FP32, host_only=False)` as
-    /// BinaryBrain4; `dtype` may also be a name (`"f32"`, `"bit"`, ...) and
-    /// `node_shape` is an alias of `shape`. Empty buffers (BinaryBrain4's
-    /// `FrameBuffer()`) are not supported.
     #[new]
     #[pyo3(signature = (frame_size, shape=None, dtype=None, host_only=false, *, node_shape=None))]
     fn new(
@@ -559,6 +746,15 @@ impl PyFrameBuffer {
         })
     }
 
+    /// NumPy の配列からの生成
+    ///
+    /// Args:
+    ///     array (numpy.ndarray): `(フレーム数, *node_shape)` の配列
+    ///     dtype (DType): データ型（`DType` の値か `'f32'`、`'bit'` などの名前。省略すると配列の型）
+    ///     host_only (bool): True で CPU のみ
+    ///
+    /// Returns:
+    ///     FrameBuffer: 生成したフレームバッファ
     #[staticmethod]
     #[pyo3(signature = (array, dtype=None, host_only=false))]
     fn from_numpy(
@@ -590,60 +786,103 @@ impl PyFrameBuffer {
         })
     }
 
+    /// フレーム数
     #[getter]
     fn frame_size(&self) -> usize {
         self.inner.frame_size()
     }
 
+    /// 1 ノードあたりのフレームの間隔（要素数）
     #[getter]
     fn frame_stride(&self) -> usize {
         self.inner.frame_stride()
     }
 
+    /// ノードのシェイプ
     #[getter]
     fn node_shape(&self) -> Vec<usize> {
         self.inner.node_shape().to_vec()
     }
 
+    /// ノード数（ノードのシェイプの要素数）
     #[getter]
     fn node_size(&self) -> usize {
         self.inner.node_size()
     }
 
+    /// データ型の名前（`'f32'`、`'bit'` など）
     #[getter]
     fn dtype(&self) -> &'static str {
         self.inner.dtype().name()
     }
 
+    /// GPU のメモリを使えるか
     #[getter]
     fn device_available(&self) -> bool {
         self.inner.is_device_available()
     }
 
+    /// 全要素を同じ値にする。
+    ///
+    /// Args:
+    ///     value (float): 値
     fn fill(&self, value: f64) -> PyResult<()> {
         self.inner.fill(value).map_err(convert_error)
     }
 
+    /// 要素の取得
+    ///
+    /// Args:
+    ///     frame (int): フレーム番号
+    ///     node (int): ノード番号
+    ///
+    /// Returns:
+    ///     float: 値
     fn get(&self, frame: usize, node: usize) -> PyResult<f64> {
         self.inner.get(frame, node).map_err(convert_error)
     }
 
+    /// 要素の設定
+    ///
+    /// Args:
+    ///     frame (int): フレーム番号
+    ///     node (int): ノード番号
+    ///     value (float): 値
     fn set(&self, frame: usize, node: usize, value: f64) -> PyResult<()> {
         self.inner.set(frame, node, value).map_err(convert_error)
     }
 
+    /// 加算
+    ///
+    /// Args:
+    ///     rhs (FrameBuffer): 同じ形のフレームバッファ
+    ///
+    /// Returns:
+    ///     FrameBuffer: 和
     fn add(&self, rhs: &PyFrameBuffer) -> PyResult<Self> {
         Ok(Self {
             inner: self.inner.add(&rhs.inner).map_err(convert_error)?,
         })
     }
 
+    /// 複製
+    ///
+    /// Returns:
+    ///     FrameBuffer: 内容をコピーしたフレームバッファ
     fn clone_buffer(&self) -> PyResult<Self> {
         Ok(Self {
             inner: self.inner.deep_clone().map_err(convert_error)?,
         })
     }
 
+    /// フレームの範囲の切り出し
+    ///
+    /// Args:
+    ///     offset (int): 先頭のフレーム番号
+    ///     size (int): フレーム数
+    ///
+    /// Returns:
+    ///     FrameBuffer: 切り出したフレームバッファ（コピー）
     fn frame_range(&self, offset: usize, size: usize) -> PyResult<Self> {
         Ok(Self {
             inner: self
@@ -653,12 +892,27 @@ impl PyFrameBuffer {
         })
     }
 
+    /// ノードの範囲の切り出し
+    ///
+    /// Args:
+    ///     offset (int): 先頭のノード番号
+    ///     size (int): ノード数
+    ///
+    /// Returns:
+    ///     FrameBuffer: 切り出したフレームバッファ（コピー）
     fn node_range(&self, offset: usize, size: usize) -> PyResult<Self> {
         Ok(Self {
             inner: self.inner.node_range(offset, size).map_err(convert_error)?,
         })
     }
 
+    /// フレーム方向の連結
+    ///
+    /// Args:
+    ///     rhs (FrameBuffer): 同じノードのシェイプのフレームバッファ
+    ///
+    /// Returns:
+    ///     FrameBuffer: 連結したフレームバッファ
     fn concatenate(&self, rhs: &PyFrameBuffer) -> PyResult<Self> {
         Ok(Self {
             inner: self.inner.concatenate(&rhs.inner).map_err(convert_error)?,
@@ -691,10 +945,18 @@ impl PyFrameBuffer {
         self.arith(lhs, crate::tensor::ArithOp::Div, true)
     }
 
+    /// リストへの変換
+    ///
+    /// Returns:
+    ///     List[float]: 全要素を平坦にしたリスト
     fn to_list(&self) -> PyResult<Vec<f64>> {
         self.inner.to_vec().map_err(convert_error)
     }
 
+    /// NumPy の配列への変換
+    ///
+    /// Returns:
+    ///     numpy.ndarray: `(フレーム数, *node_shape)` の配列（コピー）。BIT は 0/1 の値
     fn to_numpy<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let mut shape = vec![self.inner.frame_size()];
         shape.extend_from_slice(self.inner.node_shape());
@@ -728,18 +990,28 @@ impl PyFrameBuffer {
         )
     }
 
+    /// GPU の内容を CPU のメモリに同期する。
     fn synchronize(&self) -> PyResult<()> {
         self.inner.device_sync().map_err(convert_error)
     }
 
+    /// 内容を GPU のメモリに先に転送しておく。
     fn prefetch_device(&self) -> PyResult<()> {
         self.inner.prefetch_device().map_err(convert_error)
     }
 
     // ---- BinaryBrain4 compatible methods ----
 
-    /// `FrameBuffer.zeros(frame_size, node_shape, dtype=DType.FP32,
-    /// host_only=False)`.
+    /// 0 で埋めたフレームバッファの生成
+    ///
+    /// Args:
+    ///     frame_size (int): フレーム数
+    ///     node_shape (List[int]): ノードのシェイプ
+    ///     dtype (DType): データ型（`DType` の値か `'f32'`、`'bit'` などの名前。既定は FP32）
+    ///     host_only (bool): True で CPU のみ
+    ///
+    /// Returns:
+    ///     FrameBuffer: 生成したフレームバッファ
     #[staticmethod]
     #[pyo3(signature = (frame_size, node_shape, dtype=None, host_only=false))]
     fn zeros(
@@ -753,7 +1025,19 @@ impl PyFrameBuffer {
         Ok(buffer)
     }
 
-    /// A zero buffer like `buf`, with the given properties replaced.
+    /// 同じ形の 0 のフレームバッファの生成
+    ///
+    /// 指定した引数だけを置き換える。
+    ///
+    /// Args:
+    ///     buf (FrameBuffer): 元のフレームバッファ
+    ///     frame_size (int): フレーム数
+    ///     node_shape (List[int]): ノードのシェイプ
+    ///     dtype (DType): データ型
+    ///     host_only (bool): True で CPU のみ
+    ///
+    /// Returns:
+    ///     FrameBuffer: 生成したフレームバッファ
     #[staticmethod]
     #[pyo3(signature = (buf, *, frame_size=None, node_shape=None, dtype=None, host_only=None))]
     fn zeros_like(
@@ -778,11 +1062,21 @@ impl PyFrameBuffer {
         Ok(Self { inner: buffer })
     }
 
+    /// CPU のみか
+    ///
+    /// Returns:
+    ///     bool: CPU のみなら True
     fn is_host_only(&self) -> bool {
         !self.inner.is_device_available()
     }
 
-    /// A copy converted to `dtype`.
+    /// 型の変換
+    ///
+    /// Args:
+    ///     dtype (DType): データ型（`DType` の値か `'f32'`、`'bit'` などの名前）
+    ///
+    /// Returns:
+    ///     FrameBuffer: 変換したコピー
     fn astype(&self, dtype: &Bound<'_, PyAny>) -> PyResult<Self> {
         let dtype = dtype_arg(Some(dtype))?;
         let inner = self.inner.convert_dtype(dtype).map_err(convert_error)?;
@@ -795,14 +1089,18 @@ impl PyFrameBuffer {
         Ok(Self { inner })
     }
 
-    /// The BinaryBrain4 `DType` code.
+    /// データ型の取得
+    ///
+    /// Returns:
+    ///     int: `DType` の値
     fn get_type(&self) -> u32 {
         compat::dtype_code(self.inner.dtype())
     }
 
-    /// BinaryBrain4 `numpy`: `(frames, *node_shape)`; BIT data is packed
-    /// little-endian along the frames as `(get_frame_stride(), *node_shape)`
-    /// `uint8` (`np.unpackbits(a, axis=0, bitorder="little")`).
+    /// NumPy の配列への変換（BinaryBrain4 の形式）
+    ///
+    /// Returns:
+    ///     numpy.ndarray: `(フレーム数, *node_shape)` の配列。BIT はフレーム方向に 8 フレームずつ詰めた `(get_frame_stride(), *node_shape)` の `uint8`（`numpy.unpackbits(a, axis=0, bitorder='little')` で戻せる）
     fn numpy<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let array = self.to_numpy(py)?;
         if self.inner.dtype() != DType::Bit {
@@ -821,19 +1119,31 @@ impl PyFrameBuffer {
         numpy.getattr("packbits")?.call((padded,), Some(&kwargs))
     }
 
+    /// 全要素を 0 にする。
     fn fill_zero(&self) -> PyResult<()> {
         self.fill(0.0)
     }
 
-    /// `True` when a value is NaN.
+    /// NaN を含むか
+    ///
+    /// Returns:
+    ///     bool: NaN があれば True
     fn isnan(&self) -> PyResult<bool> {
         Ok(self.to_list()?.iter().any(|v| v.is_nan()))
     }
 
+    /// 最小値
+    ///
+    /// Returns:
+    ///     float: 最小値
     fn min(&self) -> PyResult<f64> {
         Ok(self.to_list()?.into_iter().fold(f64::INFINITY, f64::min))
     }
 
+    /// 最大値
+    ///
+    /// Returns:
+    ///     float: 最大値
     fn max(&self) -> PyResult<f64> {
         Ok(self
             .to_list()?
@@ -841,8 +1151,17 @@ impl PyFrameBuffer {
             .fold(f64::NEG_INFINITY, f64::max))
     }
 
-    /// BinaryBrain4 `quantize`: a new buffer of `bits`-bit signed steps of
-    /// `scale` (default `1 / 2^(bits-1)`).
+    /// 量子化
+    ///
+    /// `bits` ビットの符号付き整数の刻み `scale` に量子化した、新しいフレームバッファを返す。
+    ///
+    /// Args:
+    ///     bits (int): ビット数
+    ///     scale (float): 刻み（0 なら `1 / 2^(bits-1)`）
+    ///     offset (int): オフセット
+    ///
+    /// Returns:
+    ///     FrameBuffer: 量子化したフレームバッファ
     #[pyo3(signature = (bits, scale=0.0, offset=0))]
     fn quantize(&self, bits: i32, scale: f64, offset: i32) -> PyResult<Self> {
         let mut values = self.to_list()?;
@@ -865,14 +1184,22 @@ impl PyFrameBuffer {
         })
     }
 
-    /// Serializes the buffer in BinaryBrain4's object format.
+    /// バイトデータにシリアライズ（BinaryBrain4 と同じ形式）
+    ///
+    /// Returns:
+    ///     bytes: シリアライズしたデータ
     fn dumps<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
         let data = compat::dump_frame_buffer(&self.inner).map_err(convert_error)?;
         Ok(pyo3::types::PyBytes::new(py, &data))
     }
 
-    /// Replaces the buffer by data written by `dumps` and returns the bytes
-    /// that follow it.
+    /// バイトデータからロード
+    ///
+    /// Args:
+    ///     data (bytes): シリアライズしたデータ
+    ///
+    /// Returns:
+    ///     bytes: 読み込んだオブジェクトの後に続くデータ
     fn loads<'py>(
         &mut self,
         py: Python<'py>,
@@ -884,20 +1211,36 @@ impl PyFrameBuffer {
         Ok(pyo3::types::PyBytes::new(py, &data[used..]))
     }
 
+    /// ファイルに保存
+    ///
+    /// Args:
+    ///     filename (str): ファイル名
     fn dump(&self, py: Python<'_>, filename: std::path::PathBuf) -> PyResult<()> {
         write_file(&filename, self.dumps(py)?.as_bytes())
     }
 
+    /// ファイルからロード
+    ///
+    /// Args:
+    ///     filename (str): ファイル名
     fn load(&mut self, py: Python<'_>, filename: std::path::PathBuf) -> PyResult<()> {
         let data = read_file(&filename)?;
         warn_trailing(&self.loads(py, &data)?);
         Ok(())
     }
 
+    /// オブジェクト名の取得
+    ///
+    /// Returns:
+    ///     str: `'FrameBuffer'`
     fn get_object_name(&self) -> &'static str {
         "FrameBuffer"
     }
 
+    /// NumPy の配列の値を書き込む。
+    ///
+    /// Args:
+    ///     array (numpy.ndarray): `(フレーム数, *node_shape)` の配列
     fn copy_from_numpy(&self, array: &Bound<'_, PyAny>) -> PyResult<()> {
         let shape = array.getattr("shape")?.extract::<Vec<usize>>()?;
         if shape.len() < 2 {
@@ -924,19 +1267,23 @@ impl PyFrameBuffer {
     }
 }
 
-/// Base class of the loss functions (BinaryBrain4 `LossFunction`), for
-/// `isinstance`.
+/// 損失関数の基底クラス
+///
+/// `isinstance(loss, bb.LossFunction)` の判定に使う。
 #[pyclass(module = "binarybrain5", name = "LossFunction", subclass)]
 pub struct PyLossFunction;
 
-/// Base class of the metrics (BinaryBrain4 `Metrics`), for `isinstance`.
+/// 評価関数の基底クラス
+///
+/// `isinstance(metrics, bb.Metrics)` の判定に使う。
 #[pyclass(module = "binarybrain5", name = "Metrics", subclass)]
 pub struct PyMetrics;
 
 /// BinaryBrain4 loss classes: `clear()`, `get()` and
 /// `calculate(y, t, mini_batch_size=None) -> dy`.
 macro_rules! py_loss {
-    ($py:ident, $name:literal, $ty:ty, |$args:ident| $new:expr, ($($sig:tt)*), ($($param:ident: $pty:ty),*)) => {
+    ($py:ident, $name:literal, $doc:literal, $ty:ty, |$args:ident| $new:expr, ($($sig:tt)*), ($($param:ident: $pty:ty),*)) => {
+        #[doc = $doc]
         #[pyclass(module = "binarybrain5", name = $name, extends = PyLossFunction)]
         pub struct $py {
             inner: $ty,
@@ -950,20 +1297,38 @@ macro_rules! py_loss {
                 let $args = ($($param),*);
                 Ok(PyClassInitializer::from(PyLossFunction).add_subclass(Self { inner: $new }))
             }
-            /// BinaryBrain4 object format (no data besides the name).
+            /// バイトデータにシリアライズ（BinaryBrain4 と同じ形式。名前だけを持つ）
+            ///
+            /// Returns:
+            ///     bytes: シリアライズしたデータ
             fn dumps<'py>(&self, py: Python<'py>) -> Bound<'py, pyo3::types::PyBytes> {
                 pyo3::types::PyBytes::new(py, &stateless_dump(&self.get_object_name()))
             }
 
+            /// バイトデータからロード
+            ///
+            /// Args:
+            ///     data (bytes): シリアライズしたデータ
+            ///
+            /// Returns:
+            ///     bytes: 読み込んだオブジェクトの後に続くデータ
             fn loads<'py>(&self, py: Python<'py>, data: &[u8]) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
                 let used = stateless_load(&self.get_object_name(), data)?;
                 Ok(pyo3::types::PyBytes::new(py, &data[used..]))
             }
 
+            /// ファイルに保存
+            ///
+            /// Args:
+            ///     filename (str): ファイル名
             fn dump(&self, filename: std::path::PathBuf) -> PyResult<()> {
                 write_file(&filename, &stateless_dump(&self.get_object_name()))
             }
 
+            /// ファイルからロード
+            ///
+            /// Args:
+            ///     filename (str): ファイル名
             fn load(&self, filename: std::path::PathBuf) -> PyResult<()> {
                 let data = read_file(&filename)?;
                 if stateless_load(&self.get_object_name(), &data)? != data.len() {
@@ -972,16 +1337,39 @@ macro_rules! py_loss {
                 Ok(())
             }
 
+            /// オブジェクト名の取得
+            ///
+            /// Returns:
+            ///     str: オブジェクト名
             fn get_object_name(&self) -> String {
                 format!("{}_fp32", $name)
             }
 
+            /// 累積した損失を 0 に戻す。
             fn clear(&mut self) {
                 self.inner.clear();
             }
+            /// 損失の取得
+            ///
+            /// 前回の `clear()` 以降に `calculate` した損失の平均を返す。
+            ///
+            /// Returns:
+            ///     float: 損失
             fn get(&self) -> f64 {
                 self.inner.get()
             }
+            /// 損失の計算
+            ///
+            /// 損失を累積し、`y` に対する勾配を返す。
+            ///
+            /// Args:
+            ///     y (FrameBuffer): ネットの出力
+            ///     target (FrameBuffer): 教師データ
+            ///     mini_batch_size (int): 勾配を割る数（BinaryBrain5 の拡張。ミニバッチを複数回に
+            ///         分けて計算するときに使う。省略すると BinaryBrain4 と同じ）
+            ///
+            /// Returns:
+            ///     FrameBuffer: `y` に対する勾配（`backward` に渡す）
             #[pyo3(signature = (y, target, mini_batch_size=None))]
             fn calculate(
                 &mut self,
@@ -1003,7 +1391,8 @@ macro_rules! py_loss {
 /// BinaryBrain4 metrics classes: `clear()`, `get()`, `calculate(y, t)` and
 /// `get_metrics_string()`.
 macro_rules! py_metrics {
-    ($py:ident, $name:literal, $ty:ty, $string:literal) => {
+    ($py:ident, $name:literal, $doc:literal, $ty:ty, $string:literal) => {
+        #[doc = $doc]
         #[pyclass(module = "binarybrain5", name = $name, extends = PyMetrics)]
         pub struct $py {
             inner: $ty,
@@ -1018,11 +1407,21 @@ macro_rules! py_metrics {
                     inner: <$ty>::new(),
                 })
             }
-            /// BinaryBrain4 object format (no data besides the name).
+            /// バイトデータにシリアライズ（BinaryBrain4 と同じ形式。名前だけを持つ）
+            ///
+            /// Returns:
+            ///     bytes: シリアライズしたデータ
             fn dumps<'py>(&self, py: Python<'py>) -> Bound<'py, pyo3::types::PyBytes> {
                 pyo3::types::PyBytes::new(py, &stateless_dump(&self.get_object_name()))
             }
 
+            /// バイトデータからロード
+            ///
+            /// Args:
+            ///     data (bytes): シリアライズしたデータ
+            ///
+            /// Returns:
+            ///     bytes: 読み込んだオブジェクトの後に続くデータ
             fn loads<'py>(
                 &self,
                 py: Python<'py>,
@@ -1032,10 +1431,18 @@ macro_rules! py_metrics {
                 Ok(pyo3::types::PyBytes::new(py, &data[used..]))
             }
 
+            /// ファイルに保存
+            ///
+            /// Args:
+            ///     filename (str): ファイル名
             fn dump(&self, filename: std::path::PathBuf) -> PyResult<()> {
                 write_file(&filename, &stateless_dump(&self.get_object_name()))
             }
 
+            /// ファイルからロード
+            ///
+            /// Args:
+            ///     filename (str): ファイル名
             fn load(&self, filename: std::path::PathBuf) -> PyResult<()> {
                 let data = read_file(&filename)?;
                 if stateless_load(&self.get_object_name(), &data)? != data.len() {
@@ -1044,21 +1451,41 @@ macro_rules! py_metrics {
                 Ok(())
             }
 
+            /// オブジェクト名の取得
+            ///
+            /// Returns:
+            ///     str: オブジェクト名
             fn get_object_name(&self) -> String {
                 format!("{}_fp32", $name)
             }
 
+            /// 累積した評価値を 0 に戻す。
             fn clear(&mut self) {
                 self.inner.clear();
             }
+            /// 評価値の取得
+            ///
+            /// 前回の `clear()` 以降に `calculate` した評価値を返す。
+            ///
+            /// Returns:
+            ///     float: 評価値
             fn get(&self) -> f64 {
                 self.inner.get()
             }
+            /// 評価値の計算（累積する）
+            ///
+            /// Args:
+            ///     y (FrameBuffer): ネットの出力
+            ///     target (FrameBuffer): 教師データ
             fn calculate(&mut self, y: &PyFrameBuffer, target: &PyFrameBuffer) -> PyResult<()> {
                 self.inner
                     .calculate(&y.inner, &target.inner)
                     .map_err(convert_error)
             }
+            /// 評価値の名前の取得
+            ///
+            /// Returns:
+            ///     str: `'accuracy'` か `'MSE'`
             fn get_metrics_string(&self) -> &'static str {
                 $string
             }
@@ -1069,6 +1496,7 @@ macro_rules! py_metrics {
 py_loss!(
     PyLossSoftmaxCrossEntropy,
     "LossSoftmaxCrossEntropy",
+    "Softmax Cross Entropy\n\nSoftmax と Cross Entropy をまとめた損失。クラス分類の出力に使う。ノードのシェイプの先頭（チャネル）方向に、画素ごとに Softmax をとる（1 次元のシェイプなら 1 画素）。\n\n勾配は `(t_max·softmax(y) - t) / t_sum`（`t_max` は画素ごとの `t` の和、`t_sum` は呼び出し全体の `t` の和で、one-hot ならフレーム数）。\n\nArgs:\n    dtype (DType): 型（`DType.FP32` のみ）",
     LossSoftmaxCrossEntropy,
     |_a| LossSoftmaxCrossEntropy::new(),
     (dtype = None),
@@ -1077,6 +1505,7 @@ py_loss!(
 py_loss!(
     PyLossMeanSquaredError,
     "LossMeanSquaredError",
+    "平均二乗誤差\n\n損失は、フレームごとの `Σ(y - t)² / ノード数` の平均。勾配は `2(y - t) / (ノード数·ミニバッチの大きさ)`。`reduction='sum'` では、損失は単純な和、勾配は `2(y - t)`。\n\nArgs:\n    reduction (str): `'mean'`（既定）か `'sum'`\n    dtype (DType): 型（`DType.FP32` のみ）",
     LossMeanSquaredError,
     |a| LossMeanSquaredError::with_reduction(a.0),
     (reduction = "mean", dtype = None),
@@ -1085,6 +1514,7 @@ py_loss!(
 py_loss!(
     PyLossSigmoidCrossEntropy,
     "LossSigmoidCrossEntropy",
+    "Sigmoid Cross Entropy\n\nSigmoid と 2 値の Cross Entropy をまとめた損失。各ノードを独立した 2 値分類として扱う。損失は全要素の平均。\n\nArgs:\n    dtype (DType): 型（`DType.FP32` のみ）",
     LossSigmoidCrossEntropy,
     |_a| LossSigmoidCrossEntropy::new(),
     (dtype = None),
@@ -1093,6 +1523,7 @@ py_loss!(
 py_loss!(
     PyLossCrossEntropy,
     "LossCrossEntropy",
+    "Cross Entropy\n\n確率の `y`（`Softmax` の出力など）に対する損失 `-Σ t·log(y)` のフレームの平均。勾配は `-t / y / ミニバッチの大きさ`。`t <= 0` のノードは計算しない。\n\nArgs:\n    dtype (DType): 型（`DType.FP32` のみ）",
     LossCrossEntropy,
     |_a| LossCrossEntropy::new(),
     (dtype = None),
@@ -1101,6 +1532,7 @@ py_loss!(
 py_loss!(
     PyLossBinaryCrossEntropy,
     "LossBinaryCrossEntropy",
+    "Binary Cross Entropy\n\n確率の `y`（`Sigmoid` の出力など）と 2 値の `t`（`t > 0` を 1 とする）に対する損失。`-log(y)` か `-log(1 - y)` をノードについて足し、フレームで平均する。\n\nArgs:\n    dtype (DType): 型（`DType.FP32` のみ）",
     LossBinaryCrossEntropy,
     |_a| LossBinaryCrossEntropy::new(),
     (dtype = None),
@@ -1109,18 +1541,21 @@ py_loss!(
 py_metrics!(
     PyMetricsCategoricalAccuracy,
     "MetricsCategoricalAccuracy",
+    "分類の正解率\n\n画素ごとに、ノードのシェイプの先頭（チャネル）方向で `y` が最大の（最初の）チャネルの `t` が正なら正解とした割合。`t` が正のチャネルがない画素は数えない。1 次元のシェイプなら 1 フレームが 1 画素。\n\nArgs:\n    dtype (DType): 型（`DType.FP32` のみ）",
     MetricsCategoricalAccuracy,
     "accuracy"
 );
 py_metrics!(
     PyMetricsBinaryCategoricalAccuracy,
     "MetricsBinaryCategoricalAccuracy",
+    "2 値分類の正解率\n\n各ノードを 2 値分類として、`t > 0` で `y > 0.5`、または `t == 0` で `y <= 0.5` のときを正解とした割合。\n\nArgs:\n    dtype (DType): 型（`DType.FP32` のみ）",
     MetricsBinaryCategoricalAccuracy,
     "accuracy"
 );
 py_metrics!(
     PyMetricsMeanSquaredError,
     "MetricsMeanSquaredError",
+    "平均二乗誤差\n\nフレームごとの `Σ(t - y)² / ノード数` の平均（小さいほどよい）。\n\nArgs:\n    dtype (DType): 型（`DType.FP32` のみ）",
     MetricsMeanSquaredError,
     "MSE"
 );
