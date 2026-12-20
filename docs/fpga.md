@@ -30,27 +30,23 @@ bb.load_networks("./runs/lut_simple", net)       # 最新を読む
 ### BinaryBrain4 との互換性
 
 - BinaryBrain4 で保存したファイルを BinaryBrain5 で読める。逆も同じ。
-- 対応する層は次の通り。いずれも、BinaryBrain4 のオブジェクトを読み込んで
-  書き戻すと、元とバイト単位で同じになることを確認した。
-  - `DifferentiableLut`（N=2〜6）、`AverageLut`、`BinaryLut`、`RealToBinary`、
-    `BinaryToReal`
-  - `BatchNormalization`、`Binarize`、`HardTanh`、`ReLU`、`Sigmoid`、`Softmax`
-  - `DenseAffine`、`MaxPooling`、`Convolution2d`、`Sequential`
-  - `AveragePooling`、`UpSampling`、`Reshape`
+- BinaryBrain5 のすべての層が対応している。BinaryBrain4 のオブジェクトを
+  読み込んで書き戻すと、元とバイト単位で同じになることを確認した
+  （層ごとの状況は[互換性](compatibility.md)）。
 - オブジェクト名の型（`DifferentiableLut6_bit_fp32` と
   `DifferentiableLut6_fp32_fp32` など）は、`bin_dtype` / `fw_dtype` の指定で
   決まる。読み込み時はどちらの型の名前も受け付ける。
 - 型の違いで計算結果は変わらない（F32 の 0/1 と BIT は同じ値になる）。
 - `Sequential` と `Convolution2d` は、BinaryBrain4 の Python 版の形式で読み書き
   する。
-- BinaryBrain4 の `Binarize` の形式には `binary_low` / `binary_high` が含まれ
-  ない（[binarybrain4-issues.md](binarybrain4-issues.md) の 2）。互換性を保つため
-  BinaryBrain5 も保存しない。`bit` 型の名前（0/1 出力）だけは保存される。
+- `Binarize` 系の層（ReLU、Sigmoid、HardTanh を含む）は、BinaryBrain4 の
+  不具合（[binarybrain4-issues.md](binarybrain4-issues.md) の 2）を直した
+  バージョン 2 の形式で `binary_low` / `binary_high` も保存する。バージョン 1 の
+  データも読める。
 - 次は未対応。
   - `write_layers=True`（層ごとのファイル）
   - `.bin` / `.pickle` 形式
   - `RealToBinary` の値生成器（`framewise` を含む）
-  - `BinaryToReal` の深さ方向積分
 
 ### 確認した結果
 

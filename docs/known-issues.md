@@ -1,8 +1,7 @@
 # BinaryBrain5 既知の制約
 
-- BinaryBrain4 の全モデル層はまだ移植されていない（`BinaryDenseAffine`、
-  `DenseAffineQuantize`、`MaxLut` などと、MicroMlp など C++ 版のみの層。
-  [compatibility.md](compatibility.md)）。
+- MicroMlp など、BinaryBrain4 の C++ 版にしかない層は移植していない
+  （[compatibility.md](compatibility.md)）。
 - Sigmoid、Softmax、AveragePooling は CPU 実装のみ。
 - BIT 型（`bin_dtype=BIT`）の LUT 層は、GPU では BIT のまま計算する。CPU では
   F32 に展開して計算するため、速度は F32 と変わらない。
@@ -11,7 +10,6 @@
   未対応（[fpga.md](fpga.md)）。
 - 実 CUDA デバイスでの全演算の数値一致試験は未完了。
 - Python API はクラス名と主な引数を BinaryBrain4 に合わせているが、完全互換ではない（[compatibility.md](compatibility.md)）。
-- `examples/framebuffer.ipynb` は既存の未追跡ファイルであり、構成変更では編集しない。
 - GPU で DenseAffine を使うには cuBLAS（`libcublas.so.13`）が必要。
   `pip install binarybrain5[cuda]` で入る pip の `nvidia-cublas`、CUDA Toolkit、
   `BB5_CUBLAS_PATH` のどれかで見つからない場合、DenseAffine だけ CPU で計算する
