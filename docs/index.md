@@ -27,6 +27,13 @@ rust-api
 ```
 
 ```{toctree}
+:maxdepth: 2
+:caption: API リファレンス
+
+api/index
+```
+
+```{toctree}
 :maxdepth: 1
 :caption: 開発情報
 

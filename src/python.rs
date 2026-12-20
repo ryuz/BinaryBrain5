@@ -65,12 +65,12 @@ fn values_to_numpy<'py>(
     Ok(array.call_method1("reshape", (shape,))?)
 }
 
-#[pyclass(name = "Tensor")]
+#[pyclass(module = "binarybrain5", name = "Tensor")]
 pub struct PyTensor {
     inner: Tensor,
 }
 
-#[pyclass(name = "MnistDataset")]
+#[pyclass(module = "binarybrain5", name = "MnistDataset")]
 pub struct PyMnistDataset {
     inner: MnistDataset,
 }
@@ -498,7 +498,7 @@ fn warn_trailing(rest: &Bound<'_, pyo3::types::PyBytes>) {
     }
 }
 
-#[pyclass(name = "FrameBuffer")]
+#[pyclass(module = "binarybrain5", name = "FrameBuffer")]
 pub struct PyFrameBuffer {
     inner: FrameBuffer,
 }
@@ -926,18 +926,18 @@ impl PyFrameBuffer {
 
 /// Base class of the loss functions (BinaryBrain4 `LossFunction`), for
 /// `isinstance`.
-#[pyclass(name = "LossFunction", subclass)]
+#[pyclass(module = "binarybrain5", name = "LossFunction", subclass)]
 pub struct PyLossFunction;
 
 /// Base class of the metrics (BinaryBrain4 `Metrics`), for `isinstance`.
-#[pyclass(name = "Metrics", subclass)]
+#[pyclass(module = "binarybrain5", name = "Metrics", subclass)]
 pub struct PyMetrics;
 
 /// BinaryBrain4 loss classes: `clear()`, `get()` and
 /// `calculate(y, t, mini_batch_size=None) -> dy`.
 macro_rules! py_loss {
     ($py:ident, $name:literal, $ty:ty, |$args:ident| $new:expr, ($($sig:tt)*), ($($param:ident: $pty:ty),*)) => {
-        #[pyclass(name = $name, extends = PyLossFunction)]
+        #[pyclass(module = "binarybrain5", name = $name, extends = PyLossFunction)]
         pub struct $py {
             inner: $ty,
         }
@@ -1004,7 +1004,7 @@ macro_rules! py_loss {
 /// `get_metrics_string()`.
 macro_rules! py_metrics {
     ($py:ident, $name:literal, $ty:ty, $string:literal) => {
-        #[pyclass(name = $name, extends = PyMetrics)]
+        #[pyclass(module = "binarybrain5", name = $name, extends = PyMetrics)]
         pub struct $py {
             inner: $ty,
         }

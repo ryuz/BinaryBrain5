@@ -398,7 +398,7 @@ fn single_item<T>(items: Vec<T>, what: &str) -> PyResult<T> {
     }
 }
 
-#[pyclass(name = "DifferentiableLut")]
+#[pyclass(module = "binarybrain5", name = "DifferentiableLut")]
 pub struct PyDifferentiableLut {
     inner: Shared<DifferentiableLut>,
 }
@@ -603,7 +603,7 @@ layer_methods!(PyDifferentiableLut {
     }
 });
 
-#[pyclass(name = "AverageLut")]
+#[pyclass(module = "binarybrain5", name = "AverageLut")]
 pub struct PyAverageLut {
     inner: Shared<AverageLut>,
 }
@@ -718,7 +718,7 @@ layer_methods!(PyAverageLut {
     }
 });
 
-#[pyclass(name = "MaxLut")]
+#[pyclass(module = "binarybrain5", name = "MaxLut")]
 pub struct PyMaxLut {
     inner: Shared<MaxLut>,
 }
@@ -834,7 +834,7 @@ layer_methods!(PyMaxLut {
     }
 });
 
-#[pyclass(name = "ConvolutionIm2Col")]
+#[pyclass(module = "binarybrain5", name = "ConvolutionIm2Col")]
 pub struct PyConvolutionIm2Col {
     inner: Shared<ConvolutionIm2Col>,
 }
@@ -904,7 +904,7 @@ layer_methods!(PyConvolutionIm2Col {
     }
 });
 
-#[pyclass(name = "ConvolutionCol2Im")]
+#[pyclass(module = "binarybrain5", name = "ConvolutionCol2Im")]
 pub struct PyConvolutionCol2Im {
     inner: Shared<ConvolutionCol2Im>,
 }
@@ -939,7 +939,7 @@ layer_methods!(PyConvolutionCol2Im {
     }
 });
 
-#[pyclass(name = "MaxPooling")]
+#[pyclass(module = "binarybrain5", name = "MaxPooling")]
 pub struct PyMaxPooling {
     inner: Shared<MaxPooling>,
 }
@@ -968,7 +968,7 @@ layer_methods!(PyMaxPooling {
     }
 });
 
-#[pyclass(name = "StochasticMaxPooling")]
+#[pyclass(module = "binarybrain5", name = "StochasticMaxPooling")]
 pub struct PyStochasticMaxPooling {
     inner: Shared<StochasticMaxPooling>,
 }
@@ -997,7 +997,7 @@ layer_methods!(PyStochasticMaxPooling {
     }
 });
 
-#[pyclass(name = "Reduce")]
+#[pyclass(module = "binarybrain5", name = "Reduce")]
 pub struct PyReduce {
     inner: Shared<Reduce>,
 }
@@ -1028,7 +1028,7 @@ layer_methods!(PyReduce {
     }
 });
 
-#[pyclass(name = "DepthwiseDenseAffineQuantize")]
+#[pyclass(module = "binarybrain5", name = "DepthwiseDenseAffineQuantize")]
 pub struct PyDepthwiseDenseAffineQuantize {
     inner: Shared<DepthwiseDenseAffineQuantize>,
 }
@@ -1170,7 +1170,7 @@ layer_methods!(PyDepthwiseDenseAffineQuantize {
     }
 });
 
-#[pyclass(name = "DepthwiseDenseAffine")]
+#[pyclass(module = "binarybrain5", name = "DepthwiseDenseAffine")]
 pub struct PyDepthwiseDenseAffine {
     inner: Shared<DepthwiseDenseAffineQuantize>,
 }
@@ -1261,7 +1261,7 @@ layer_methods!(PyDepthwiseDenseAffine {
     }
 });
 
-#[pyclass(name = "RealToBinary")]
+#[pyclass(module = "binarybrain5", name = "RealToBinary")]
 pub struct PyRealToBinary {
     inner: Shared<RealToBinary>,
 }
@@ -1313,7 +1313,7 @@ layer_methods!(PyRealToBinary {
     }
 });
 
-#[pyclass(name = "BinaryToReal")]
+#[pyclass(module = "binarybrain5", name = "BinaryToReal")]
 pub struct PyBinaryToReal {
     inner: Shared<BinaryToReal>,
 }
@@ -1359,7 +1359,7 @@ layer_methods!(PyBinaryToReal {
     }
 });
 
-#[pyclass(name = "Convolution2d")]
+#[pyclass(module = "binarybrain5", name = "Convolution2d")]
 pub struct PyConvolution2d {
     inner: Shared<Convolution2d>,
     /// The Python sub-layer object (`get_sub_layer`).
@@ -1431,7 +1431,7 @@ layer_methods!(PyConvolution2d {
     }
 });
 
-#[pyclass(name = "Sequential", subclass)]
+#[pyclass(module = "binarybrain5", name = "Sequential", subclass)]
 pub struct PySequential {
     inner: Shared<Sequential>,
     /// The Python layer objects, for indexing (`net[1]`).
@@ -1735,7 +1735,7 @@ impl PySequential {
     }
 }
 
-#[pyclass(name = "Switcher")]
+#[pyclass(module = "binarybrain5", name = "Switcher")]
 pub struct PySwitcher {
     inner: Shared<Switcher>,
     /// The Python model objects by name.
@@ -1813,7 +1813,7 @@ layer_methods!(PySwitcher {
     }
 });
 
-#[pyclass(name = "BinaryLut")]
+#[pyclass(module = "binarybrain5", name = "BinaryLut")]
 pub struct PyBinaryLut {
     inner: Shared<BinaryLut>,
 }
@@ -1971,7 +1971,7 @@ layer_methods!(PyBinaryLut {
 // FP32 layers
 // ---------------------------------------------------------------------------
 
-#[pyclass(name = "DenseAffine")]
+#[pyclass(module = "binarybrain5", name = "DenseAffine")]
 pub struct PyDenseAffine {
     inner: Shared<DenseAffine>,
 }
@@ -2042,7 +2042,7 @@ layer_methods!(PyDenseAffine {
     }
 });
 
-#[pyclass(name = "DenseAffineQuantize")]
+#[pyclass(module = "binarybrain5", name = "DenseAffineQuantize")]
 pub struct PyDenseAffineQuantize {
     inner: Shared<DenseAffine>,
 }
@@ -2159,7 +2159,7 @@ layer_methods!(PyDenseAffineQuantize {
     }
 });
 
-#[pyclass(name = "BinaryDenseAffine")]
+#[pyclass(module = "binarybrain5", name = "BinaryDenseAffine")]
 pub struct PyBinaryDenseAffine {
     inner: Shared<BinaryDenseAffine>,
 }
@@ -2313,7 +2313,7 @@ layer_methods!(PyBinaryDenseAffine {
 
 macro_rules! simple_layer {
     ($py:ident, $name:literal, $rust:ident, $doc:literal) => {
-        #[pyclass(name = $name)]
+        #[pyclass(module = "binarybrain5", name = $name)]
         pub struct $py {
             inner: Shared<$rust>,
         }
@@ -2351,7 +2351,7 @@ macro_rules! simple_layer {
     };
 }
 
-#[pyclass(name = "ReLU")]
+#[pyclass(module = "binarybrain5", name = "ReLU")]
 pub struct PyReLU {
     inner: Shared<ReLU>,
 }
@@ -2385,7 +2385,7 @@ simple_layer!(
     "Softmax over the nodes of each frame."
 );
 
-#[pyclass(name = "AveragePooling")]
+#[pyclass(module = "binarybrain5", name = "AveragePooling")]
 pub struct PyAveragePooling {
     inner: Shared<AveragePooling2d>,
 }
@@ -2401,7 +2401,7 @@ layer_methods!(PyAveragePooling {
     }
 });
 
-#[pyclass(name = "UpSampling")]
+#[pyclass(module = "binarybrain5", name = "UpSampling")]
 pub struct PyUpSampling {
     inner: Shared<UpSampling>,
 }
@@ -2439,7 +2439,7 @@ layer_methods!(PyUpSampling {
     }
 });
 
-#[pyclass(name = "Dropout")]
+#[pyclass(module = "binarybrain5", name = "Dropout")]
 pub struct PyDropout {
     inner: Shared<Dropout>,
 }
@@ -2476,7 +2476,7 @@ layer_methods!(PyDropout {
     }
 });
 
-#[pyclass(name = "Shuffle")]
+#[pyclass(module = "binarybrain5", name = "Shuffle")]
 pub struct PyShuffle {
     inner: Shared<Shuffle>,
 }
@@ -2499,7 +2499,7 @@ layer_methods!(PyShuffle {
     }
 });
 
-#[pyclass(name = "BitEncode")]
+#[pyclass(module = "binarybrain5", name = "BitEncode")]
 pub struct PyBitEncode {
     inner: Shared<BitEncode>,
 }
@@ -2536,7 +2536,7 @@ layer_methods!(PyBitEncode {
     }
 });
 
-#[pyclass(name = "InsertBitError")]
+#[pyclass(module = "binarybrain5", name = "InsertBitError")]
 pub struct PyInsertBitError {
     inner: Shared<InsertBitError>,
 }
@@ -2573,7 +2573,7 @@ layer_methods!(PyInsertBitError {
     }
 });
 
-#[pyclass(name = "Concatenate")]
+#[pyclass(module = "binarybrain5", name = "Concatenate")]
 pub struct PyConcatenate {
     inner: Shared<Concatenate>,
 }
@@ -2661,7 +2661,7 @@ layer_methods!(@base PyConcatenate {
     }
 });
 
-#[pyclass(name = "Reshape")]
+#[pyclass(module = "binarybrain5", name = "Reshape")]
 pub struct PyReshape {
     inner: Shared<Reshape>,
 }
@@ -2677,7 +2677,7 @@ layer_methods!(PyReshape {
     }
 });
 
-#[pyclass(name = "BatchNormalization")]
+#[pyclass(module = "binarybrain5", name = "BatchNormalization")]
 pub struct PyBatchNormalization {
     inner: Shared<BatchNormalization>,
 }
@@ -2772,7 +2772,7 @@ layer_methods!(PyBatchNormalization {
     }
 });
 
-#[pyclass(name = "Binarize")]
+#[pyclass(module = "binarybrain5", name = "Binarize")]
 pub struct PyBinarize {
     inner: Shared<Binarize>,
 }
@@ -2823,7 +2823,7 @@ layer_methods!(PyBinarize {
     }
 });
 
-#[pyclass(name = "HardTanh")]
+#[pyclass(module = "binarybrain5", name = "HardTanh")]
 pub struct PyHardTanh {
     inner: Shared<HardTanh>,
 }
@@ -2866,7 +2866,7 @@ layer_methods!(PyHardTanh {
 // ---------------------------------------------------------------------------
 
 /// BinaryBrain4 `DType` constants (same values as `binarybrain.DType`).
-#[pyclass(name = "DType")]
+#[pyclass(module = "binarybrain5", name = "DType")]
 pub struct PyDType;
 
 #[pymethods]
@@ -2935,7 +2935,7 @@ fn real_dtype_arg(dtype: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
 }
 
 /// The parameters of a model (`get_parameters()` / `get_gradients()`).
-#[pyclass(name = "Variables")]
+#[pyclass(module = "binarybrain5", name = "Variables")]
 pub struct PyVariables {
     model: std::sync::Mutex<Option<Box<dyn Layer>>>,
 }
@@ -3043,7 +3043,7 @@ impl PyVariables {
 /// `set_learning_rate(lr)`.
 macro_rules! py_optimizer {
     ($py:ident, $name:literal, $ty:ty, ($($sig:tt)*), ($($param:ident: $pty:ty),*), $new:expr) => {
-        #[pyclass(name = $name, extends = PyOptimizer)]
+        #[pyclass(module = "binarybrain5", name = $name, extends = PyOptimizer)]
         pub struct $py {
             inner: $ty,
             model: Option<std::sync::Mutex<Box<dyn Layer>>>,
@@ -3162,7 +3162,7 @@ macro_rules! py_optimizer {
 }
 
 /// Base class of the optimizers (BinaryBrain4 `Optimizer`), for `isinstance`.
-#[pyclass(name = "Optimizer", subclass)]
+#[pyclass(module = "binarybrain5", name = "Optimizer", subclass)]
 pub struct PyOptimizer;
 
 py_optimizer!(
@@ -3260,10 +3260,13 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         .getattr("HELPER_FUNCTIONS")?
         .extract::<Vec<String>>()?
     {
-        module.add(name.as_str(), helpers.getattr(name.as_str())?)?;
+        let function = helpers.getattr(name.as_str())?;
+        function.setattr("__module__", "binarybrain5")?;
+        module.add(name.as_str(), function)?;
     }
     let classes = helpers.call_method1("make_classes", (module,))?;
     for (name, class) in classes.cast::<PyDict>()?.iter() {
+        class.setattr("__module__", "binarybrain5")?;
         module.add(name.extract::<String>()?, class)?;
     }
     module.add_function(wrap_pyfunction!(get_latest_path, module)?)?;
