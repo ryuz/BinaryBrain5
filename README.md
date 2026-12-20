@@ -326,6 +326,10 @@ python $D/run_sim.py --simulator verilator
 
 ## ドキュメント
 
+ドキュメントは <https://ryuz.github.io/BinaryBrain5/> で読めます（ソースは `docs/`）。
+LUT-Network の理論は「[はじめに](https://ryuz.github.io/BinaryBrain5/introduction.html)」に、
+もう少し詳しく書いています。
+
 | ドキュメント | 内容 |
 |---|---|
 | [docs/layers.md](docs/layers.md) | 層の一覧と仕様 |
