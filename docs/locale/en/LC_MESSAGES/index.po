@@ -1,0 +1,39 @@
+# English translation of the BinaryBrain5 documentation.
+# Copyright (C) 2018-2026, Ryuji Fuchikami
+# This file is distributed under the same license as the BinaryBrain5 package.
+msgid ""
+msgstr ""
+"Project-Id-Version: BinaryBrain5 0.1.0\n"
+"Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
+"POT-Creation-Date: 2026-12-20 19:33+0900\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language: en\n"
+"Language-Team: English\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+msgid "はじめに"
+msgstr "Getting started"
+
+msgid "ユーザーガイド"
+msgstr "User guide"
+
+msgid "API リファレンス"
+msgstr "API reference"
+
+msgid "開発情報"
+msgstr "Development"
+
+msgid "BinaryBrain5"
+msgstr "BinaryBrain5"
+
+msgid "BinaryBrain は、FPGA の LUT（Look-up Table）を直接学習させる LUT-Network の ためのディープラーニング用プラットフォームです。BinaryBrain5 は [BinaryBrain Version 4](https://github.com/ryuz/BinaryBrain) を Rust で作り直したもので、 Python から利用できます。"
+msgstr "BinaryBrain is a deep learning platform for LUT-Networks, which train the LUTs (look-up tables) of FPGAs directly. BinaryBrain5 is a rewrite of [BinaryBrain Version 4](https://github.com/ryuz/BinaryBrain) in Rust and is used from Python."
+
+msgid "ソースコード: <https://github.com/ryuz/BinaryBrain5>"
+msgstr "Source code: <https://github.com/ryuz/BinaryBrain5>"
+

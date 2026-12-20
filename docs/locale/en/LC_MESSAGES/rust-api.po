@@ -1,0 +1,48 @@
+# English translation of the BinaryBrain5 documentation.
+# Copyright (C) 2018-2026, Ryuji Fuchikami
+# This file is distributed under the same license as the BinaryBrain5 package.
+msgid ""
+msgstr ""
+"Project-Id-Version: BinaryBrain5 0.1.0\n"
+"Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
+"POT-Creation-Date: 2026-12-20 19:33+0900\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language: en\n"
+"Language-Team: English\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+msgid "BinaryBrain5 Rust API"
+msgstr "BinaryBrain5 Rust API"
+
+msgid "CPU native"
+msgstr "CPU native"
+
+msgid "crate の主要な公開型は `Memory`、`Tensor`、`FrameBuffer`、`DType`、層 （`Layer` と各層）、損失、評価、`OptimizerAdam` である。Python は必要なく、`native_tensor` と `native_lut` は Rust だけで実行できる。"
+msgstr "The main public types of the crate are `Memory`, `Tensor`, `FrameBuffer`, `DType`, the layers (`Layer` and each layer), the losses, the metrics and `OptimizerAdam`. Python is not required: `native_tensor` and `native_lut` run in Rust alone."
+
+msgid "層は BinaryBrain4 と同じ `Layer` トレイト（`set_input_shape`、 `forward(x, train)`、`backward(dy)`、`visit_parameters`）を実装する。 `Sequential` に並べると forward は順に、backward は逆順に実行される。"
+msgstr "The layers implement the `Layer` trait of BinaryBrain4 (`set_input_shape`, `forward(x, train)`, `backward(dy)`, `visit_parameters`). In a `Sequential`, forward runs in order and backward in reverse order."
+
+msgid "詳細は [layers.md](layers.md)。CUDA で学習した `DenseAffine` では、 デバイス側のパラメータが正となる。`weights()`・`bias()`・`gradients()` は デバイスから読み戻した値を返す。"
+msgstr "See [layers.md](layers.md) for details. For a `DenseAffine` trained on CUDA, the parameters on the device are authoritative: `weights()`, `bias()` and `gradients()` return the values read back from the device."
+
+msgid "保存・読み込みと Verilog 出力（[fpga.md](fpga.md)）:"
+msgstr "Saving, loading and Verilog output ([fpga.md](fpga.md)):"
+
+msgid "蒸留などでモデルを差し替えるときは `Switcher` を使う。コマンドは `send_command` で下位の層へ伝わる。"
+msgstr "To swap models, for distillation for example, use `Switcher`. Commands reach the inner layers through `send_command`."
+
+msgid "MNIST の IDX ファイルは `MnistDataset::from_idx`、gzip 圧縮版は `MnistDataset::from_gzip_idx` で読み込める。 画像は `f32` の `[0, 1]` に正規化され、`batch` は FrameBuffer とラベルを返す。"
+msgstr "MNIST IDX files are read with `MnistDataset::from_idx`, and the gzip-compressed ones with `MnistDataset::from_gzip_idx`. The images are normalized to `f32` in `[0, 1]`, and `batch` returns a FrameBuffer and the labels."
+
+msgid "CUDA"
+msgstr "CUDA"
+
+msgid "CUDA が利用可能な環境では `--features cuda` を指定する。CUDA の有無は `Memory::is_device_available` と Tensor/FrameBuffer の device API で確認し、 利用できない場合は `MemoryError` として扱う。"
+msgstr "Where CUDA is available, specify `--features cuda`. Check for CUDA with `Memory::is_device_available` and the device API of Tensor/FrameBuffer; when it is not available, the error is a `MemoryError`."
+

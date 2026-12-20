@@ -1,0 +1,501 @@
+# English translation of the BinaryBrain5 documentation.
+# Copyright (C) 2018-2026, Ryuji Fuchikami
+# This file is distributed under the same license as the BinaryBrain5 package.
+msgid ""
+msgstr ""
+"Project-Id-Version: BinaryBrain5 0.1.0\n"
+"Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
+"POT-Creation-Date: 2026-12-20 19:39+0900\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language: en\n"
+"Language-Team: English\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+msgid "BinaryBrain4 の不具合・不整合"
+msgstr "Bugs and inconsistencies of BinaryBrain4"
+
+msgid "BinaryBrain5 への移植中に見つけた BinaryBrain4（4.3.2）の不具合と、型や実装による 動作の不整合をまとめる。各項目の最後に BinaryBrain5 の扱いを書く。"
+msgstr "This page summarizes the bugs of BinaryBrain4 (4.3.2) found while porting it to BinaryBrain5, and the inconsistencies of behavior between types and implementations. Each item ends with how BinaryBrain5 handles it."
+
+msgid "「確認済み」は、BinaryBrain4 を実行して現象を再現したもの。"
+msgstr "\"Confirmed\" means that the behavior was reproduced by running BinaryBrain4."
+
+msgid "BinaryBrain4 リポジトリのブランチ `fix/b5-found-issues` で、1・3・4・8・10・12・13・ 15・16・17・19・20・21・22・23・24・25・26・28・29・30・31・32・33・34・35・36・37・38・ 39・40・2・27・5・6・7・9・11・41 を修正した（1 件 1 コミット）。修正後の BinaryBrain4 で各現象が解消することを確認済み。 14・18・42 はまだ修正していない。20・21 の修正後は、`MnistStochasticLutCnn` を 同じ初期値から学習すると BinaryBrain4（GPU）と BinaryBrain5 の経過が一致する。"
+msgstr "On the branch `fix/b5-found-issues` of the BinaryBrain4 repository, items 1, 3, 4, 8, 10, 12, 13, 15, 16, 17, 19, 20, 21, 22, 23, 24, 25, 26, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 2, 27, 5, 6, 7, 9, 11 and 41 were fixed (one commit each), and each problem was confirmed to be gone in the fixed BinaryBrain4. Items 14, 18 and 42 are not fixed yet. After the fixes of 20 and 21, training `MnistStochasticLutCnn` from the same initial values gives the same progress in BinaryBrain4 (GPU) and BinaryBrain5."
+
+msgid "不具合"
+msgstr "Bugs"
+
+msgid "1. `BatchNormalization`: フレーム数 1 で `running_var` が NaN になる（確認済み）"
+msgstr "1\\. `BatchNormalization`: `running_var` becomes NaN with a single frame (confirmed)"
+
+msgid "不偏分散を `(Σx² − mean²·F) / (F − 1)` で計算するため、`F = 1` では `0 / 0` になる。"
+msgstr "The unbiased variance is computed as `(Σx² − mean²·F) / (F − 1)`, which is `0 / 0` for `F = 1`."
+
+msgid "CUDA（`kernal_fp32_BatchNormalization_ForwardTraining`）では `reciprocal1 = 1/(F−1)` が inf になる。"
+msgstr "In CUDA (`kernal_fp32_BatchNormalization_ForwardTraining`), `reciprocal1 = 1/(F−1)` becomes inf."
+
+msgid "host 版では 0 除算になる。"
+msgstr "In the host version, it is a division by zero."
+
+msgid "その後の推論出力はすべて NaN になる。"
+msgstr "All later inference outputs become NaN."
+
+msgid "BinaryBrain5 は `F = 1` のとき標本分散（分母 `F`）を使う。"
+msgstr "BinaryBrain5 uses the sample variance (denominator `F`) when `F = 1`."
+
+msgid "2. `Binarize`: 保存・読み込みで `binary_low` / `binary_high` が失われる（確認済み）"
+msgstr "2\\. `Binarize`: `binary_low` / `binary_high` are lost by saving and loading (confirmed)"
+
+msgid "`DumpObjectData` / `LoadObjectData` は `binary_th`・`hardtanh_min`・`hardtanh_max` だけを保存する。`binary_low=0, binary_high=1` で作った層を `dump_bytes` → `load_bytes` すると、出力が `0/1` から既定の `-1/+1` に変わる。"
+msgstr "`DumpObjectData` / `LoadObjectData` save only `binary_th`, `hardtanh_min` and `hardtanh_max`. A layer created with `binary_low=0, binary_high=1` changes its output from `0/1` to the default `-1/+1` after `dump_bytes` → `load_bytes`."
+
+msgid "修正版では `Binarize` の保存形式をバージョン 2 にし、`hardtanh_max` の後に `binary_low`・`binary_high` を double で追加した（`ReLU`・`Sigmoid`・`HardTanh` の `Binarize` 部分も同じ）。BIT 型の値は double にすると ±1 になるので、BIT 型では `-1`・`+1` が入る。バージョン 1 のデータも読める。"
+msgstr "The fixed version makes the saved format of `Binarize` version 2 and adds `binary_low` and `binary_high` as doubles after `hardtanh_max` (likewise for the `Binarize` part of `ReLU`, `Sigmoid` and `HardTanh`). Values of the BIT type become ±1 as doubles, so `-1` and `+1` are stored for the BIT type. Version 1 data can also be read."
+
+msgid "BinaryBrain5 もバージョン 2 で保存し、バージョン 1・2 の両方を読む（BIT 型の出力は 保存された値によらず 0/1）。修正版の BinaryBrain4 と保存データがバイト単位で一致する。"
+msgstr "BinaryBrain5 also saves version 2 and reads both versions 1 and 2 (the output of the BIT type is 0/1 regardless of the saved values). The saved data matches the fixed BinaryBrain4 byte for byte."
+
+msgid "3. `Binarize::ForwardNode` が `Forward` と異なる値を返す"
+msgstr "3\\. `Binarize::ForwardNode` returns different values from `Forward`"
+
+msgid "`Forward` は `binary_low` / `binary_high` を出力するが、ノード単位の評価 `ForwardNode` は `hardtanh_min` / `hardtanh_max` を返す。既定値（すべて ±1）では 一致するが、`binary_low=0` などを指定すると食い違う。`ForwardNode` は Verilog 出力などの ノード単位評価で使われる。"
+msgstr "`Forward` outputs `binary_low` / `binary_high`, but the per-node evaluation `ForwardNode` returns `hardtanh_min` / `hardtanh_max`. They agree with the defaults (all ±1) but disagree when `binary_low=0` or similar is given. `ForwardNode` is used for per-node evaluation, such as the Verilog output."
+
+msgid "BinaryBrain5 は `Forward` の仕様（`binary_low` / `binary_high`）に従う。"
+msgstr "BinaryBrain5 follows the specification of `Forward` (`binary_low` / `binary_high`)."
+
+msgid "4. Python の `HardTanh()` が引数なしで生成できない（確認済み）"
+msgstr "4\\. Python's `HardTanh()` cannot be created without arguments (confirmed)"
+
+msgid "`models.py` の `HardTanh.__init__` は引数なしで `core_creator()` を呼ぶが、 C++ 側の `create` は `hardtanh_min` と `hardtanh_max` が必須である。 そのため `bb.HardTanh()` は `TypeError` になる。Python 側に `hardtanh_min` / `hardtanh_max` 引数もない。"
+msgstr "`HardTanh.__init__` in `models.py` calls `core_creator()` without arguments, but `create` on the C++ side requires `hardtanh_min` and `hardtanh_max`, so `bb.HardTanh()` raises `TypeError`. The Python side has no `hardtanh_min` / `hardtanh_max` arguments either."
+
+msgid "BinaryBrain5 の `HardTanh(hardtanh_min=-1.0, hardtanh_max=1.0)` は引数なしでも 生成できる。"
+msgstr "BinaryBrain5's `HardTanh(hardtanh_min=-1.0, hardtanh_max=1.0)` can be created without arguments."
+
+msgid "実装による動作の不整合"
+msgstr "Inconsistencies between implementations"
+
+msgid "5. `DifferentiableLut`: BN なし・2 値モードで FP32 型 CUDA だけ 2 値化しない"
+msgstr "5\\. `DifferentiableLut`: without BN in binary mode, only FP32-type CUDA does not binarize"
+
+msgid "CPU と BIT 型 CUDA は出力を 2 値化する。一方、FP32 型 CUDA （`bbcu_fp32_StochasticLut_Forward`）は `[0, 1]` にクリップするだけで 2 値化しない。"
+msgstr "The CPU and BIT-type CUDA binarize the output, while FP32-type CUDA (`bbcu_fp32_StochasticLut_Forward`) only clips it to `[0, 1]`."
+
+msgid "修正版では FP32 型 CUDA でも、カーネルの後に出力を `0.5` で 2 値化する。"
+msgstr "The fixed version binarizes the output at `0.5` after the kernel in FP32-type CUDA as well."
+
+msgid "BinaryBrain5 は CPU・BIT 型の仕様に従う。"
+msgstr "BinaryBrain5 follows the specification of the CPU and the BIT type."
+
+msgid "6. FP32 型での 2 値の表現が層によって違う"
+msgstr "6\\. The representation of binary values in the FP32 type differs between layers"
+
+msgid "FP32 型では `RealToBinary`・`AverageLut` は 2 値を `±1` で扱うが、 `DifferentiableLut` は `0/1` を出力する。そのため FP32 型で `DifferentiableLut → AverageLut` とつなぐと、多数決ではなく実質 OR になる。 BIT 型では整合している。`BitEncode`・`MaxLut` の FP32 型も `±1` を出力する。"
+msgstr "In the FP32 type, `RealToBinary` and `AverageLut` handle binary values as `±1`, while `DifferentiableLut` outputs `0/1`. Therefore connecting `DifferentiableLut → AverageLut` in the FP32 type gives effectively OR instead of a majority vote. The BIT type is consistent. The FP32 types of `BitEncode` and `MaxLut` also output `±1`."
+
+msgid "修正版では FP32 型の `RealToBinary`・`AverageLut`・`MaxLut`・`BitEncode` を `0/1`（しきい値 `0.5`）にそろえた。`AverageLut` は出力を 2 値化するとき入力も 2 値化して 1 の数で多数決をとり（同数は 0）、host 版も CUDA 版と同じく平均を 出力する（修正前の host 版は合計を出力していた）。`Binarize`（と 2 値化した `ReLU`）の既定の出力レベルは `±1` のまま。BIT 型を FP32 型に変換したときの `±1` 展開（`DenseAffine` などが BIT 入力を受けるとき）も変えていない。"
+msgstr "The fixed version aligns the FP32 types of `RealToBinary`, `AverageLut`, `MaxLut` and `BitEncode` to `0/1` (threshold `0.5`). When binarizing the output, `AverageLut` also binarizes the inputs and takes a majority vote of the number of 1s (ties give 0), and the host version outputs the average like the CUDA version (before the fix, the host version output the sum). The default output levels of `Binarize` (and binarized `ReLU`) remain `±1`. The `±1` expansion when converting the BIT type to the FP32 type (when `DenseAffine` and others receive BIT inputs) is also unchanged."
+
+msgid "BinaryBrain5 も同じく LUT 層の 2 値を BIT 型の仕様（`0/1`、多数決）にそろえる。 修正前の BinaryBrain4 とは、FP32 型の `RealToBinary` の直後に `DenseAffine` を 置くと結果が異なる（修正前は `±1` を受け取る）。BIT 型ではどちらも `DenseAffine` などの FP32 層が BIT を `±1` に展開するため一致する （Cifar10DenseCnn の 2 値パターンは BIT 型）。"
+msgstr "BinaryBrain5 likewise aligns the binary values of LUT layers to the specification of the BIT type (`0/1`, majority vote). Compared with BinaryBrain4 before the fix, the results differ when `DenseAffine` follows an FP32-type `RealToBinary` (before the fix, it receives `±1`). With the BIT type, both agree, because FP32 layers such as `DenseAffine` expand BIT to `±1` (the binary patterns of Cifar10DenseCnn are of the BIT type)."
+
+msgid "7. `MaxPooling` の backward が型で異なる"
+msgstr "7\\. The backward pass of `MaxPooling` differs by type"
+
+msgid "窓内がすべて 0 のとき、BIT 型は勾配を捨て、FP32 型は先頭要素に渡す。"
+msgstr "When the window is all 0, the BIT type discards the gradient and the FP32 type passes it to the first element."
+
+msgid "修正版では FP32 型も、窓内がすべて 0 なら勾配を捨てる（forward で argmax を `-1` にする）。"
+msgstr "The fixed version also discards the gradient in the FP32 type when the window is all 0 (forward sets argmax to `-1`)."
+
+msgid "BinaryBrain5 も同じく、どちらの型でも窓内がすべて 0 なら勾配を捨てる。それ以外は `fw_dtype` に応じて、FP32 型は最初の最大値、BIT 型は最初の 1 に勾配を渡す （既定は FP32 型）。"
+msgstr "BinaryBrain5 likewise discards the gradient for both types when the window is all 0. Otherwise, depending on `fw_dtype`, the gradient goes to the first maximum for the FP32 type and to the first 1 for the BIT type (the FP32 type by default)."
+
+msgid "8. `BatchNormalization` の `rstd` が CUDA と host で異なる"
+msgstr "8\\. `rstd` of `BatchNormalization` differs between CUDA and the host"
+
+msgid "CUDA は `1/sqrt(var + 1e-7)` に Newton 補正を 1 回かけるが、補正式には `var + 1e-7` ではなく `var` を使う。host 版は補正しない。差は通常 1 ulp 程度だが、 `var` が `1e-7` に近いときは大きくなる。"
+msgstr "CUDA applies one Newton correction to `1/sqrt(var + 1e-7)`, but the correction uses `var` instead of `var + 1e-7`. The host version applies no correction. The difference is usually about 1 ulp, but grows when `var` is close to `1e-7`."
+
+msgid "BinaryBrain5 は CPU・GPU とも `1/sqrt(var + 1e-7)` を使う。"
+msgstr "BinaryBrain5 uses `1/sqrt(var + 1e-7)` on both the CPU and the GPU."
+
+msgid "9. Python の `DifferentiableLut` の既定 `momentum` が C++ と異なる"
+msgstr "9\\. The default `momentum` of Python's `DifferentiableLut` differs from C++"
+
+msgid "Python の既定は `0.0`、C++ の既定は `0.9`。`0.0` では推論用の BN 統計が最後の ミニバッチだけで決まり、テスト精度がエポックごとにばらつく原因になる。C++ でも `CreatePy` と `DifferentiableLutDiscreteN` の既定は `0.0` だった。"
+msgstr "The Python default is `0.0` and the C++ default is `0.9`. With `0.0`, the BN statistics for inference are determined by the last mini-batch alone, which makes the test accuracy vary from epoch to epoch. In C++ too, the defaults of `CreatePy` and `DifferentiableLutDiscreteN` were `0.0`."
+
+msgid "修正版ではこれらの既定を `0.9`（`DifferentiableLutN::create` や他の BatchNormalization と同じ）にした。"
+msgstr "The fixed version changes these defaults to `0.9` (the same as `DifferentiableLutN::create` and the other BatchNormalizations)."
+
+msgid "BinaryBrain5 も既定を `0.9` にする。"
+msgstr "BinaryBrain5 also uses a default of `0.9`."
+
+msgid "10. `BinaryLut` の FP32 型 forward が `x != 0` で 2 値化する"
+msgstr "10\\. The FP32-type forward of `BinaryLut` binarizes with `x != 0`"
+
+msgid "FP32 型の `BinaryLutN` は、入力が `0` 以外なら 1 とする。FP32 型の 2 値を `±1` で表す層（`RealToBinary` など、6 を参照）から入力すると、`-1` も 1 に なり、`BinaryLut` の出力がほぼ固定される。"
+msgstr "The FP32-type `BinaryLutN` treats any non-`0` input as 1. With inputs from layers that represent FP32 binary values as `±1` (such as `RealToBinary`, see 6), `-1` also becomes 1, and the output of `BinaryLut` is almost fixed."
+
+msgid "BinaryBrain5 は `x > 0.5` を 1 とする。0/1 の入力では BinaryBrain4 と同じ結果 になる。"
+msgstr "BinaryBrain5 treats `x > 0.5` as 1. With 0/1 inputs, the results are the same as BinaryBrain4."
+
+msgid "11. LUT テーブル化（`ForwardNode`）と推論で BN の ε の扱いが違う"
+msgstr "11\\. The ε of BN is handled differently in LUT tabulation (`ForwardNode`) and inference"
+
+msgid "推論時の `rstd` の計算が経路ごとに違っていた。"
+msgstr "The computation of `rstd` at inference differed between paths."
+
+msgid "host 版の推論と `DifferentiableLutN::ForwardNode`（LUT テーブル化）: `1/sqrt(running_var)`（ε なし）"
+msgstr "Host inference and `DifferentiableLutN::ForwardNode` (LUT tabulation): `1/sqrt(running_var)` (no ε)"
+
+msgid "CUDA 版の推論: `1/(sqrt(running_var) + 1e-7)`"
+msgstr "CUDA inference: `1/(sqrt(running_var) + 1e-7)`"
+
+msgid "`parameter_lock` 時の backward: `1/sqrt(running_var + 1e-7)`"
+msgstr "backward with `parameter_lock`: `1/sqrt(running_var + 1e-7)`"
+
+msgid "そのため `running_var` が非常に小さいノードでは、`BinaryLut` や Verilog に変換した 結果が CUDA 版の推論と一致しない場合がある。ただし学習時の分散は `1e-5` 以上に 制限されるため、実際の差はごく小さい。"
+msgstr "Therefore, for nodes with a very small `running_var`, the results converted to `BinaryLut` or Verilog may not match CUDA inference. The variance in training is limited to at least `1e-5`, however, so the actual difference is very small."
+
+msgid "修正版では、推論（host・CUDA）とテーブル化をすべて一般的な `1/sqrt(running_var + 1e-7)` にそろえた。MNIST LUT-CNN の学習済みネットワーク （3 エポック、テスト精度 0.9618）では、修正の前後でテスト精度・全テスト画像の出力・ 出力した Verilog がすべて変わらなかった。"
+msgstr "The fixed version aligns inference (host and CUDA) and tabulation to the usual `1/sqrt(running_var + 1e-7)`. On a trained MNIST LUT-CNN (3 epochs, test accuracy 0.9618), the test accuracy, the outputs for all test images and the generated Verilog were all unchanged by the fix."
+
+msgid "BinaryBrain5 も、推論とテーブル化で同じく `1/sqrt(running_var + 1e-7)` を使う。"
+msgstr "BinaryBrain5 likewise uses `1/sqrt(running_var + 1e-7)` for inference and tabulation."
+
+msgid "12. `MetricsMeanSquaredError` の `m_frames` が未初期化（確認済み）"
+msgstr "12\\. `m_frames` of `MetricsMeanSquaredError` is uninitialized (confirmed)"
+
+msgid "コンストラクタで `m_frames` を初期化していない。`clear()` を呼ぶ前に `calculate()` → `get()` とすると、不定値で割った値になる。"
+msgstr "The constructor does not initialize `m_frames`. Calling `calculate()` → `get()` before `clear()` divides by an indeterminate value."
+
+msgid "再現手順: 同じデータで `clear()` を呼ばずに測ると、1 回目は 0.727、2 回目以降は 1.357 になった。`clear()` を先に呼ぶと 1.357 になる。"
+msgstr "To reproduce: measuring the same data without calling `clear()` gave 0.727 the first time and 1.357 afterwards. Calling `clear()` first gives 1.357."
+
+msgid "BinaryBrain5 は 0 で初期化する（`clear()` 後の値と一致する）。"
+msgstr "BinaryBrain5 initializes it to 0 (the same value as after `clear()`)."
+
+msgid "13. `LossMeanSquaredError` の NaN の扱いが CUDA と host で異なる"
+msgstr "13\\. NaN is handled differently in `LossMeanSquaredError` on CUDA and the host"
+
+msgid "host 版は誤差が NaN の要素を損失に加えないが、CUDA 版は加える（損失が NaN に なる）。"
+msgstr "The host version does not add elements whose error is NaN to the loss, but the CUDA version does (the loss becomes NaN)."
+
+msgid "BinaryBrain5 は CPU・GPU とも、host 版と同じく NaN の要素を加えない。"
+msgstr "BinaryBrain5 does not add NaN elements on either the CPU or the GPU, like the host version."
+
+msgid "14. `padding=\"same\"` で stride が 2 以上のとき backward が誤る（確認済み）"
+msgstr "14\\. The backward pass is wrong with `padding=\"same\"` and a stride of 2 or more (confirmed)"
+
+#, python-format
+msgid "`ConvolutionIm2Col::Backward`（host 版・CUDA 版とも）は、`fy` を `y % stride` から `stride` 刻みでたどる。そのうえで `iy = y - fy + y_offset` を `iy / stride` で 出力位置に変換している。`y_offset = (filter - 1) / 2` が stride の倍数でないと、 `iy` が stride で割り切れない。その結果、正しくない出力位置の勾配を集めてしまう。"
+msgstr "`ConvolutionIm2Col::Backward` (both the host and CUDA versions) steps `fy` from `y % stride` by `stride`, and then converts `iy = y - fy + y_offset` to an output position by `iy / stride`. When `y_offset = (filter - 1) / 2` is not a multiple of the stride, `iy` is not divisible by the stride, and the gradients of wrong output positions are gathered."
+
+msgid "確認結果: filter 3×3、stride 2 の `\"same\"` で、dx が numpy の参照実装と一致 しなかった（全境界モード、FP32・BIT とも）。forward は一致した。"
+msgstr "Result: with a 3×3 filter and stride 2 with `\"same\"`, dx did not match a NumPy reference implementation (all border modes, both FP32 and BIT). forward matched."
+
+msgid "BinaryBrain5 は、`(iy + offset - fy)` が stride で割り切れる位置だけから勾配を 集める（参照実装と一致する）。"
+msgstr "BinaryBrain5 gathers gradients only from positions where `(iy + offset - fy)` is divisible by the stride (matching the reference implementation)."
+
+msgid "15. Python の `Convolution2d` / `ConvolutionIm2Col` で `border_value` が効かない（確認済み）"
+msgstr "15\\. `border_value` has no effect in Python's `Convolution2d` / `ConvolutionIm2Col` (confirmed)"
+
+msgid "C++ の `CreatePy` に `border_value` 引数がない。そのため Python で `border_value` を指定しても、`\"constant\"` 境界の値は常に 0 になる。"
+msgstr "C++'s `CreatePy` has no `border_value` argument, so even when `border_value` is given in Python, the value of the `\"constant\"` border is always 0."
+
+msgid "BinaryBrain5 は指定された `border_value` を使う。保存形式にも書く。"
+msgstr "BinaryBrain5 uses the given `border_value` and writes it to the saved format."
+
+msgid "16. `padding=\"same\"` の出力幅を `stride[0]` で計算している（確認済み）"
+msgstr "16\\. The output width for `padding=\"same\"` is computed with `stride[0]` (confirmed)"
+
+msgid "Python の `Convolution2d.set_input_shape` では、`\"same\"` の出力幅が `(input_w + stride[1] - 1) // stride[0]` になっている（正しくは `stride[1]`）。 縦横で stride が異なると col2im のサイズが合わず、`BB_ASSERT` で停止する （filter 4×3、stride (1, 2) で再現）。"
+msgstr "In Python's `Convolution2d.set_input_shape`, the output width for `\"same\"` is `(input_w + stride[1] - 1) // stride[0]` (it should be `stride[1]`). When the vertical and horizontal strides differ, the size of col2im does not match and it stops at `BB_ASSERT` (reproduced with a 4×3 filter and stride (1, 2))."
+
+msgid "BinaryBrain5 は縦横それぞれの stride で計算する。"
+msgstr "BinaryBrain5 computes with the vertical and horizontal strides respectively."
+
+msgid "17. `StochasticMaxPooling2x2` の CUDA backward で奇数サイズの端の勾配が 0 になる（確認済み）"
+msgstr "17\\. The CUDA backward of `StochasticMaxPooling2x2` gives 0 gradients at the edges of odd sizes (confirmed)"
+
+msgid "CUDA kernel は窓の値を `in_sig = 1 - x` として保持し、画像外の要素を `0` で 初期化している。そのため、入力の高さか幅が奇数で窓が画像からはみ出すと、 窓内の他の要素への勾配（`dy * Π in_sig`）が 0 になる。host 版は画像外を `1` として扱い、正しく計算する。入力 `[2, 5, 7]` で、CUDA と host の dx の差は 最大 3.0。"
+msgstr "The CUDA kernel keeps the window values as `in_sig = 1 - x` and initializes elements outside the image to `0`. Therefore, when the input height or width is odd and the window extends outside the image, the gradients to the other elements in the window (`dy * Π in_sig`) become 0. The host version treats the outside as `1` and computes correctly. With an input of `[2, 5, 7]`, dx differs between CUDA and the host by up to 3.0."
+
+msgid "BinaryBrain5 は画像外の要素を積から除く（host 版と同じ）。"
+msgstr "BinaryBrain5 excludes the elements outside the image from the product (the same as the host version)."
+
+msgid "18. 2x2 以外の `StochasticMaxPooling` は backward が未実装（確認済み）"
+msgstr "18\\. The backward pass of `StochasticMaxPooling` other than 2x2 is not implemented (confirmed)"
+
+msgid "`StochasticMaxPooling::Backward` の汎用版は「未着手」のコメントとともに `BB_ASSERT(0)` で止まる（filter 3x3 で再現）。"
+msgstr "The generic version of `StochasticMaxPooling::Backward` stops at `BB_ASSERT(0)` with a \"not started\" comment (reproduced with a 3x3 filter)."
+
+#, python-brace-format
+msgid "BinaryBrain5 は任意の窓サイズで `dy * Π_{j≠i}(1 - x_j)` を計算する。"
+msgstr "BinaryBrain5 computes `dy * Π_{j≠i}(1 - x_j)` for any window size."
+
+msgid "19. `StochasticMaxPooling2x2` を読み込むと入力形状が逆順になる（確認済み）"
+msgstr "19\\. Loading `StochasticMaxPooling2x2` reverses the order of the input shape (confirmed)"
+
+msgid "`LoadObjectData` は幅・高さ・チャネルの順に保存した値から入力形状を作るが、 `[w, h, c]` の順のまま設定している。読み込み直後に `make_verilog_lut_cnv_layers` を呼ぶと、プーリングのチャネル数を誤った Verilog（`M_TDATA_WIDTH = 12` など）が出力される。一度 forward すれば 正しい形状に戻る。"
+msgstr "`LoadObjectData` builds the input shape from the values saved in the order width, height, channels, but sets it in the order `[w, h, c]`. Calling `make_verilog_lut_cnv_layers` right after loading writes Verilog with the wrong number of pooling channels (`M_TDATA_WIDTH = 12` and so on). One forward pass restores the correct shape."
+
+msgid "BinaryBrain5 は `[c, h, w]` の順で復元する。"
+msgstr "BinaryBrain5 restores it in the order `[c, h, w]`."
+
+msgid "20. 確率的 LUT（LUT2/4/6）の CUDA backward で、入力 0 が 0 か 1 のとき全入力の勾配が 0 になる（確認済み）"
+msgstr "20\\. In the CUDA backward of stochastic LUTs (LUT2/4/6), the gradients of all inputs become 0 when input 0 is 0 or 1 (confirmed)"
+
+#, python-brace-format
+msgid "`StochasticLut.cuh` の LUT6・LUT4・LUT2 特殊化は、各入力の dx を書く前に `if ( xp[0] == 0 || xp[0] == 1 ) { dx = 0; }` としている。添字が `i` でなく `0` なので、入力 0 が飽和しているだけで全入力の勾配が 0 になる。host 版には この判定がない。MNIST の画素は 0 と 1 が多いため影響が大きく、 `MnistStochasticLutCnn` の 1 ステップ目で第 1 層の dx が host 版と最大 1e-1 ずれる（勾配の絶対値の最大は 1e-1 程度）。汎用版（N=5 など）は正しい。"
+msgstr "The LUT6, LUT4 and LUT2 specializations in `StochasticLut.cuh` do `if ( xp[0] == 0 || xp[0] == 1 ) { dx = 0; }` before writing dx for each input. Because the index is `0` instead of `i`, the gradients of all inputs become 0 just because input 0 is saturated. The host version has no such check. MNIST pixels are mostly 0 and 1, so the effect is large: at the first step of `MnistStochasticLutCnn`, dx of the first layer differs from the host version by up to 1e-1 (the largest absolute gradient is about 1e-1). The generic version (N=5 and so on) is correct."
+
+msgid "BinaryBrain5 は host 版と同じく判定を行わない（x は [0, 1] に clamp して計算）。"
+msgstr "Like the host version, BinaryBrain5 makes no such check (x is clamped to [0, 1] for computation)."
+
+msgid "21. 確率的 LUT2 の CUDA 実装が誤った式を使う（確認済み）"
+msgstr "21\\. The CUDA implementation of the stochastic LUT2 uses a wrong formula (confirmed)"
+
+msgid "LUT2 特殊化の `NodeForward` / `NodeBackward` は LUT4 版の式を流用しており、 `W[0] * x10 * x00` のように 2 入力の積を 2 つ掛けている。forward・dW・dx は x の値によらず誤り、入力 `[40]`・出力 `[30]` で host 版と dx が最大 1.45 ずれる。"
+msgstr "`NodeForward` / `NodeBackward` of the LUT2 specialization reuse the formulas of the LUT4 version, multiplying two products of two inputs, as in `W[0] * x10 * x00`. forward, dW and dx are wrong regardless of x; with input `[40]` and output `[30]`, dx differs from the host version by up to 1.45."
+
+msgid "BinaryBrain5 は任意の N で同じ式を使う。"
+msgstr "BinaryBrain5 uses the same formula for any N."
+
+msgid "22. CUDA 版の量子化が負の値を 0 方向に丸める（確認済み）"
+msgstr "22\\. The CUDA version of quantization rounds negative values toward 0 (confirmed)"
+
+msgid "`Tensor::Quantize`（`DepthwiseDenseAffineQuantize` の `WQ`・`bQ` と入力の量子化） は、host 版が `floor(v / scale + 0.5)` で丸めるのに対し、CUDA 版 （`kernal_Tensor_Quantize`）は `(int)(v / scale + 0.5)` で丸める。`int` への変換は 0 方向の切り捨てなので、負の値は 1 段階大きくなる（例: `-2.3` 段 → `-2` 段に なるべきところが `-1` 段）。CUDA 版は `host_only` にしても、テンソルが GPU に あれば使われる。重み 640 個の `MnistDifferentiableLutHls` で、出力が参照実装と 最大 0.086 ずれた。"
+msgstr "`Tensor::Quantize` (`WQ` and `bQ` of `DepthwiseDenseAffineQuantize` and the quantization of the input) rounds with `floor(v / scale + 0.5)` in the host version, but with `(int)(v / scale + 0.5)` in the CUDA version (`kernal_Tensor_Quantize`). Conversion to `int` truncates toward 0, so negative values become one step larger (for example, `-2.3` steps become `-1` steps instead of `-2`). The CUDA version is used whenever the tensor is on the GPU, even with `host_only`. In `MnistDifferentiableLutHls` with 640 weights, the output differed from a reference implementation by up to 0.086."
+
+msgid "BinaryBrain5 は CPU・GPU とも host 版の式で丸める。"
+msgstr "BinaryBrain5 rounds with the formula of the host version on both the CPU and the GPU."
+
+msgid "23. `Cifar10DenseCnn.ipynb` の `depth=` パターンが深さ方向変調を使わない"
+msgstr "23\\. The `depth=` patterns of `Cifar10DenseCnn.ipynb` do not use depth modulation"
+
+msgid "学習パターンの `depth=3`・`depth=7`・`depth=15` は `frame_modulation_size` だけを指定し、`depth_modulation_size` を渡していない。そのため `frame=3`・ `frame=7`・`frame=15` と同じ学習になり、深さ方向変調の比較になっていない。"
+msgstr "The training patterns `depth=3`, `depth=7` and `depth=15` specify only `frame_modulation_size` and do not pass `depth_modulation_size`. They therefore train the same as `frame=3`, `frame=7` and `frame=15` and do not compare depth modulation."
+
+msgid "BinaryBrain5 の `examples/cifar10_dense_cnn.py` は `depth=D` を `depth_modulation_size=D`、`frame_modulation_size=1` として実行する。"
+msgstr "BinaryBrain5's `examples/cifar10_dense_cnn.py` runs `depth=D` as `depth_modulation_size=D`, `frame_modulation_size=1`."
+
+msgid "24. `LossCrossEntropy` の損失に教師値 `t` が掛からない"
+msgstr "24\\. The loss of `LossCrossEntropy` is not multiplied by the target `t`"
+
+msgid "`t > 0` のノードで、勾配は `dy = -t / y` なのに、損失は `-log(y)` を足す（`t` を 掛けない）。one-hot の教師では同じだが、ソフトラベルでは損失と勾配が食い違う。"
+msgstr "For nodes with `t > 0`, the gradient is `dy = -t / y`, but the loss adds `-log(y)` (without multiplying by `t`). They agree for one-hot targets but disagree for soft labels."
+
+msgid "BinaryBrain5 は損失を `-t log(y)` にする（one-hot では BinaryBrain4 と一致）。"
+msgstr "BinaryBrain5 uses the loss `-t log(y)` (matching BinaryBrain4 for one-hot targets)."
+
+msgid "25. `BitEncode` の CPU 版が入力を `[0, 1]` にクリップしない"
+msgstr "25\\. The CPU version of `BitEncode` does not clip the input to `[0, 1]`"
+
+msgid "CUDA 版（`bbcu_bit_BitEncode`）は `[0, 1]` にクリップしてから `(int)(x * (2^bit_size - 1))` を求めるが、CPU 版はクリップしない。範囲外の入力では `int` への変換結果が負や桁あふれになり、CPU と GPU で出力が違う。"
+msgstr "The CUDA version (`bbcu_bit_BitEncode`) clips to `[0, 1]` before computing `(int)(x * (2^bit_size - 1))`, but the CPU version does not. For inputs out of range, the conversion to `int` gives negative or overflowing values, and the CPU and GPU outputs differ."
+
+msgid "BinaryBrain5 は CPU・GPU ともクリップする。"
+msgstr "BinaryBrain5 clips on both the CPU and the GPU."
+
+msgid "26. `InsertBitError` が入力バッファを書き換える（確認済み）"
+msgstr "26\\. `InsertBitError` modifies the input buffer (confirmed)"
+
+msgid "forward は受け取った `x_buf` をその場で書き換えて返し、backward も `dy_buf` を 書き換える。呼び出し元が持つ入力（前の層の出力や、別の層にも渡すバッファ）まで ビット誤りが入る。`InsertBitError(1.0)` に `[1, 0, 1]` を通すと、元の FrameBuffer が `[0, 1, 0]` になる。"
+msgstr "forward modifies the received `x_buf` in place and returns it, and backward also modifies `dy_buf`. Bit errors get into the inputs held by the caller (the output of the previous layer, or buffers also passed to other layers). Passing `[1, 0, 1]` through `InsertBitError(1.0)` turns the original FrameBuffer into `[0, 1, 0]`."
+
+msgid "BinaryBrain5 は新しいバッファに書き、入力は変えない。"
+msgstr "BinaryBrain5 writes to a new buffer and leaves the input unchanged."
+
+msgid "27. `InsertBitError` が `mask_mode` を保存しない"
+msgstr "27\\. `InsertBitError` does not save `mask_mode`"
+
+msgid "`DumpObjectData` は `error_rate` だけを書くため、読み込んだ層は `mask_mode` が 生成時の値のまま残る（既定は `false`）。"
+msgstr "`DumpObjectData` writes only `error_rate`, so a loaded layer keeps the `mask_mode` it was created with (`false` by default)."
+
+msgid "修正版では保存形式をバージョン 2 にし、`error_rate` の後に `mask_mode`（bool）を 追加した。バージョン 1 のデータも読める（`mask_mode` は生成時の値のまま）。"
+msgstr "The fixed version makes the saved format version 2 and adds `mask_mode` (bool) after `error_rate`. Version 1 data can also be read (`mask_mode` keeps the value it was created with)."
+
+msgid "BinaryBrain5 も同じバージョン 2 で保存し、バージョン 1・2 の両方を読む。"
+msgstr "BinaryBrain5 also saves the same version 2 and reads both versions 1 and 2."
+
+msgid "28. `Concatenate` が入力形状のリストをポインタごと保存する（確認済み）"
+msgstr "28\\. `Concatenate` saves the list of input shapes including pointers (confirmed)"
+
+msgid "`SaveValue(os, std::vector<indices_t>)` は汎用の `std::vector<T>` 版が選ばれ、 `std::vector` オブジェクト自体（ポインタ 3 つ、24 バイト）を生のまま書く。保存 データにはヒープのアドレスが入り、読み込むと不正なポインタを持つ vector になる （未定義動作）。"
+msgstr "`SaveValue(os, std::vector<indices_t>)` resolves to the generic `std::vector<T>` version, which writes the `std::vector` object itself (three pointers, 24 bytes) raw. The saved data contains heap addresses, and loading it gives a vector with invalid pointers (undefined behavior)."
+
+msgid "BinaryBrain5 は同じバイト配置で、その 24 バイトを 0 で書く（BinaryBrain4 では空の vector として読める）。読み込み時はこの部分を読み飛ばし、入力形状は次の forward で 決める。"
+msgstr "BinaryBrain5 writes those 24 bytes as 0 with the same byte layout (BinaryBrain4 reads them as an empty vector). When reading, it skips this part, and the input shape is determined at the next forward."
+
+msgid "29. `Concatenate` の host 版 backward が `cudaMemcpy` を使う"
+msgstr "29\\. The host version of the backward pass of `Concatenate` uses `cudaMemcpy`"
+
+msgid "host 版（`汎用版`）の backward も `cudaMemcpy(..., cudaMemcpyDeviceToDevice)` で コピーする。host メモリに対しては失敗し、CUDA なしのビルドではコンパイルできない。"
+msgstr "The backward pass of the host version (the `generic version`) also copies with `cudaMemcpy(..., cudaMemcpyDeviceToDevice)`. It fails on host memory and does not compile in builds without CUDA."
+
+msgid "BinaryBrain5 は host では memcpy、device では CUDA でコピーする。"
+msgstr "BinaryBrain5 copies with memcpy on the host and with CUDA on the device."
+
+msgid "30. Python の `Model.forward` にリストを渡すと `train` が無視される"
+msgstr "30\\. Passing a list to Python's `Model.forward` ignores `train`"
+
+msgid "`forward(x_buf, train)` は、`x_buf` がリストのとき `forward_multi(x_buf)` を `train` なしで呼ぶため、常に学習モード（`train=True`）になる。"
+msgstr "When `x_buf` is a list, `forward(x_buf, train)` calls `forward_multi(x_buf)` without `train`, so it always runs in training mode (`train=True`)."
+
+msgid "BinaryBrain5 の `Concatenate.forward` は `train` を渡す。"
+msgstr "BinaryBrain5's `Concatenate.forward` passes `train`."
+
+msgid "31. `MaxLut` / `AverageLut` の `binarize` / `binarize_input` が効かない（確認済み）"
+msgstr "31\\. `binarize` / `binarize_input` of `MaxLut` / `AverageLut` have no effect (confirmed)"
+
+msgid "`MaxLut(create_t)` と `AverageLut(create_t)` のコンストラクタは `create.binarize_input` と `create.binarize_output` をメンバに写さない。そのため Python の `MaxLut(..., binarize=..., binarize_input=...)`・`AverageLut(...)` は 指定しても既定値（`binarize_input=false`、`binarize_output=true`）のままになる。 コマンド `binarize_input` / `binarize_output` で切り替えたときだけ効く。 確認結果: `AverageLut(binarize=False)` の出力は `±1` だった。"
+msgstr "The constructors `MaxLut(create_t)` and `AverageLut(create_t)` do not copy `create.binarize_input` and `create.binarize_output` to the members. Therefore Python's `MaxLut(..., binarize=..., binarize_input=...)` and `AverageLut(...)` keep the defaults (`binarize_input=false`, `binarize_output=true`) whatever is given. They take effect only when switched with the commands `binarize_input` / `binarize_output`. Result: the output of `AverageLut(binarize=False)` was `±1`."
+
+msgid "BinaryBrain5 はコンストラクタの引数をそのまま使う。"
+msgstr "BinaryBrain5 uses the constructor arguments as given."
+
+msgid "32. `MaxLut::GetLutTable` が多数決を返す"
+msgstr "32\\. `MaxLut::GetLutTable` returns a majority vote"
+
+msgid "`GetLutTable` は `AverageLut` からコピーされたままで、入力のうち 1 の数が過半数の ときに 1 を返す。`MaxLut` の forward（BIT 型は OR）とは違う関数になるので、 Verilog / HLS に出力した LUT が学習時の動作と一致しない。"
+msgstr "`GetLutTable` is left as copied from `AverageLut` and returns 1 when the 1s are the majority of the inputs. It is a different function from the forward pass of `MaxLut` (OR for the BIT type), so the LUTs written to Verilog / HLS do not match the behavior in training."
+
+msgid "BinaryBrain5 は OR（入力のどれかが 1 なら 1）を返す。"
+msgstr "BinaryBrain5 returns OR (1 when any input is 1)."
+
+msgid "33. `MaxLut` の CPU 版 forward が最大値の初期値に `-1` を使う"
+msgstr "33\\. The CPU forward of `MaxLut` uses `-1` as the initial maximum"
+
+msgid "CPU 版は最大値の初期値を `BB_BINARY_LO`（`-1`）とする。GPU 版は float の最小値を 使う。そのため全入力が `-1` 未満のとき、CPU 版だけ `-1` を返す。また CPU 版は `binarize_input` を見ない。"
+msgstr "The CPU version uses `BB_BINARY_LO` (`-1`) as the initial maximum, while the GPU version uses the smallest float. Therefore, when all inputs are below `-1`, only the CPU version returns `-1`. The CPU version also ignores `binarize_input`."
+
+msgid "BinaryBrain5 は CPU・GPU とも float の最小値から始め、`binarize_input` を使う （2 値は BinaryBrain5 の規約どおり 0/1、しきい値 0.5）。"
+msgstr "BinaryBrain5 starts from the smallest float on both the CPU and the GPU and uses `binarize_input` (binary values are 0/1 by BinaryBrain5's convention, with threshold 0.5)."
+
+msgid "34. `DifferentiableLutBlock` が引数の `output_shape` を書き換える（確認済み）"
+msgstr "34\\. `DifferentiableLutBlock` modifies its `output_shape` argument (confirmed)"
+
+msgid "`output_shape[0] *= 6` を引数のリストそのものに対して行う。そのため呼び出し側の リストが `6 ** depth` 倍に変わり、同じリストで 2 つ目のブロックを作ると形が変わる。"
+msgstr "`output_shape[0] *= 6` is applied to the argument list itself. The caller's list becomes `6 ** depth` times larger, and a second block created with the same list gets a different shape."
+
+msgid "BinaryBrain5 はコピーに対して計算する。"
+msgstr "BinaryBrain5 computes on a copy."
+
+msgid "35. 量子化付きの層が入力バッファを書き換える（確認済み）"
+msgstr "35\\. Layers with quantization modify the input buffer (confirmed)"
+
+msgid "`DenseAffineQuantize` と `DepthwiseDenseAffineQuantize` の `Forward` は、 `input_bits > 0` のとき `x_buf.Quantize_inplace(...)` で入力を量子化する。 `FrameBuffer` はコピーしてもメモリを共有するため、呼び出し側のバッファ（前の層の 出力や、ユーザーが渡したデータ）が量子化された値に書き換わる。"
+msgstr "`Forward` of `DenseAffineQuantize` and `DepthwiseDenseAffineQuantize` quantizes the input with `x_buf.Quantize_inplace(...)` when `input_bits > 0`. Copies of a `FrameBuffer` share memory, so the caller's buffer (the output of the previous layer or data passed by the user) is overwritten with quantized values."
+
+msgid "BinaryBrain5 は量子化した値を新しいバッファに書く。"
+msgstr "BinaryBrain5 writes the quantized values to a new buffer."
+
+msgid "36. `BinaryToReal` の `output_shape` が Python の既定値では無視される（確認済み）"
+msgstr "36\\. `output_shape` of `BinaryToReal` is ignored with the Python defaults (confirmed)"
+
+msgid "`SetInputShape` は `depth_integration_size > 0` のとき、出力ノード数が `入力ノード数 × depth_integration_size` と等しくなければ出力形状を入力形状から 作り直す（`×` は `÷` の誤りと思われる）。Python の既定は `depth_integration_size=1` なので、`BinaryToReal(output_shape=[4])` に 12 ノードを 入れると出力は `[12]` になる（指定が効くのは `depth_integration_size=0` のときだけ）。"
+msgstr "When `depth_integration_size > 0`, `SetInputShape` rebuilds the output shape from the input shape unless the number of output nodes equals `input nodes × depth_integration_size` (`×` is probably a mistake for `÷`). The Python default is `depth_integration_size=1`, so feeding 12 nodes to `BinaryToReal(output_shape=[4])` gives an output of `[12]` (the setting takes effect only with `depth_integration_size=0`)."
+
+msgid "BinaryBrain5 は `depth_integration_size > 1` ならそれに従い、そうでなければ `output_shape` に従う。"
+msgstr "BinaryBrain5 follows `depth_integration_size` when it is greater than 1, and `output_shape` otherwise."
+
+msgid "37. Python の `Tensor` の統計メソッドがすべて例外になる（確認済み）"
+msgstr "37\\. All statistics methods of Python's `Tensor` raise exceptions (confirmed)"
+
+msgid "`tensor.py` の `sum`・`mean`・`var`・`std`・`min`・`max`・`isnan` は、core が返す `float`（`isnan` は `bool`）を `Tensor(core_tensor=...)` で包む。そのため `AttributeError: 'float' object has no attribute 'get_type'` で必ず失敗する。"
+msgstr "`sum`, `mean`, `var`, `std`, `min`, `max` and `isnan` in `tensor.py` wrap the `float` returned by the core (`bool` for `isnan`) in `Tensor(core_tensor=...)`, so they always fail with `AttributeError: 'float' object has no attribute 'get_type'`."
+
+msgid "BinaryBrain5 は `float`（`isnan` は `bool`）を返す。"
+msgstr "BinaryBrain5 returns a `float` (`bool` for `isnan`)."
+
+msgid "38. `Tensor::Var` が分散ではなく二乗平均を返す（確認済み）"
+msgstr "38\\. `Tensor::Var` returns the mean of squares instead of the variance (confirmed)"
+
+msgid "`Var()` は `(*this * *this).Mean()` で、平均を引いていない。`[1, 2, 3]` の `var()` は `0.667` ではなく `4.667` になる（`Std()` も同じ値の平方根）。"
+msgstr "`Var()` is `(*this * *this).Mean()`, without subtracting the mean. `var()` of `[1, 2, 3]` is `4.667` instead of `0.667` (and `Std()` is its square root)."
+
+msgid "BinaryBrain5 の `Tensor.var()` / `std()` は母分散（`numpy.var` と同じ）とその平方根を返す。"
+msgstr "BinaryBrain5's `Tensor.var()` / `std()` return the population variance (the same as `numpy.var`) and its square root."
+
+msgid "39. UINT8 の NumPy 変換が符号付きになる（確認済み）"
+msgstr "39\\. NumPy conversion of UINT8 becomes signed (confirmed)"
+
+msgid "core の `Tensor` の `numpy_uint8`・`set_numpy_uint8` と `FrameBuffer` の `numpy_uint8` が `std::int8_t` で登録されている（`Tensor::Numpy<std::int8_t>`。 16〜64 ビットは正しい）。 `Tensor.from_numpy(np.array([200], np.uint8)).numpy()` は `int8` の `[-56]` になる。 BIT 型の `FrameBuffer.numpy()` も同じ理由で `int8` になる。"
+msgstr "`numpy_uint8` and `set_numpy_uint8` of the core `Tensor` and `numpy_uint8` of `FrameBuffer` are registered with `std::int8_t` (`Tensor::Numpy<std::int8_t>`; 16 to 64 bits are correct). `Tensor.from_numpy(np.array([200], np.uint8)).numpy()` gives `[-56]` of `int8`. `FrameBuffer.numpy()` of the BIT type also gives `int8` for the same reason."
+
+msgid "BinaryBrain5 は元の型（BIT の詰めたデータは `uint8`）で返す。"
+msgstr "BinaryBrain5 returns the original type (`uint8` for packed BIT data)."
+
+msgid "40. host_only の FP32 `Tensor` の `quantize` が停止する（確認済み）"
+msgstr "40\\. `quantize` of a host_only FP32 `Tensor` stops (confirmed)"
+
+msgid "`Quantize(Tensor_<float>)` は出力テンソル側の `IsDeviceAvailable()` で CUDA 版を 選ぶ。出力は host_only でないので、入力が host_only でも CUDA 版に進み、 `LockDeviceMemoryConst` が `BB_ASSERT(0)`（`Memory.h` 660 行）で止まる。"
+msgstr "`Quantize(Tensor_<float>)` chooses the CUDA version by `IsDeviceAvailable()` of the output tensor. The output is not host_only, so even with a host_only input it goes to the CUDA version and stops at `BB_ASSERT(0)` in `LockDeviceMemoryConst` (`Memory.h`, line 660)."
+
+msgid "BinaryBrain5 の `quantize` は入力の置き場所によらず同じ計算（host 版の式）をする。"
+msgstr "BinaryBrain5's `quantize` computes the same way (the formula of the host version) regardless of where the input is."
+
+msgid "41. BIT 出力の `RealToBinary` の CUDA カーネルが出力範囲外に書き込む（確認済み）"
+msgstr "41\\. The CUDA kernel of `RealToBinary` with BIT output writes outside the output (confirmed)"
+
+msgid "`kernal_bit_RealToBinary_Forward` は、グリッドを丸めて増えた端数のスレッドも最後の `y_ptr[y_unit] = y_bit` を実行する（範囲チェックがない）。たとえば `point_size` 784 を `block.z` の倍数に切り上げた分のスレッドが、出力バッファの後ろのデバイスメモリに書き込む。 compute-sanitizer の memcheck で「Invalid __global__ write … after allocation」が 225 件出る。"
+msgstr "In `kernal_bit_RealToBinary_Forward`, the extra threads added by rounding up the grid also execute the final `y_ptr[y_unit] = y_bit` (there is no range check). For example, the threads added by rounding `point_size` 784 up to a multiple of `block.z` write to the device memory after the output buffer. compute-sanitizer's memcheck reports 225 \"Invalid __global__ write … after allocation\" errors."
+
+msgid "デバイスメモリは `bbcuLocalHeap` のプールから再利用されるため、壊れる場所は確保の順序で 変わる。1 回目の forward は正しく、2 回目以降の forward で隣の層のデータが壊れて 結果が変わることがある。MNIST の LUT-CNN（`mom09`）のテスト 1 万枚では、GPU 推論の正解率が 0.9606（host 版は 0.9618）になり、6002 枚の出力が host 版と異なった。"
+msgstr "Device memory is reused from the pool of `bbcuLocalHeap`, so where the corruption lands depends on the order of allocation. The first forward is correct, but from the second forward on, the data of a neighboring layer may be corrupted and the results change. On the 10,000 test images of the MNIST LUT-CNN (`mom09`), the accuracy of GPU inference was 0.9606 (0.9618 for the host version), and 6002 images gave outputs different from the host version."
+
+msgid "修正後は memcheck の指摘が 0 件になり、GPU 推論の正解率は 0.9618 で host 版と同じになる。 GPU 版と host 版の出力に残る差は、`BinaryToReal` の計算順序による 1ulp 程度の差（GPU は `sum*gain`、host は `sum/n`。最大 6e-8）だけで、argmax は 1 万枚すべて一致する。"
+msgstr "After the fix, memcheck reports nothing, and the accuracy of GPU inference is 0.9618, the same as the host version. The only remaining difference between the GPU and host outputs is about 1 ulp from the order of computation in `BinaryToReal` (the GPU computes `sum*gain` and the host `sum/n`; at most 6e-8), and the argmax matches for all 10,000 images."
+
+msgid "BinaryBrain5 のカーネルは出力範囲を確認しており、この不具合はない（GPU 版の出力は host 版、 修正後の BinaryBrain4 と argmax がすべて一致する）。"
+msgstr "BinaryBrain5's kernel checks the output range and has no such bug (the argmax of the GPU output matches the host version and the fixed BinaryBrain4 everywhere)."
+
+msgid "42. 一部の層が forward のデータをスタックに積まない"
+msgstr "42\\. Some layers do not push the forward data onto the stack"
+
+msgid "BinaryBrain4 の層は、学習時の forward のデータを `PushFrameBuffer` でスタックに積み、 backward で `PopFrameBuffer` で取り出す。同じ層を 1 ステップで何度も通す（RNN の展開） と、各 backward はそれぞれの forward のデータを使う。ところが次のデータはスタックに 積まず、最後の forward の値だけを持つ。"
+msgstr "BinaryBrain4's layers push the data of the training forward onto a stack with `PushFrameBuffer` and pop it in backward with `PopFrameBuffer`. When the same layer is passed several times in a step (unrolled RNNs), each backward uses the data of its own forward. The following data, however, is not pushed and only the value of the last forward is kept."
+
+msgid "`DifferentiableLutN` の BN のバッチ統計量（`m_mean`・`m_rstd`）と、 `StochasticBatchNormalization` の `m_mean` など"
+msgstr "The batch statistics of BN in `DifferentiableLutN` (`m_mean`, `m_rstd`), `m_mean` of `StochasticBatchNormalization` and others"
+
+msgid "`Dropout` のマスク、`Softmax` の出力、`StochasticLutN`・`StochasticMaxPooling`・ `MicroMlpAffine` の入力など、単一の `m_x_buf` / `m_y_buf` を使う層"
+msgstr "Layers that use a single `m_x_buf` / `m_y_buf`, such as the mask of `Dropout`, the output of `Softmax`, and the inputs of `StochasticLutN`, `StochasticMaxPooling` and `MicroMlpAffine`"
+
+msgid "そのため、これらの層を同じステップで複数回通すと、最後の forward 以外の backward が 誤った値で勾配を計算する（コードを読んで確認した。実行しての確認はしていない）。"
+msgstr "Therefore, when these layers are passed several times in the same step, every backward except the one for the last forward computes gradients with wrong values (confirmed by reading the code, not by running it)."
+
+msgid "BinaryBrain5 は、backward に使うデータ（BN の統計量やマスクを含む）をすべての層で スタックに積む（`docs/layers.md`）。"
+msgstr "BinaryBrain5 pushes the data used by backward (including the BN statistics and masks) onto the stack in every layer (`docs/layers.md`)."
+
+msgid "43. `device=\"RTL\"` などの Verilog 出力が `bb_lut` に無いパラメータを渡す（確認済み）"
+msgstr "43\\. Verilog output such as `device=\"RTL\"` passes a parameter that `bb_lut` does not have (confirmed)"
+
+msgid "`ExportVerilog.h` の `ExportVerilog_LutModel`（`device` に `\"RTL\"` や Xilinx の デバイスを指定したとき）は、`bb_lut` のインスタンスに `INIT_REG` パラメータを渡す。 しかし、BinaryBrain4 の `samples/verilog/mnist/common/bb_lut.v` にも、jelly の 各プロジェクトの `bb_lut.v`（7 個）にも、`INIT_REG` パラメータが無い。"
+msgstr "`ExportVerilog_LutModel` in `ExportVerilog.h` (when `device` is `\"RTL\"` or a Xilinx device) passes the `INIT_REG` parameter to the `bb_lut` instances. However, neither BinaryBrain4's `samples/verilog/mnist/common/bb_lut.v` nor the `bb_lut.v` of the jelly projects (7 files) has an `INIT_REG` parameter."
+
+msgid "このため、厳密なツールではエラーになり、出力した Verilog を動かせない。 例えば Verilator 5.052 は `PINNOTFOUND` エラーになる。"
+msgstr "Strict tools therefore report an error and the generated Verilog cannot run. For example, Verilator 5.052 reports a `PINNOTFOUND` error."
+
+msgid "BinaryBrain5 は、出力の互換性を保つため、BinaryBrain4 と同じ Verilog を出力する。 その代わり、BinaryBrain5 の `examples/verilog/common/bb_lut.v` に、使わない `INIT_REG` パラメータを追加した。`tests/test_verilog.py` で、`device=\"\"` と `\"RTL\"` の出力を Verilator、Icarus Verilog、xsim で動かし、BinaryBrain5 の推論と 一致することを確認している。"
+msgstr "To keep the output compatible, BinaryBrain5 writes the same Verilog as BinaryBrain4, and instead adds an unused `INIT_REG` parameter to BinaryBrain5's `examples/verilog/common/bb_lut.v`. `tests/test_verilog.py` runs the outputs for `device=\"\"` and `\"RTL\"` on Verilator, Icarus Verilog and xsim and confirms that they match the inference of BinaryBrain5."
+
+msgid "44. Verilog サンプルのシミュレーション設定が jelly の古いディレクトリを指す（確認済み）"
+msgstr "44\\. The simulation settings of the Verilog samples point to old jelly directories (confirmed)"
+
+msgid "`samples/verilog/mnist/*/` の iverilog、Verilator、xsim の設定ファイル （`iverilog_cmd.txt`、`verilator_cmd.txt`、`xvlog_cmd.txt`）は、jelly のモジュールを `jelly/rtl/library`、`jelly/rtl/image` などから探す。しかし、サブモジュールで 固定している jelly（70f97f69）では、これらは `jelly/rtl/v1/` の下に移動している。 このため、LUT-CNN とセグメンテーションのテストベンチは、jelly のモジュールが 見つからずに動かない。"
+msgstr "The iverilog, Verilator and xsim settings files of `samples/verilog/mnist/*/` (`iverilog_cmd.txt`, `verilator_cmd.txt`, `xvlog_cmd.txt`) look for the jelly modules in `jelly/rtl/library`, `jelly/rtl/image` and so on. In the jelly pinned by the submodule (70f97f69), however, they have moved under `jelly/rtl/v1/`. Therefore the testbenches of the LUT-CNN and segmentation do not run because the jelly modules are not found."
+
+msgid "BinaryBrain5 の `examples/verilog/` は `jelly/rtl/v1/` を探す（jelly は同じ 70f97f69 をサブモジュールとして固定している）。"
+msgstr "BinaryBrain5's `examples/verilog/` looks in `jelly/rtl/v1/` (jelly is pinned to the same 70f97f69 as a submodule)."
+

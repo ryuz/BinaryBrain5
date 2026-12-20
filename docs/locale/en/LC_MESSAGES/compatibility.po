@@ -1,0 +1,189 @@
+# English translation of the BinaryBrain5 documentation.
+# Copyright (C) 2018-2026, Ryuji Fuchikami
+# This file is distributed under the same license as the BinaryBrain5 package.
+msgid ""
+msgstr ""
+"Project-Id-Version: BinaryBrain5 0.1.0\n"
+"Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
+"POT-Creation-Date: 2026-12-20 19:35+0900\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language: en\n"
+"Language-Team: English\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+msgid "BinaryBrain4 / BinaryBrain5 対応状況"
+msgstr "BinaryBrain4 / BinaryBrain5 status"
+
+msgid "領域"
+msgstr "Area"
+
+msgid "状態"
+msgstr "Status"
+
+msgid "Memory、Tensor、FrameBuffer"
+msgstr ""
+
+msgid "基盤実装済み。view/offset と全互換試験は未完了"
+msgstr "The foundation is implemented. Views/offsets and the full compatibility tests are not complete"
+
+msgid "DataType"
+msgstr ""
+
+msgid "BIT/BINARY、浮動小数、整数を実装。LUT 層は `bin_dtype=BIT` で BIT フレームバッファを受け渡す（GPU は BIT のまま計算）"
+msgstr "BIT/BINARY, floating point and integers are implemented. LUT layers pass BIT frame buffers with `bin_dtype=BIT` (the GPU computes in BIT)"
+
+msgid "層 API"
+msgstr "Layer API"
+
+msgid "BinaryBrain4 と同じモデルインターフェース（`set_input_shape`、`forward(x, train)`、`backward`、`get_parameters`/`get_gradients`、`OptimizerAdam.set_variables`）。LUT 層と FP32 層を同じ `Sequential` に混在可能（[layers.md](layers.md)）"
+msgstr "The same model interface as BinaryBrain4 (`set_input_shape`, `forward(x, train)`, `backward`, `get_parameters`/`get_gradients`, `OptimizerAdam.set_variables`). LUT layers and FP32 layers can be mixed in the same `Sequential` ([layers.md](layers.md))"
+
+msgid "LUT ネットワーク"
+msgstr "LUT networks"
+
+msgid "DifferentiableLut（BN・2 値化）、AverageLut（`binarize_input` を含む）、RealToBinary（深さ方向変調を含む）、BinaryToReal（`depth_integration_size`・`output_shape` によるチャネル方向の積算を含む）を BinaryBrain4 と同じ数値仕様で CPU/CUDA 実装。BinaryBrain4 と数値比較済み（RealToBinary・ReLU の保存形式はバイト単位で一致）。FP32 型の 2 値は `0/1`（binarybrain4-issues.md の 6 を直した修正版 BinaryBrain4 と同じ）"
+msgstr "DifferentiableLut (BN, binarization), AverageLut (including `binarize_input`), RealToBinary (including depth-wise modulation) and BinaryToReal (including channel-wise integration with `depth_integration_size` and `output_shape`) are implemented for CPU/CUDA with the same numerical specification as BinaryBrain4, and compared numerically with BinaryBrain4 (the saved formats of RealToBinary and ReLU match byte for byte). Binary values of the FP32 type are `0/1` (the same as the fixed BinaryBrain4 that corrects item 6 of binarybrain4-issues.md)"
+
+msgid "Convolution2d / MaxPooling / Sequential"
+msgstr ""
+
+msgid "BinaryBrain4 と同じコンテナ型 Convolution2d（`padding=\"valid\"` / `\"same\"`、境界モード 5 種、`border_value`。BinaryBrain4 の stride ≥ 2 の backward などの不具合は直した実装。[binarybrain4-issues.md](binarybrain4-issues.md) の 14〜16）。MaxPooling は FP32 型・BIT 型の backward を `fw_dtype` で切り替え（窓内がすべて 0 なら勾配を捨てる。binarybrain4-issues.md の 7 を直した修正版と同じ）。CPU/CUDA"
+msgstr "A container-type Convolution2d as in BinaryBrain4 (`padding=\"valid\"` / `\"same\"`, five border modes, `border_value`; BinaryBrain4's bugs such as the backward pass with stride ≥ 2 are fixed, items 14–16 of [binarybrain4-issues.md](binarybrain4-issues.md)). MaxPooling switches the backward pass between the FP32 and BIT types with `fw_dtype` (the gradient is discarded when the window is all 0, the same as the fixed version for item 7 of binarybrain4-issues.md). CPU/CUDA"
+
+msgid "DenseAffine / ReLU"
+msgstr ""
+
+msgid "CPU/CUDA。DenseAffine の初期化方式は BinaryBrain4 と同じ（乱数系列は異なる）。入力形状が決まる前の層の保存データも BinaryBrain4 と同じ（BatchNormalization・DepthwiseDenseAffine も同様）。`ReLU(bin_dtype=BIT)` と `binary` コマンドによる 2 値化、BIT 入力の `±1` 展開も BinaryBrain4 と同じ。Cifar10DenseCnn 型の BIT ネットワークは同一パラメータで 1 ステップ学習後の出力まで BinaryBrain4 と一致"
+msgstr "CPU/CUDA. The initialization of DenseAffine is the same as BinaryBrain4 (the random sequence differs). The saved data of layers whose input shape is not yet set is also the same as BinaryBrain4 (likewise for BatchNormalization and DepthwiseDenseAffine). Binarization with `ReLU(bin_dtype=BIT)` and the `binary` command, and the `±1` expansion of BIT inputs, are the same as BinaryBrain4. A BIT network of the Cifar10DenseCnn type matches BinaryBrain4 up to the outputs after one training step from the same parameters"
+
+msgid "BatchNormalization / Binarize / HardTanh"
+msgstr ""
+
+msgid "CPU/CUDA。BinaryBrain4 と数値比較済み（BatchNormalization は相対誤差 1e-6 以下、Binarize・HardTanh は完全一致）。`Binarize` 系（ReLU・Sigmoid・HardTanh を含む）は、binarybrain4-issues.md の 2 を直した修正版 BinaryBrain4 のバージョン 2 で `binary_low`・`binary_high` も保存し、バージョン 1 も読める"
+msgstr "CPU/CUDA. Compared numerically with BinaryBrain4 (BatchNormalization within a relative error of 1e-6; Binarize and HardTanh match exactly). The `Binarize` family (including ReLU, Sigmoid and HardTanh) also saves `binary_low` and `binary_high` in version 2 of the fixed BinaryBrain4 that corrects item 2 of binarybrain4-issues.md, and reads version 1 as well"
+
+msgid "UpSampling"
+msgstr ""
+
+msgid "BinaryBrain4 と同じ（`fill`、BIT）。CPU/CUDA。BinaryBrain4 と完全一致・保存形式も同一"
+msgstr "The same as BinaryBrain4 (`fill`, BIT). CPU/CUDA. Matches BinaryBrain4 exactly, with the same saved format"
+
+msgid "Switcher / send_command"
+msgstr ""
+
+msgid "`Switcher`、`send_command`（`parameter_lock`、`switch_model`、`binary` など）、`name=`（保存データに書く）、Sequential のサブクラス化、`get_info`・`get_input_shape`・`get_output_shape`。Switcher の保存形式は BinaryBrain4 と同一（MNIST セグメンテーションの 30 層 Switcher ネットワーク 5.3 MB がバイト単位で一致）。`parameter_lock` 時の forward は完全一致、backward は相対 1e-5（加算順序）"
+msgstr "`Switcher`, `send_command` (`parameter_lock`, `switch_model`, `binary` and others), `name=` (written to the saved data), subclassing of Sequential, `get_info`, `get_input_shape`, `get_output_shape`. The saved format of Switcher is the same as BinaryBrain4 (the 5.3 MB, 30-layer Switcher network of the MNIST segmentation matches byte for byte). With `parameter_lock`, forward matches exactly and backward within a relative 1e-5 (order of additions)"
+
+msgid "Sigmoid / Softmax / AveragePooling / Reshape"
+msgstr ""
+
+msgid "CPU（CUDA 入力は host で計算）"
+msgstr "CPU (CUDA inputs are computed on the host)"
+
+msgid "Optimizer"
+msgstr ""
+
+msgid "`OptimizerSgd`、`OptimizerAdaGrad`、`OptimizerAdam`。BinaryBrain4 の更新式。`update`（= `step` + `zero_grad`）、`step`、`zero_grad`、`set_learning_rate`。host パラメータは CPU、device パラメータは CUDA で更新。基底クラス `bb.Optimizer`"
+msgstr "`OptimizerSgd`, `OptimizerAdaGrad`, `OptimizerAdam`, with the update formulas of BinaryBrain4. `update` (= `step` + `zero_grad`), `step`, `zero_grad`, `set_learning_rate`. Host parameters are updated on the CPU and device parameters on CUDA. Base class `bb.Optimizer`"
+
+msgid "Loss / Metrics"
+msgstr ""
+
+msgid "`LossSoftmaxCrossEntropy`、`LossMeanSquaredError`（`reduction`）、`LossSigmoidCrossEntropy`、`LossCrossEntropy`、`LossBinaryCrossEntropy`（CPU/CUDA）。基底クラス `bb.LossFunction` / `bb.Metrics`。`MetricsCategoricalAccuracy`、`MetricsBinaryCategoricalAccuracy`、`MetricsMeanSquaredError`（`get_metrics_string()` 付き）。BinaryBrain4 と数値比較済み（CPU は完全一致）。`LossSoftmaxCrossEntropy` と `MetricsCategoricalAccuracy` は BinaryBrain4 と同じく形状の先頭軸をチャネルとして画素ごとに計算し（`[C, H, W]` のセグメンテーション出力）、勾配は教師の和（one-hot なら frame 数）で割る。`mini_batch_size` を渡すと代わりにその値で割る（BinaryBrain5 の拡張）"
+msgstr "`LossSoftmaxCrossEntropy`, `LossMeanSquaredError` (`reduction`), `LossSigmoidCrossEntropy`, `LossCrossEntropy`, `LossBinaryCrossEntropy` (CPU/CUDA). Base classes `bb.LossFunction` / `bb.Metrics`. `MetricsCategoricalAccuracy`, `MetricsBinaryCategoricalAccuracy`, `MetricsMeanSquaredError` (with `get_metrics_string()`). Compared numerically with BinaryBrain4 (exact match on the CPU). As in BinaryBrain4, `LossSoftmaxCrossEntropy` and `MetricsCategoricalAccuracy` treat the first axis of the shape as channels and compute per pixel (segmentation outputs `[C, H, W]`), and the gradient is divided by the sum of the targets (the number of frames for one-hot targets). When `mini_batch_size` is given, it is divided by that value instead (a BinaryBrain5 extension)"
+
+msgid "データローダ"
+msgstr "Data loaders"
+
+msgid "MNIST IDX / gzip IDX の Rust/Python 読み込みを実装。CIFAR-10 はサンプル（`examples/cifar10_data.py`、バイナリ版）で読み込む"
+msgstr "Reading MNIST IDX / gzip IDX is implemented in Rust/Python. CIFAR-10 is read by the samples (`examples/cifar10_data.py`, binary version)"
+
+msgid "Python / NumPy"
+msgstr ""
+
+msgid "PyO3/maturin と NumPy 変換。FrameBuffer の `+ - * /`（FrameBuffer・数値。CPU/CUDA）。`bb.DType`・`bb.Border` は BinaryBrain4 と同じ値。`get_version_string`、`get_device_name`、`set_device`、`get_device_allocated_memory_size`、`garbage_collect_device_memory`、`make_image_tile`、`write_ppm`"
+msgstr "PyO3/maturin and NumPy conversion. `+ - * /` on FrameBuffer (FrameBuffer or number; CPU/CUDA). `bb.DType` and `bb.Border` have the same values as BinaryBrain4. `get_version_string`, `get_device_name`, `set_device`, `get_device_allocated_memory_size`, `garbage_collect_device_memory`, `make_image_tile`, `write_ppm`"
+
+msgid "Python の補助 API"
+msgstr "Python helper API"
+
+msgid "BinaryBrain4 の公開名のうち、次以外はすべて同名・同じ引数で使える（コンストラクタの引数も BinaryBrain4 と同じ）。`int/bool/string_to_bytes`・`*_from_bytes`、`dump_object_header`・`load_object_header`、`dtype_*`、`is_date_string`、`remove_backups`、`get_load_networks_path`、`copy_network_files`、`make_lut_func_name`、`dump_hls_lut_node`、`get_model_list`・`get_model_list_for_rtl`。`bb.Object`・`bb.Model`・`bb.SparseModel` は仮想基底クラスで、`isinstance` で判定できる（BinaryBrain5 の層クラスを登録済み。継承して新しい層を作る用途には使えない。`LossFunction`・`Metrics`・`Optimizer` も同じで、メソッドは派生クラスにある）。クラスのメソッドも BinaryBrain4 と同じものを持つ。層: `dump`・`load`・`get_object_name`・`is_named`・`print_info`・`clear`・`get_input/output_node_size`・`forward_multi` などの `*_multi`（入力 1 つ）、`Sequential` の `remove`・`set_model_list`・`[i] =`、`Convolution2d.get_sub_layer`、`AverageLut`・`MaxLut` の `set_connection_list`・`set_node_connection_index`、`BatchNormalization`・`BinaryDenseAffine` の `mean`・`rstd`、`DifferentiableLut` の `get_gamma`・`get_beta`・`get_mean`・`get_var`。`FrameBuffer`・`Tensor`: `get_*`、`numpy`（BIT は BinaryBrain4 と同じくフレーム方向に詰めた `uint8`）、`set_numpy`、`zeros`・`zeros_like`、`astype`、`fill_zero`、`isnan`・`min`・`max`・`sum`・`mean`・`var`・`std`、`quantize`、`*_inplace`、四則演算、`dumps`・`loads`・`dump`・`load`（BinaryBrain4 の保存データを読み書きできる。`Tensor` は同じバイト列、`FrameBuffer` はフレーム方向の詰め物を 0 にする点だけが違う）。損失関数・評価関数・オプティマイザの `dumps`・`loads` も BinaryBrain4 と同じバイト列（BinaryBrain4 と同じくオプティマイザの内部状態は含まない）。`Variables()`・`append`・`get_size`・`at`。**非対応**: 保存データから層を新しく組み立てる `object_loads`・`object_load`・`core_object_loads`・`model_creator`・`*_creator_regist`・`framebuffer_creator`（BinaryBrain5 は既存のネットワークに `loads` で読み込む）、C++ core 内部の名前（`search_core_*`、`get_core_*`、`make_core_object_name`、`split_core_object_name`）、`bb.models` などのサブモジュール名（すべて `bb` 直下にある）、空の `FrameBuffer()`、`RealToBinary` の `value_generator`・`framewise`、`Sigmoid`・`HardTanh` の `bin_dtype=BIT`、層の旧形式の `dump_bytes`・`load_bytes`（`dumps`・`loads` を使う）、内部のバッファスタック `push`・`pop`・`top`、`Convolution2d` の `append`・`remove`・`set_model_list`（BinaryBrain4 の `Sequential` 継承による名残）、`Variables[i]` の書き換え（値のコピーを返す）"
+msgstr "All public names of BinaryBrain4 except the following can be used with the same names and arguments (constructor arguments included): `int/bool/string_to_bytes`, `*_from_bytes`, `dump_object_header`, `load_object_header`, `dtype_*`, `is_date_string`, `remove_backups`, `get_load_networks_path`, `copy_network_files`, `make_lut_func_name`, `dump_hls_lut_node`, `get_model_list`, `get_model_list_for_rtl`. `bb.Object`, `bb.Model` and `bb.SparseModel` are virtual base classes for `isinstance` checks (the layer classes of BinaryBrain5 are registered; they cannot be inherited to make new layers. The same holds for `LossFunction`, `Metrics` and `Optimizer`, whose methods are in the derived classes). The classes have the same methods as BinaryBrain4. Layers: `dump`, `load`, `get_object_name`, `is_named`, `print_info`, `clear`, `get_input/output_node_size`, the `*_multi` methods such as `forward_multi` (one input), `remove`, `set_model_list` and `[i] =` of `Sequential`, `Convolution2d.get_sub_layer`, `set_connection_list` and `set_node_connection_index` of `AverageLut` and `MaxLut`, `mean` and `rstd` of `BatchNormalization` and `BinaryDenseAffine`, `get_gamma`, `get_beta`, `get_mean` and `get_var` of `DifferentiableLut`. `FrameBuffer` and `Tensor`: `get_*`, `numpy` (BIT is `uint8` packed along the frames, as in BinaryBrain4), `set_numpy`, `zeros`, `zeros_like`, `astype`, `fill_zero`, `isnan`, `min`, `max`, `sum`, `mean`, `var`, `std`, `quantize`, `*_inplace`, arithmetic, `dumps`, `loads`, `dump`, `load` (the saved data of BinaryBrain4 can be read and written; `Tensor` gives the same bytes, and `FrameBuffer` differs only in writing the padding along the frames as 0). `dumps` and `loads` of the loss functions, metrics and optimizers also give the same bytes as BinaryBrain4 (as in BinaryBrain4, the internal state of the optimizers is not included). `Variables()`, `append`, `get_size`, `at`. **Not supported**: building new layers from saved data with `object_loads`, `object_load`, `core_object_loads`, `model_creator`, `*_creator_regist` and `framebuffer_creator` (BinaryBrain5 reads into an existing network with `loads`), the internal names of the C++ core (`search_core_*`, `get_core_*`, `make_core_object_name`, `split_core_object_name`), submodule names such as `bb.models` (everything is directly under `bb`), an empty `FrameBuffer()`, `value_generator` and `framewise` of `RealToBinary`, `bin_dtype=BIT` of `Sigmoid` and `HardTanh`, the old layer methods `dump_bytes` and `load_bytes` (use `dumps` and `loads`), the internal buffer stack `push`, `pop` and `top`, `append`, `remove` and `set_model_list` of `Convolution2d` (left over from BinaryBrain4's inheritance from `Sequential`), and assignment to `Variables[i]` (it returns a copy of the value)"
+
+msgid "BinaryLut"
+msgstr ""
+
+msgid "推論用 LUT（N=1〜6）。`import_layer` / `from_sparse_model` のテーブルは BinaryBrain4 とバイト単位で一致。CPU/CUDA"
+msgstr "LUTs for inference (N=1–6). The tables of `import_layer` / `from_sparse_model` match BinaryBrain4 byte for byte. CPU/CUDA"
+
+msgid "保存・読み込み"
+msgstr "Saving and loading"
+
+msgid "BinaryBrain4 の `.bb_net` 形式（`save_networks` / `load_networks` / `dumps` / `loads`）。上記の全層で相互に読み書きでき、書き戻しはバイト単位で一致（[fpga.md](fpga.md)）"
+msgstr "BinaryBrain4's `.bb_net` format (`save_networks` / `load_networks` / `dumps` / `loads`). All the layers above can be read and written in both directions, and writing back matches byte for byte ([fpga.md](fpga.md))"
+
+msgid "Verilog 出力"
+msgstr "Verilog output"
+
+msgid "`make_verilog_lut_layers` / `make_verilog_lut_cnv_layers` / `$readmemb` データ。出力は BinaryBrain4 と同一文字列。RTL シミュレーションで推論と一致を確認"
+msgstr "`make_verilog_lut_layers` / `make_verilog_lut_cnv_layers` / `$readmemb` data. The output is the same string as BinaryBrain4. Agreement with inference is confirmed by RTL simulation"
+
+msgid "確率的 LUT ネットワーク"
+msgstr "Stochastic LUT networks"
+
+msgid "非 2 値モード DifferentiableLut（`lut_binarize` 含む）、StochasticMaxPooling、Reduce。CPU/CUDA。BinaryBrain4 の CPU 実行と比較済み（1 ステップ目の forward は完全一致）。BinaryBrain4 の GPU 実行は backward に不具合があり（binarybrain4-issues.md の 20・21）、BN 付きの forward でも CPU 実行と最大 4e-4 ずれる"
+msgstr "Non-binary-mode DifferentiableLut (including `lut_binarize`), StochasticMaxPooling, Reduce. CPU/CUDA. Compared with BinaryBrain4 running on the CPU (the forward pass of the first step matches exactly). BinaryBrain4 on the GPU has bugs in the backward pass (items 20 and 21 of binarybrain4-issues.md), and even its forward pass with BN differs from the CPU by up to 4e-4"
+
+msgid "DepthwiseDenseAffineQuantize"
+msgstr ""
+
+msgid "CPU/CUDA。保存形式は BinaryBrain4 と同一。量子化は BinaryBrain4 の CPU 版の式（BinaryBrain4 の CUDA 版は負の値を 0 方向に丸める。binarybrain4-issues.md の 22）。forward・backward は numpy の参照実装と 1e-6 以内で一致"
+msgstr "CPU/CUDA. The saved format is the same as BinaryBrain4. Quantization follows the formula of BinaryBrain4's CPU version (BinaryBrain4's CUDA version rounds negative values toward 0, item 22 of binarybrain4-issues.md). Forward and backward match a NumPy reference implementation within 1e-6"
+
+msgid "HLS 出力"
+msgstr "HLS output"
+
+msgid "`make_hls_lut_layer` / `dump_hls_lut_layer`。出力は BinaryBrain4 と同一文字列"
+msgstr "`make_hls_lut_layer` / `dump_hls_lut_layer`. The output is the same string as BinaryBrain4"
+
+msgid "Dropout / Shuffle / BitEncode / InsertBitError / Concatenate"
+msgstr ""
+
+msgid "CPU/CUDA。保存形式は BinaryBrain4 と同一（Concatenate は binarybrain4-issues.md の 28 の部分を 0 で書く。InsertBitError は 27 を直した修正版 BinaryBrain4 のバージョン 2 で `mask_mode` も保存し、バージョン 1 も読める）。Shuffle・BitEncode・Concatenate・Dropout（推論）は BinaryBrain4 と完全一致。Dropout は BinaryBrain4 と同じくノード単位（ミニバッチの全フレームで同じマスク）。Concatenate は `forward([x0, x1, ...])`・`backward(dy)` で入力勾配のリストを返す。BitEncode・InsertBitError・Concatenate の BinaryBrain4 の不具合は直した実装（binarybrain4-issues.md の 25〜30）"
+msgstr "CPU/CUDA. The saved formats are the same as BinaryBrain4 (Concatenate writes the part of item 28 of binarybrain4-issues.md as 0; InsertBitError also saves `mask_mode` in version 2 of the fixed BinaryBrain4 that corrects item 27, and reads version 1 as well). Shuffle, BitEncode, Concatenate and Dropout (inference) match BinaryBrain4 exactly. As in BinaryBrain4, Dropout works per node (the same mask for all frames of the mini-batch). Concatenate takes `forward([x0, x1, ...])` and returns the list of input gradients from `backward(dy)`. The BinaryBrain4 bugs of BitEncode, InsertBitError and Concatenate are fixed (items 25–30 of binarybrain4-issues.md)"
+
+msgid "MaxLut / ConvolutionIm2Col / ConvolutionCol2Im / DepthwiseDenseAffine / DifferentiableLutBlock"
+msgstr ""
+
+msgid "CPU/CUDA。保存形式は BinaryBrain4 と同一（バイト単位で一致を確認）。MaxLut は 0/1 入力で forward・backward とも BinaryBrain4 と一致。LUT テーブルは OR（BinaryBrain4 の不具合は直した実装。binarybrain4-issues.md の 31〜33）。ConvolutionIm2Col / Col2Im は forward・backward とも BinaryBrain4 と一致（`\"same\"` で stride ≥ 2 の backward を除く。binarybrain4-issues.md の 14）。DepthwiseDenseAffine は 3e-8 以内で一致。DifferentiableLutBlock は BinaryBrain4 の保存データを読み込んで推論結果が一致"
+msgstr "CPU/CUDA. The saved formats are the same as BinaryBrain4 (confirmed byte for byte). MaxLut matches BinaryBrain4 in forward and backward with 0/1 inputs. Its LUT table is OR (BinaryBrain4's bugs are fixed, items 31–33 of binarybrain4-issues.md). ConvolutionIm2Col / Col2Im match BinaryBrain4 in forward and backward (except the backward pass with `\"same\"` and stride ≥ 2, item 14 of binarybrain4-issues.md). DepthwiseDenseAffine matches within 3e-8. DifferentiableLutBlock reads BinaryBrain4's saved data and gives the same inference results"
+
+msgid "DenseAffineQuantize / BinaryDenseAffine"
+msgstr ""
+
+msgid "CPU/CUDA。保存形式は BinaryBrain4 と同一（バイト単位で一致を確認）。DenseAffineQuantize は numpy の参照実装と一致（量子化は BinaryBrain4 の CPU 版の式。binarybrain4-issues.md の 22）。入力バッファは書き換えない（同 35）。BinaryDenseAffine は forward・backward・推論とも BinaryBrain4 と 6e-6 以内で一致（`bin_dtype=BIT` の出力も一致）"
+msgstr "CPU/CUDA. The saved formats are the same as BinaryBrain4 (confirmed byte for byte). DenseAffineQuantize matches a NumPy reference implementation (quantization follows the formula of BinaryBrain4's CPU version, item 22 of binarybrain4-issues.md). It does not modify the input buffer (item 35). BinaryDenseAffine matches BinaryBrain4 within 6e-6 in forward, backward and inference (the `bin_dtype=BIT` output matches as well)"
+
+msgid "その他の層"
+msgstr "Other layers"
+
+msgid "MicroMlp など C++ 版のみの層は未実装"
+msgstr "Layers that exist only in the C++ edition, such as MicroMlp, are not implemented"
+
+msgid "PyTorch/DLPack"
+msgstr ""
+
+msgid "未実装"
+msgstr "Not implemented"
+
+msgid "BinaryBrain4 の不具合と型による不整合は [binarybrain4-issues.md](binarybrain4-issues.md) にまとめている。"
+msgstr "The bugs of BinaryBrain4 and its type inconsistencies are summarized in [binarybrain4-issues.md](binarybrain4-issues.md)."
+
+msgid "数値一致が必要な機能は、BinaryBrain4 の CPU 結果を fixture として Rust テスト に追加する。GPU の並列演算と乱数については許容差を明示する。"
+msgstr "Features that require numerical agreement get Rust tests with BinaryBrain4's CPU results as fixtures. Tolerances are stated explicitly for parallel GPU operations and random numbers."
+

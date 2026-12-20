@@ -326,7 +326,8 @@ python $D/run_sim.py --simulator verilator
 
 ## ドキュメント
 
-ドキュメントは <https://ryuz.github.io/BinaryBrain5/> で読めます（ソースは `docs/`）。
+ドキュメントは <https://ryuz.github.io/BinaryBrain5/> で読めます（ソースは `docs/`。
+英語版は <https://ryuz.github.io/BinaryBrain5/en/>）。
 LUT-Network の理論は「[はじめに](https://ryuz.github.io/BinaryBrain5/introduction.html)」に、
 もう少し詳しく書いています。
 

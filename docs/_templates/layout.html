@@ -1,0 +1,33 @@
+{#- BinaryBrain5 documentation: the language switch and the notice on pages
+    that have no English translation. The Japanese edition is the site root
+    and the English edition is its en/ directory. -#}
+{% extends "!layout.html" %}
+
+{% block menu %}
+{{ super() }}
+<p class="caption" role="heading"><span class="caption-text">Language</span></p>
+<ul>
+  {%- if language == "en" %}
+  <li class="toctree-l1"><a class="reference internal" href="{{ pathto('../' + pagename + '.html', 1) }}">日本語</a></li>
+  <li class="toctree-l1 current"><a class="reference internal current" href="#">English</a></li>
+  {%- else %}
+  <li class="toctree-l1 current"><a class="reference internal current" href="#">日本語</a></li>
+  <li class="toctree-l1"><a class="reference internal" href="{{ pathto('en/' + pagename + '.html', 1) }}">English</a></li>
+  {%- endif %}
+</ul>
+{% endblock %}
+
+{% block document %}
+{%- if language == "en" and pagename.startswith("api/") and pagename != "api/index" %}
+<div class="admonition note">
+  <p class="admonition-title">Note</p>
+  <p>The API reference is available in Japanese only.</p>
+</div>
+{%- elif language == "en" and pagename not in translated_pages and pagename not in ("genindex", "search") %}
+<div class="admonition note">
+  <p class="admonition-title">Note</p>
+  <p>This page has not been translated into English yet; the Japanese original is shown.</p>
+</div>
+{%- endif %}
+{{ super() }}
+{% endblock %}
