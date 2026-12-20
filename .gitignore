@@ -12,3 +12,4 @@ __pycache__/
 /examples/verilog/*/build_*/
 /examples/verilog/*/*.log
 /examples/verilog/*/*.vcd
+/docs/_build/
