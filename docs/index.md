@@ -6,7 +6,14 @@ BinaryBrain は、FPGA の LUT（Look-up Table）を直接学習させる LUT-Ne
 Python から利用できます。
 
 - ソースコード: <https://github.com/ryuz/BinaryBrain5>
-- LUT-Network の概要: [README](https://github.com/ryuz/BinaryBrain5#readme)
+
+```{toctree}
+:maxdepth: 2
+:caption: はじめに
+
+introduction
+quick-start
+```
 
 ```{toctree}
 :maxdepth: 2

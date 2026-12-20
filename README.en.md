@@ -337,7 +337,8 @@ examples, are in [docs/fpga.md](docs/fpga.md).
 
 ## Documents
 
-The documents under `docs/` are written in Japanese.
+The documents are at <https://ryuz.github.io/BinaryBrain5/> (sources in `docs/`),
+currently in Japanese only.
 
 | Document | Contents |
 |---|---|
