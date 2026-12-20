@@ -31,7 +31,6 @@
 | `examples/numpy_operations.py` | NumPy と Tensor/FrameBuffer の変換・加算 | — |
 | `examples/lut_bench.rs` | LUT 層の CPU マイクロベンチマーク | — |
 | `examples/binarybrain_system.py` | バージョン・GPU 情報・デバイス選択・ホスト専用モード | `samples/python/introduction/binarybrain_system.ipynb` |
-| `examples/framebuffer.ipynb` | FrameBuffer の対話的確認 | — |
 
 `samples/python/introduction/google_colab.ipynb`（Google Colab での `pip install
 binarybrain`）は BinaryBrain5 が PyPI に無いため対応しない。後半の GPU 情報表示は
@@ -73,7 +72,6 @@ BinaryBrain4（4.3.2、GPU）の値は同じネットワーク・同じデータ
 | `mnist_dense_cnn.py` | 4 | 0.989, 0.987, 0.992, 0.993 | 0.987（1 エポック） | 3.3〜3.7 s / 5.1 s |
 | `mnist_differentiable_lut_hls.py` | 16 | 0.865 → 0.917（最高 0.925） | 0.871 → 0.930（最高 0.933） | 0.6〜0.7 s / 1.1 s |
 | `mnist_stochastic_lut_cnn.py`（ミニバッチ 32） | 4 | 0.931, 0.947, 0.953, 0.957。BinaryLut 変換後 0.939 | 0.705, 0.790, 0.856, 0.852。BinaryLut 変換後 0.806（記録） | 16 s / 約 110 s |
-
 | `mnist_differentiable_lut4_simple.py`（ミニバッチ 64、`N=4`） | 8 | 0.731, 0.758, 0.756, 0.783, 0.770, 0.756, 0.771, 0.762 | 0.781, 0.723, 0.751, 0.742, 0.786, 0.739, 0.799, 0.774 | 1.0 s / 2.0〜2.6 s |
 | `mnist_lut_mobilenet.py`（ミニバッチ 64） | 4 | 0.906, 0.855, 0.910, 0.929 | 0.893, 0.896（2 エポック） | 180 s / 515 s |
 | `mnist_ae_lut_cnn.py`（ミニバッチ 32、テスト MSE） | 4 | 0.114, 0.048, 0.071, 0.110 | 0.114, 0.036（2 エポック）。記録は 0.0154, 0.0114, 0.0095, 0.0079 | 147 s / 570 s |

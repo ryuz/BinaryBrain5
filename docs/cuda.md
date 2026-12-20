@@ -38,6 +38,7 @@ CUDA の呼出しは `src/cuda/` に集約し、他のモジュールは `extern
   2. pip の `nvidia-cublas` パッケージ（`pip install binarybrain5[cuda]` で入る。
      Python モジュールの読み込み時に場所を登録する）
   3. `LD_LIBRARY_PATH`、ビルドに使った CUDA の `lib64`（RUNPATH）、ldconfig
+
   見つからない場合、DenseAffine は CPU で計算する（他の層は GPU のまま）。
   `bb.is_cublas_available()` で確認できる。
 
