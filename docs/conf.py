@@ -19,7 +19,15 @@ language = "ja"
 
 extensions = [
     "myst_parser",
+    "sphinx.ext.autodoc",
+    "sphinx.ext.napoleon",
 ]
+
+# The API reference imports the installed `binarybrain5` extension.
+autodoc_default_options = {"member-order": "alphabetical"}
+autodoc_typehints = "none"
+napoleon_google_docstring = True
+napoleon_numpy_docstring = False
 
 source_suffix = {".md": "markdown"}
 root_doc = "index"
