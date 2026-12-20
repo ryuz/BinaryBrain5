@@ -1,0 +1,461 @@
+# English translation of the BinaryBrain5 documentation.
+# Copyright (C) 2018-2026, Ryuji Fuchikami
+# This file is distributed under the same license as the BinaryBrain5 package.
+msgid ""
+msgstr ""
+"Project-Id-Version: BinaryBrain5 0.1.0\n"
+"Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
+"POT-Creation-Date: 2026-12-20 19:33+0900\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language: en\n"
+"Language-Team: English\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+msgid "はじめに"
+msgstr "Introduction"
+
+msgid "BinaryBrain とは"
+msgstr "What is BinaryBrain"
+
+msgid "BinaryBrain は、主に当サイトが研究している LUT（Look-up Table）-Network を実験する ために作成したディープラーニング用のプラットフォームです。LUT-Network の評価を目的に 作成していますが、それ以外の用途にも利用できます。"
+msgstr "BinaryBrain is a deep learning platform created mainly to experiment with LUT (look-up table) Networks, which the author studies. It is made to evaluate LUT-Networks, but it can be used for other purposes as well."
+
+msgid "主な特徴は次のとおりです。"
+msgstr "Its main features are:"
+
+msgid "ニューラルネットワークの FPGA 化を主なターゲットにしている"
+msgstr "It mainly targets implementing neural networks on FPGAs"
+
+msgid "独自の Differentiable-LUT モデルにより、LUT の性能を最大限に引き出す学習ができる"
+msgstr "The original Differentiable-LUT model trains networks that make the most of LUTs"
+
+msgid "バイナリネットワークでありながら、バイナリ変調により Autoencoder や回帰分析が可能"
+msgstr "Although the networks are binary, binary modulation makes autoencoders and regression possible"
+
+msgid "学習したネットワークを、極めて軽量で低遅延な Verilog として出力できる"
+msgstr "Trained networks are written as extremely lightweight, low-latency Verilog"
+
+msgid "Python でネットワークを記述して学習できる（Rust からも利用可能）"
+msgstr "Networks are described and trained in Python (Rust can be used as well)"
+
+msgid "GPU（CUDA）に対応している"
+msgstr "GPUs (CUDA) are supported"
+
+msgid "基本的な使い方は、Python でネットワークを記述して学習し、その結果を Verilog などに 出力して FPGA に組み込む、というものです（[クイックスタート](quick-start.md)）。"
+msgstr "The basic usage is to describe and train a network in Python, write the result as Verilog or similar, and build it into an FPGA ([Quick start](quick-start.md))."
+
+msgid "BinaryBrain5 は、C++ で書かれた [BinaryBrain Version 4](https://github.com/ryuz/BinaryBrain) を Rust で作り直した ものです。Version 4 との関係は[互換性](compatibility.md)にまとめています。"
+msgstr "BinaryBrain5 is a rewrite in Rust of [BinaryBrain Version 4](https://github.com/ryuz/BinaryBrain), which is written in C++. The relation to Version 4 is summarized in [Compatibility](compatibility.md)."
+
+msgid "LUT-Network とは"
+msgstr "What is a LUT-Network"
+
+msgid "概要"
+msgstr "Overview"
+
+msgid "LUT-Network とは、パーセプトロンのモデルの代わりに LUT（ルックアップテーブル）の モデルを使うディープニューラルネットワークです。重みの乗算の代わりにテーブルを引く ので、パーセプトロンでは学習できない XOR のようなパターンも柔軟に学習できます。 乗算を使わないため、低性能な計算環境でも高速に推論できます。"
+msgstr "A LUT-Network is a deep neural network that uses a model of LUTs (look-up tables) instead of the perceptron model. Because it looks up a table instead of multiplying by weights, it can flexibly learn patterns such as XOR that a perceptron cannot. Without multiplications, it can infer fast even on low-performance hardware."
+
+msgid "特にこれをバイナリ化した Binary LUT-Network は、FPGA の LUT に直接変換できるため、 極めて高い演算効率を実現できます。さらに、バイナリ化の弱点をバイナリ変調で補います。"
+msgstr "In particular, the binarized version, the Binary LUT-Network, converts directly into the LUTs of an FPGA and achieves extremely high computational efficiency. Binary modulation compensates for the weaknesses of binarization."
+
+msgid "入力の初段からフルバイナリのネットワークにでき、効率が高い"
+msgstr "The network can be fully binary from the first layer, which makes it efficient"
+
+msgid "出力を多値に戻せるため、回帰分析や Autoencoder などにも適用できる"
+msgstr "The output can be turned back into multi-valued data, so it also applies to regression, autoencoders and so on"
+
+msgid "FPGA では 1 層の計算が 1 サイクルで終わるため、ナノ秒単位で認識できる"
+msgstr "On an FPGA, each layer is computed in one cycle, so recognition takes nanoseconds"
+
+msgid "安価で低消費電力な小型 FPGA から適用できる"
+msgstr "It fits even small, cheap and low-power FPGAs"
+
+msgid "高価な乗算器アレイが要らないので、電力、リアルタイム性、コストが課題となる エッジコンピューティングで、ちょっとした認識を実現するのに適しています。"
+msgstr "Since no expensive multiplier arrays are needed, it is suited to small recognition tasks in edge computing, where power, real-time performance and cost are the issues."
+
+msgid "デザインフロー"
+msgstr "Design flow"
+
+msgid "FPGA の回路は LUT で構成されています。BinaryBrain は、この LUT を直接学習させます。"
+msgstr "FPGA circuits are made of LUTs. BinaryBrain trains these LUTs directly."
+
+msgid "![LUT-Network のデザインフロー](images/LutNet_design_flow.png)"
+msgstr "![Design flow of a LUT-Network](images/LutNet_design_flow.png)"
+
+msgid "LUT-Network のデザインフロー"
+msgstr "Design flow of a LUT-Network"
+
+msgid "Python で LUT-Network を記述し、CPU または GPU で学習する"
+msgstr "Describe a LUT-Network in Python and train it on a CPU or GPU"
+
+msgid "学習した `DifferentiableLut` を、推論専用の `BinaryLut`（LUT のテーブル）に変換する"
+msgstr "Convert the trained `DifferentiableLut` into the inference-only `BinaryLut` (the LUT tables)"
+
+msgid "Verilog（または C++ 高位合成用のソース）を出力する"
+msgstr "Write Verilog (or source code for C++ high-level synthesis)"
+
+msgid "FPGA の開発ツールで論理合成する。出力した Verilog は、RTL シミュレーションで BinaryBrain の推論とビット単位で一致することを確かめられる（[FPGA 向け出力](fpga.md)）"
+msgstr "Synthesize it with the FPGA development tools. An RTL simulation confirms that the generated Verilog matches the inference of BinaryBrain bit for bit ([FPGA output](fpga.md))"
+
+msgid "テーブル化という考え方"
+msgstr "The idea of tabulation"
+
+msgid "ソフトウェアの最適化技法に、入力の組み合わせすべてについて計算済みの結果を表に しておく「テーブル化」があります。"
+msgstr "Among software optimization techniques is tabulation: computing the results for every combination of inputs in advance and keeping them in a table."
+
+msgid "バイナリネットワークでは、各層の入出力が 2 値化されています。例えば 32 入力・32 出力の 層なら、32 ビットで表せる 4G ビットのテーブルを 32 個持てば、その間がどんな計算で あってもテーブル化できます。4G ビットでは大きすぎますが、テーブルの大きさは入力数の 2 のべき乗なので、6 入力程度であればたった 64 ビットのテーブルに収まります。"
+msgstr "In a binary network, the inputs and outputs of each layer are binary. A layer with 32 inputs and 32 outputs, for example, can be tabulated with 32 tables of 4 Gbits each, addressed by the 32 bits, whatever the computation in between. 4 Gbits is far too large, but the table size is 2 to the power of the number of inputs, so with about 6 inputs a table fits in only 64 bits."
+
+msgid "そこで、ネットワークを少ない入力数の単位に細分化し、小さなテーブルをたくさん並べて ネットワークを記述しようというのが LUT-Network です。FPGA はハードウェア素子として LUT を大量に持ち、そのテーブルを書き換えてあらゆる回路を実現しています。特に ディープラーニングに使われる大規模な FPGA では、4〜6 入力の LUT が主流です。"
+msgstr "The LUT-Network therefore divides a network into units with few inputs and describes the network as many small tables. An FPGA has a large number of LUTs as hardware elements and realizes any circuit by rewriting their tables. Large FPGAs used for deep learning mostly have 4- to 6-input LUTs."
+
+msgid "LUT は単独で XOR を表現できるなど、パーセプトロンより高密度な演算ができます。 また、2 入力の LUT はデジタル LSI の基本ゲート素子そのものなので、ASIC 設計にも 応用できる可能性があります。結合数が LUT の入力数で制限されるため疎結合になりますが、 それ以外の点では従来並みの学習能力を持ち、推論では特に FPGA で高い性能を発揮します。"
+msgstr "A LUT can compute more densely than a perceptron; a single LUT can represent XOR, for example. A 2-input LUT is exactly the basic gate of digital LSIs, so the approach may also apply to ASIC design. The connections are sparse because they are limited to the number of LUT inputs, but otherwise the learning capability is comparable to conventional networks, and inference performs particularly well on FPGAs."
+
+msgid "Differentiable-LUT モデル"
+msgstr "The Differentiable-LUT model"
+
+msgid "LUT のテーブル参照を誤差逆伝搬で学習させる、というと奇妙に感じられるかもしれません。 デジタル回路は AND や OR などの組み合わせ回路で実現されるので、そのままでは微分して 逆伝搬することはできません。"
+msgstr "Training the table lookup of a LUT by backpropagation may sound strange. Digital circuits are combinations of gates such as AND and OR, and cannot be differentiated and backpropagated as they are."
+
+msgid "しかし、機械学習で扱う値の多くは尤度であり、一定の条件のもとでは、デジタル回路は Stochastic 計算に置き換えても機能します。ここに着想を得て、FPGA の LUT 回路を微分し、 テーブルの中身を学習できるようにしたうえで、なるべく広い条件で使えるよう工夫したものが Differentiable-LUT モデルです。"
+msgstr "However, most values in machine learning are likelihoods, and under certain conditions digital circuits still work when replaced by stochastic computing. Inspired by this, the Differentiable-LUT model differentiates the LUT circuit of an FPGA so that the table contents can be trained, with refinements that let it work under as wide a range of conditions as possible."
+
+msgid "Stochastic 計算"
+msgstr "Stochastic computing"
+
+msgid "Stochastic 計算とは、0/1 が確率的に入力されるデジタル回路が、その確率値に対して 乗算などの演算子として働くことに着目したものです。例えば AND ゲートは、確率値に 対しては乗算器として働きます。"
+msgstr "Stochastic computing builds on the fact that a digital circuit fed with probabilistic 0/1 inputs acts as an operator, such as a multiplier, on the probabilities. An AND gate, for example, works as a multiplier on probabilities."
+
+msgid "![Stochastic 計算による AND](images/stochastic_and.png)"
+msgstr "![AND in stochastic computing](images/stochastic_and.png)"
+
+msgid "Stochastic 計算による AND"
+msgstr "AND in stochastic computing"
+
+msgid "後述するバイナリ変調は、データを確率的な 0/1 の列に変換するので、Stochastic 計算を 用いたモデルを有効に機能させることにも役立ちます。"
+msgstr "Binary modulation, described below, converts data into probabilistic sequences of 0/1, which also helps models based on stochastic computing work effectively."
+
+msgid "Stochastic-LUT 演算"
+msgstr "Stochastic-LUT operation"
+
+msgid "LUT は回路としては単なるマルチプレクサなので、一度デジタル回路として考えたあとで Stochastic 計算に置き換えると、微分可能な計算で表せます。"
+msgstr "As a circuit, a LUT is just a multiplexer, so by considering it first as a digital circuit and then replacing it with stochastic computing, it can be expressed as a differentiable computation."
+
+msgid "![Stochastic-LUT](images/stochastic_lut.png)"
+msgstr "![Stochastic-LUT](images/stochastic_lut.png)"
+
+msgid "Stochastic-LUT"
+msgstr "Stochastic-LUT"
+
+msgid "$n$ 入力の LUT で、入力 $x_j$ を「入力 $j$ が 1 である確率」、テーブルの値 $W_k$ を 「テーブルの $k$ 番目の値が 1 である確率」とします。出力が 1 になる確率 $y$ は、 テーブルの各エントリが選ばれる確率で $W_k$ を重み付けした和になります（$k_j$ は $k$ の 第 $j$ ビット）。"
+msgstr "For an $n$-input LUT, let the input $x_j$ be the probability that input $j$ is 1, and the table value $W_k$ the probability that the $k$-th entry of the table is 1. The probability $y$ that the output is 1 is the sum of $W_k$ weighted by the probability that each entry is selected ($k_j$ is bit $j$ of $k$)."
+
+#, python-brace-format
+msgid "y = \\sum_{k=0}^{2^n-1} W_k \\prod_{j=0}^{n-1} x_j^{k_j} (1 - x_j)^{1 - k_j}"
+msgstr ""
+
+msgid "$y$ は $W_k$ についても $x_j$ についても多項式なので微分でき、逆伝搬で学習できます。"
+msgstr "$y$ is a polynomial in both $W_k$ and $x_j$, so it is differentiable and can be trained by backpropagation."
+
+#, python-brace-format
+msgid ""
+"\\frac{\\partial y}{\\partial W_k} = \\prod_{j=0}^{n-1} x_j^{k_j} (1 - x_j)^{1 - k_j}, \\qquad\n"
+"\\frac{\\partial y}{\\partial x_j} = \\sum_{k=0}^{2^n-1} (2 k_j - 1) \\, W_k \\prod_{i \\ne j} x_i^{k_i} (1 - x_i)^{1 - k_i}"
+msgstr ""
+
+msgid "入力どうしに相関がなく、純粋に確率として扱える範囲では正しく機能し、ネットワーク 全体を、出力が一定の確率で 1 になるように学習させられます。"
+msgstr "It works correctly as long as the inputs are uncorrelated and can be treated purely as probabilities, and the whole network can be trained so that the output is 1 with a given probability."
+
+msgid "Differentiable-LUT モデルの全体像"
+msgstr "The whole Differentiable-LUT model"
+
+msgid "Stochastic-LUT の計算を、Stochastic 性を持たないデータにも広く使えるようにしたのが Differentiable-LUT モデルです。Stochastic-LUT の後に Batch Normalization と 2 値化 活性化を置きます。"
+msgstr "The Differentiable-LUT model extends the Stochastic-LUT computation to data without stochastic properties. Batch Normalization and a binarizing activation follow the Stochastic-LUT."
+
+msgid "![Differentiable-LUT モデル](images/differentiable-lut_model.png)"
+msgstr "![Differentiable-LUT model](images/differentiable-lut_model.png)"
+
+msgid "`DifferentiableLut` の 2 値モード（既定）の forward は次のとおりです。"
+msgstr "The forward pass of `DifferentiableLut` in binary mode (the default) is as follows."
+
+msgid "2 値の入力を確率に写す。入力が 1 なら $x_j = 0.5 + b$、0 なら $x_j = 0.5 - b$ （$b$ は既定 0.25）。"
+msgstr "Map the binary inputs to probabilities: $x_j = 0.5 + b$ for an input of 1 and $x_j = 0.5 - b$ for 0 ($b$ is 0.25 by default)."
+
+msgid "Stochastic-LUT で $y$ を計算する。"
+msgstr "Compute $y$ with the Stochastic-LUT."
+
+msgid "Batch Normalization: $\\hat{y} = \\gamma \\dfrac{y - \\mu}{\\sqrt{\\sigma^2 + \\epsilon}} + \\beta$ （既定 $\\gamma = 0.3$、$\\beta = 0.5$、$\\epsilon = 10^{-7}$）。学習時はミニバッチの統計、 推論時は移動平均の統計を使う。"
+msgstr "Batch Normalization: $\\hat{y} = \\gamma \\dfrac{y - \\mu}{\\sqrt{\\sigma^2 + \\epsilon}} + \\beta$ (by default $\\gamma = 0.3$, $\\beta = 0.5$, $\\epsilon = 10^{-7}$). Training uses the statistics of the mini-batch, inference the running statistics."
+
+#, python-brace-format
+msgid "2 値化: $\\hat{y} > 0.5$ なら 1、そうでなければ 0。backward では hard-tanh （$0 < \\hat{y} < 1$ の範囲だけ勾配を通す）として扱う。"
+msgstr "Binarization: 1 if $\\hat{y} > 0.5$, otherwise 0. The backward pass treats it as hard-tanh (the gradient passes only for $0 < \\hat{y} < 1$)."
+
+msgid "テーブル $W$ は $N(0.5, 0.01)$ で初期化し、更新のたびに $[0, 1]$ に切り詰めます。"
+msgstr "The table $W$ is initialized with $N(0.5, 0.01)$ and clamped to $[0, 1]$ after every update."
+
+msgid "推論時の LUT への変換"
+msgstr "Conversion to LUTs for inference"
+
+msgid "2 値モードでは、ノードの入力は $2^n$ 通りのパターンしかとりません。推論時の Batch Normalization は固定の 1 次関数なので、それぞれのパターンについて上の 1〜4 を 計算すれば、ノードの出力は $2^n$ ビットの表として完全に書き表せます。"
+msgstr "In binary mode, the inputs of a node take only $2^n$ patterns. Batch Normalization at inference is a fixed linear function, so computing steps 1–4 above for each pattern describes the output of the node completely as a table of $2^n$ bits."
+
+msgid "つまり、Stochastic-LUT、Batch Normalization、2 値化を合わせた 1 ノードが、FPGA の $n$ 入力 LUT 1 個にそのまま対応します。BinaryBrain の `BinaryLut` はこの表を持つ推論 専用の層で、Verilog の出力はこの表を LUT の初期値として書き出したものです。"
+msgstr "In other words, one node combining the Stochastic-LUT, Batch Normalization and binarization corresponds exactly to one $n$-input LUT of the FPGA. `BinaryLut` in BinaryBrain is an inference-only layer that holds this table, and the Verilog output writes the table as the initial value of the LUT."
+
+msgid "このため、学習時に使う統計はノードごとに 1 組でなければなりません。例えば同じ層を 何度も通るネットワークで、通るたびに別の Batch Normalization 統計を持たせると、 1 ノードを 1 つの LUT に変換できなくなります。"
+msgstr "For this reason, the statistics used in training must be a single set per node. In a network that passes through the same layer several times, for example, giving each pass its own Batch Normalization statistics would make it impossible to convert a node into a single LUT."
+
+msgid "3 つの使い方"
+msgstr "Three uses"
+
+msgid "`DifferentiableLut` は下記の 3 つの使い方に対応しています。"
+msgstr "`DifferentiableLut` supports the following three uses."
+
+msgid "![Differentiable-LUT の使い方](images/differentiable_lut_app.png)"
+msgstr "![Uses of Differentiable-LUT](images/differentiable_lut_app.png)"
+
+msgid "Differentiable-LUT の使い方"
+msgstr "Uses of Differentiable-LUT"
+
+msgid "Stochastic な値を扱うネットワークの学習"
+msgstr "Training networks that handle stochastic values"
+
+msgid "非バイナリ（FP32 など）の疎結合ネットワーク（`binarize=False`）。従来の パーセプトロンより高性能に機能する"
+msgstr "Non-binary (FP32 and so on) sparse networks (`binarize=False`), which perform better than conventional perceptrons"
+
+msgid "バイナリ疎結合ネットワーク。LUT に置き換えられるモデルとして学習する"
+msgstr "Binary sparse networks, trained as models that can be replaced by LUTs"
+
+msgid "Stochastic 用やフルバイナリ用に使った場合は、FPGA の LUT 1 個に割り当てられる モデルとして学習できます。特にフルバイナリ用は、広く汎用的に応用できます。"
+msgstr "When used for stochastic or fully binary networks, it is trained as a model that maps to a single LUT of the FPGA. The fully binary use in particular applies widely."
+
+msgid "結合の方法"
+msgstr "Connections"
+
+msgid "各ノードがどの入力につながるか（`connection`）は、学習の前に決まっていて、学習中は 変わりません。"
+msgstr "Which inputs each node is connected to (`connection`) is decided before training and does not change during training."
+
+msgid "`connection`"
+msgstr "`connection`"
+
+msgid "入力の選び方"
+msgstr "How the inputs are chosen"
+
+msgid "`random`（既定）"
+msgstr "`random` (default)"
+
+msgid "前の層の全ノードからランダムに選ぶ"
+msgstr "Randomly from all the nodes of the previous layer"
+
+msgid "`serial`"
+msgstr "`serial`"
+
+msgid "前の層のノードを順番に選ぶ"
+msgstr "The nodes of the previous layer in order"
+
+msgid "`depthwise`"
+msgstr "`depthwise`"
+
+msgid "`[C, H, W]` の同じチャネルの中からランダムに選ぶ"
+msgstr "Randomly within the same channel of `[C, H, W]`"
+
+msgid "`pointwise`"
+msgstr "`pointwise`"
+
+msgid "同じ画素位置のチャネルの中からランダムに選ぶ"
+msgstr "Randomly among the channels at the same pixel position"
+
+msgid "`Convolution2d` は任意のサブネットワークをフィルタにできるので、LUT だけで 畳み込みネットワーク（LUT-CNN）を構成できます。`depthwise` と `pointwise` を 組み合わせると MobileNet 型の LUT-CNN になります。"
+msgstr "`Convolution2d` can use any subnetwork as its filter, so convolutional networks can be built from LUTs only (LUT-CNN). Combining `depthwise` and `pointwise` gives a MobileNet-style LUT-CNN."
+
+msgid "バイナリ変調"
+msgstr "Binary modulation"
+
+msgid "バイナリ変調は、LUT-Network に限らず広くバイナリネットワークに適用できる技術です。 バイナリ変調とフルバイナリネットワークの組み合わせは、本サイトの提唱する技術の 1 つで、 入出力に多値のデータが要求される場合にバイナリネットワークを適用するための手法です。"
+msgstr "Binary modulation applies widely to binary networks, not only to LUT-Networks. The combination of binary modulation and fully binary networks, one of the techniques proposed by the author, is a way to apply binary networks where multi-valued input and output data are required."
+
+msgid "従来のバイナリネットワーク"
+msgstr "Conventional binary networks"
+
+msgid "従来のバイナリネットワークでは、多値画像の認識などのために、入力側のいくつかの層を バイナリ化せずに多値のまま扱っていました。一定の効果はあるものの、入力層には乗算器が 必要でリソースが大きく増えるうえに、出力はバイナリなので、クラス分類くらいにしか 応用できないという課題がありました。"
+msgstr "Conventional binary networks kept some layers on the input side multi-valued, without binarization, to recognize multi-valued images and the like. This helps to some extent, but the input layers need multipliers, which greatly increases resources, and since the output is binary, the networks were applicable to little more than classification."
+
+msgid "バイナリ変調モデル"
+msgstr "The binary modulation model"
+
+msgid "信号処理の分野には、バイナリ変調という技術があります。例えばデジタルオーディオでは、 1 ビット ADC や D 級アンプの技術が非常に重要です。信号をオーバーサンプリングして高い 周波数の 1 ビットのデータに量子化することで、信号処理自体はバイナリで行いながら、 入出力には 16 ビット以上の高品質な信号を得ます。"
+msgstr "Signal processing has a technique called binary modulation. In digital audio, for example, 1-bit ADCs and class-D amplifiers are very important: by oversampling the signal and quantizing it into high-frequency 1-bit data, the processing itself is binary while the input and output are high-quality signals of 16 bits or more."
+
+msgid "![バイナリ変調モデル](images/modulation_model.png)"
+msgstr "![Binary modulation model](images/modulation_model.png)"
+
+msgid "もっとも簡単な方法は、多値を乱数の閾値で 2 値化することです。結果は元の値に応じた 確率で 1 と 0 になるので、扱いたい値がそのまま Stochastic 計算の対象になります。 ただし、確率的な振る舞いはデータ数が十分多いときに現れるので、オーバーサンプリングが 重要になります。"
+msgstr "The simplest way is to binarize multi-valued data with a random threshold. The result is 1 or 0 with a probability that depends on the original value, so the values to be processed become the subject of stochastic computing as they are. The probabilistic behavior appears only with enough data, however, so oversampling is important."
+
+msgid "BinaryBrain では、次の 2 つの層がこれにあたります。"
+msgstr "In BinaryBrain, the following two layers do this."
+
+msgid "`RealToBinary`（変調）: 1 枚の入力を $M$ フレームに広げ、フレーム $f$ では $x > (f + 0.5) / M$ を 1 とする（`frame_modulation_size` $= M$）。"
+msgstr "`RealToBinary` (modulation): spreads one input over $M$ frames; in frame $f$, the output is 1 when $x > (f + 0.5) / M$ (`frame_modulation_size` $= M$)."
+
+msgid "`BinaryToReal`（積分）: $M$ フレームの出力を平均して多値に戻す （`frame_integration_size` $= M$）。"
+msgstr "`BinaryToReal` (integration): averages the outputs of the $M$ frames back into multi-valued data (`frame_integration_size` $= M$)."
+
+msgid "効果"
+msgstr "Effect"
+
+msgid "下記は、通常の Dense CNN の ReLU を 2 値化に置き換え、入力もバイナリ化してフル バイナリネットワークにしたもので、バイナリ変調の効果を調べた結果です。"
+msgstr "The following results examine the effect of binary modulation on an ordinary dense CNN made fully binary by replacing ReLU with binarization and binarizing the input as well."
+
+msgid "![バイナリ変調の効果](images/binary_modulation.png)"
+msgstr "![Effect of binary modulation](images/binary_modulation.png)"
+
+msgid "バイナリ変調の効果"
+msgstr "Effect of binary modulation"
+
+msgid "binary_x1 は変調なし、すなわち単純にフルバイナリ化したもので、FP32 に比べて認識率が 大きく下がります。binary_x3、x7、x15、x31 はそれぞれ 3、7、15、31 倍のオーバー サンプリングで、認識率がある程度回復しています。"
+msgstr "binary_x1 has no modulation, that is, plain full binarization, and its accuracy drops greatly compared with FP32. binary_x3, x7, x15 and x31 use 3, 7, 15 and 31 times oversampling, and the accuracy recovers to some extent."
+
+msgid "同じ回路に、変調したデータをより高いフレームレートで通すだけなので、スループットは 下がりますが、回路のリソースは一切変わらずに認識率だけが上がります。"
+msgstr "The same circuit just processes the modulated data at a higher frame rate, so the throughput goes down, but the accuracy goes up without any change in circuit resources."
+
+msgid "事例紹介"
+msgstr "Case studies"
+
+msgid "以下は BinaryBrain Version 4 で学習したネットワークでの結果です。"
+msgstr "The following results are from networks trained with BinaryBrain Version 4."
+
+msgid "リアルタイム認識"
+msgstr "Real-time recognition"
+
+msgid "フルバイナリネットワークで、遅延数ミリ秒（1000 fps）での画像認識の例です。"
+msgstr "An example of image recognition with a fully binary network at a latency of a few milliseconds (1000 fps)."
+
+msgid "![実装の様子](images/fpga_environment.jpg)"
+msgstr "![The implementation](images/fpga_environment.jpg)"
+
+msgid "実装の様子"
+msgstr "The implementation"
+
+msgid "![ブロック図](images/block_diagram.png)"
+msgstr "![Block diagram](images/block_diagram.png)"
+
+msgid "ブロック図"
+msgstr "Block diagram"
+
+msgid "いくつかの認識について、Xilinx XC7Z020 での実験結果を示します。"
+msgstr "Experimental results on a Xilinx XC7Z020 for several recognition tasks:"
+
+msgid "![FPGA リソース](images/fpga_resource.png)"
+msgstr "![FPGA resources](images/fpga_resource.png)"
+
+msgid "FPGA リソース"
+msgstr "FPGA resources"
+
+msgid "カメラや OLED の制御回路を含んだものもありますが、例えば MNIST の Simple DNN では、 ニューラルネットワーク部分はわずか 1,460 個の LUT で 88% の認識率になります。 これは、入手できる Xilinx の最も小さな FPGA にも十分収まる大きさです。"
+msgstr "Some include the camera and OLED control circuits. For the MNIST simple DNN, for example, the neural network itself uses only 1,460 LUTs for an accuracy of 88%, small enough for the smallest Xilinx FPGA available."
+
+msgid "これは 1024-360-60-10 の 4 層構造で、200 MHz で動かせば 4 サイクル（20 ns）で 認識が終わります。28×28 の画像を毎サイクル供給できれば、コア自体は 200 Mfps で 動作できます。1 つの対象を条件を変えながら何度も認識できる帯域なので、1 回の認識率が 低くても、結果を二次加工して実用的な認識率を目指すこともできます。"
+msgstr "It has four layers, 1024-360-60-10, and at 200 MHz a recognition finishes in 4 cycles (20 ns). If a 28×28 image is supplied every cycle, the core itself runs at 200 Mfps. With this bandwidth, the same object can be recognized many times under varying conditions, so even if a single recognition is not very accurate, post-processing the results can reach a practical accuracy."
+
+msgid "セマンティックセグメンテーション"
+msgstr "Semantic segmentation"
+
+msgid "リアルタイムのセマンティックセグメンテーションも実現できています。"
+msgstr "Real-time semantic segmentation has also been realized."
+
+msgid "[![セマンティックセグメンテーション](https://img.youtube.com/vi/f78qxm15XYA/0.jpg)](https://www.youtube.com/watch?v=f78qxm15XYA)"
+msgstr "[![Semantic segmentation](https://img.youtube.com/vi/f78qxm15XYA/0.jpg)](https://www.youtube.com/watch?v=f78qxm15XYA)"
+
+msgid "Autoencoder"
+msgstr "Autoencoder"
+
+msgid "通常のバイナリネットワークは出力もバイナリなので、Autoencoder のような多値出力が 必要な用途には応用が困難です。BinaryBrain では、バイナリ変調により、入力から出力まで 全層がバイナリのネットワークで多値データを扱えます。"
+msgstr "Ordinary binary networks have binary outputs, so they are hard to apply to uses that need multi-valued outputs, such as autoencoders. With binary modulation, BinaryBrain handles multi-valued data with a network whose layers are all binary, from input to output."
+
+msgid "下記は MNIST での Autoencoder の結果です。MNIST の画像自体が 2 値に近いのですが、 輪郭付近にやや滑らかさが出ています。"
+msgstr "The following are the results of an autoencoder on MNIST. The MNIST images themselves are nearly binary, but some smoothness appears around the contours."
+
+msgid "![MNIST の Autoencoder](images/autoencoder_mnist.png)"
+msgstr "![Autoencoder on MNIST](images/autoencoder_mnist.png)"
+
+msgid "MNIST の Autoencoder"
+msgstr "Autoencoder on MNIST"
+
+msgid "LUT-Network の歴史"
+msgstr "History of the LUT-Network"
+
+msgid "現在の Differentiable-LUT モデルに至るまでの、BinaryBrain の開発における LUT-Network の歴史を紹介します。"
+msgstr "This section describes how LUT-Networks evolved during the development of BinaryBrain, up to the current Differentiable-LUT model."
+
+msgid "活性化をバイナリ化すると FPGA に適したネットワークになりますが、従来の全結合層 （DenseAffine）を FPGA 向けに合成すると、下記のように複数の LUT がカスケードされた 回路になります。"
+msgstr "Binarizing the activations makes a network suitable for FPGAs, but synthesizing a conventional fully connected layer (DenseAffine) for an FPGA gives a circuit of cascaded LUTs, as below."
+
+msgid "![全結合層の合成結果](images/dense_affine.png)"
+msgstr "![Synthesis result of a fully connected layer](images/dense_affine.png)"
+
+msgid "全結合層の合成結果"
+msgstr "Synthesis result of a fully connected layer"
+
+msgid "接続数を 6 に制限するなど超疎結合にすれば、下記のように疎な LUT が生成されます。 しかし、これでは例えば XOR を学習できないなど、LUT の表現能力を使い切れません。"
+msgstr "Making the connections extremely sparse, limiting them to 6 for example, produces sparse LUTs, as below. However, this cannot use the full expressive power of the LUT; it cannot learn XOR, for example."
+
+msgid "![疎結合層の合成結果](images/sparse_affine.png)"
+msgstr "![Synthesis result of a sparse layer](images/sparse_affine.png)"
+
+msgid "疎結合層の合成結果"
+msgstr "Synthesis result of a sparse layer"
+
+msgid "そこで、中間層を持つ多層パーセプトロンを LUT 1 つの学習に使う Micro-MLP（Multi Layer Perceptron）を考案しました。学習の計算時間やメモリ消費は大きいものの、LUT の 性能を活かしたネットワークが作れるようになりました。"
+msgstr "This led to the Micro-MLP (multi-layer perceptron), which uses a multi-layer perceptron with a hidden layer to train a single LUT. Training needed much computation time and memory, but it made networks that use the capability of the LUT possible."
+
+msgid "![Micro-MLP](images/micro_mlp.png)"
+msgstr "![Micro-MLP](images/micro_mlp.png)"
+
+msgid "Micro-MLP"
+msgstr "Micro-MLP"
+
+msgid "そして現在の微分可能（Differentiable）な LUT モデルに至り、Micro-MLP より省メモリで 高速な学習ができるようになりました。"
+msgstr "Then came the current differentiable LUT model, which trains faster and with less memory than the Micro-MLP."
+
+msgid "![Differentiable-LUT](images/differentiable_lut.png)"
+msgstr "![Differentiable-LUT](images/differentiable_lut.png)"
+
+msgid "Differentiable-LUT"
+msgstr "Differentiable-LUT"
+
+msgid "発表"
+msgstr "Publication"
+
+msgid "R. Fuchikami and F. Issiki, \"Fast and Light-weight Binarized Neural Network Implemented in an FPGA using LUT-based Signal Processing and its Time-domain Extension for Multi-bit Processing,\" 2019 IEEE 9th International Conference on Consumer Electronics (ICCE-Berlin), pp. 120-121, 2019. [IEEE Xplore](https://ieeexplore.ieee.org/document/8966187)"
+msgstr ""
+
+msgid "参考にさせて頂いた情報"
+msgstr "References"
+
+msgid "[バイナリニューラルネットとハードウェアの関係](https://www.slideshare.net/kentotajiri/ss-77136469)"
+msgstr "[バイナリニューラルネットとハードウェアの関係](https://www.slideshare.net/kentotajiri/ss-77136469) (The relationship between binary neural networks and hardware, in Japanese)"
+
+msgid "[BinaryConnect: Training Deep Neural Networks with binary weights during propagations](https://arxiv.org/pdf/1511.00363.pdf)"
+msgstr ""
+
+msgid "[Binarized Neural Networks](https://arxiv.org/abs/1602.02505)"
+msgstr ""
+
+msgid "[Binarized Neural Networks: Training Deep Neural Networks with Weights and Activations Constrained to +1 or -1](https://arxiv.org/abs/1602.02830)"
+msgstr ""
+
+msgid "[XNOR-Net: ImageNet Classification Using Binary Convolutional Neural Networks](https://arxiv.org/abs/1603.05279)"
+msgstr ""
+
+msgid "[Xilinx UltraScale Architecture Configurable Logic Block User Guide](https://japan.xilinx.com/support/documentation/user_guides/ug574-ultrascale-clb.pdf)"
+msgstr ""
+

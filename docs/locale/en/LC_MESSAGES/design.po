@@ -1,0 +1,63 @@
+# English translation of the BinaryBrain5 documentation.
+# Copyright (C) 2018-2026, Ryuji Fuchikami
+# This file is distributed under the same license as the BinaryBrain5 package.
+msgid ""
+msgstr ""
+"Project-Id-Version: BinaryBrain5 0.1.0\n"
+"Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
+"POT-Creation-Date: 2026-12-20 19:33+0900\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language: en\n"
+"Language-Team: English\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+msgid "BinaryBrain5 設計"
+msgstr "BinaryBrain5 design"
+
+msgid "レイヤ構成"
+msgstr "Layer structure"
+
+msgid "`Memory` は host/device の同期と guard を担当し、Tensor や演算子から CUDA Runtime API を直接呼び出さない。`FrameBuffer` は Tensor の storage を利用し、 CHWN 相当の論理アクセス、frame stride、BIT/BINARY packing を一元管理する。"
+msgstr "`Memory` handles host/device synchronization and guards, so that Tensors and operators never call the CUDA Runtime API directly. `FrameBuffer` uses the storage of a Tensor and handles in one place the CHWN-like logical access, the frame stride and the BIT/BINARY packing."
+
+msgid "現在の Rust モジュールは責務ごとのディレクトリに整理している。"
+msgstr "The Rust modules are organized into directories by responsibility."
+
+msgid "`src/memory/`: CPU/GPU メモリと同期"
+msgstr "`src/memory/`: CPU/GPU memory and synchronization"
+
+msgid "`src/tensor/`: Tensor、FrameBuffer、dtype storage"
+msgstr "`src/tensor/`: Tensor, FrameBuffer, dtype storage"
+
+msgid "`src/layers/`: `Layer` トレイト（BinaryBrain4 の `Model` に相当）、 `Sequential`、`Convolution2d`、`MaxPooling`、LUT 層、`OptimizerAdam` （[layers.md](layers.md)）"
+msgstr "`src/layers/`: the `Layer` trait (BinaryBrain4's `Model`), `Sequential`, `Convolution2d`, `MaxPooling`, the LUT layers, `OptimizerAdam` ([layers.md](layers.md))"
+
+msgid "`src/models/`: FP32 層（DenseAffine、ReLU など）。`Layer` を実装する"
+msgstr "`src/models/`: FP32 layers (DenseAffine, ReLU and others), implementing `Layer`"
+
+msgid "`src/losses/`: 損失（互換の `loss` モジュールも維持）"
+msgstr "`src/losses/`: losses (the compatible `loss` module is kept as well)"
+
+msgid "`src/metrics/`: 評価指標"
+msgstr "`src/metrics/`: metrics"
+
+msgid "`src/cuda/`: CUDA 境界（Runtime とカーネルラッパー。`extern \"C\"` はここだけ）"
+msgstr "`src/cuda/`: the CUDA boundary (the runtime and kernel wrappers; the only place with `extern \"C\"`)"
+
+msgid "`cuda/`: CUDA カーネル本体（`.cu`）"
+msgstr "`cuda/`: the CUDA kernels (`.cu`)"
+
+msgid "`src/python.rs`, `src/python/`: PyO3 の薄い adapter（層は `src/python/layers.rs`）"
+msgstr "`src/python.rs`, `src/python/`: a thin PyO3 adapter (the layers are in `src/python/layers.rs`)"
+
+msgid "互換性"
+msgstr "Compatibility"
+
+msgid "決定的な CPU 演算は BinaryBrain4 と一致させる。乱数初期化、GPU の並列 reduction、浮動小数点演算順序には許容差を定義する。未実装機能は成功形の ダミーを返さず、明示的なエラーとして追加する。"
+msgstr "Deterministic CPU operations match BinaryBrain4. Tolerances are defined for random initialization, parallel reductions on the GPU and the order of floating-point operations. Features that are not implemented return explicit errors rather than dummy successes."
+

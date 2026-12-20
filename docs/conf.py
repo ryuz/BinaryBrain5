@@ -4,6 +4,7 @@
 #                                 https://github.com/ryuz
 #                                 ryufuchi@gmail.com
 
+import os
 import pathlib
 import re
 
@@ -15,7 +16,17 @@ copyright = "2018-2026, Ryuji Fuchikami"
 release = re.search(r'^version\s*=\s*"([^"]+)"', _cargo, re.M).group(1)
 version = release
 
-language = "ja"
+# The pages are written in Japanese; `DOCS_LANGUAGE=en` builds the English
+# edition from the translations in locale/en (gettext). Pages without a
+# translation file are shown in Japanese with a notice.
+language = os.environ.get("DOCS_LANGUAGE", "ja")
+locale_dirs = ["locale/"]
+gettext_compact = False
+gettext_location = False  # no source paths in the .pot/.po files
+_messages = pathlib.Path(__file__).resolve().parent / "locale" / "en" / "LC_MESSAGES"
+_translated = sorted(
+    p.relative_to(_messages).with_suffix("").as_posix() for p in _messages.rglob("*.po")
+)
 
 extensions = [
     "myst_parser",
@@ -32,7 +43,8 @@ napoleon_numpy_docstring = False
 source_suffix = {".md": "markdown"}
 root_doc = "index"
 default_role = "py:obj"
-exclude_patterns = ["_build", "requirements.txt"]
+exclude_patterns = ["_build", "requirements.txt", "locale"]  # locale: translations and their README
+templates_path = ["_templates"]
 
 myst_enable_extensions = [
     "dollarmath",
@@ -48,6 +60,7 @@ html_context = {
     "github_repo": "BinaryBrain5",
     "github_version": "master",
     "conf_py_path": "/docs/",
+    "translated_pages": _translated,
 }
 
 

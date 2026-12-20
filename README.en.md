@@ -85,7 +85,7 @@ FPGA circuits are built from LUTs. BinaryBrain trains these LUTs directly.
 ![LutNet_design_flow.png](docs/images/LutNet_design_flow.png "design flow")
 
 With BinaryBrain5 the flow from training to RTL simulation is
-(see [docs/fpga.md](docs/fpga.md)):
+(see [FPGA output](https://ryuz.github.io/BinaryBrain5/en/fpga.html)):
 
 1. Describe and train a LUT-Network in Python (CPU / GPU).
 2. Convert the trained `DifferentiableLut` layers to `BinaryLut`, the
@@ -244,12 +244,12 @@ BinaryBrain5 rewrites BinaryBrain Version 4 (C++ / CUDA / pybind11) in Rust and 
   Version 4; replacing `import binarybrain as bb` with `import binarybrain5 as bb`
   is enough. The numerics match Version 4 except for random numbers. Saved files
   (`.bb_net`) can be read and written by both, and the Verilog and HLS outputs
-  are the same text as Version 4's (see [docs/compatibility.md](docs/compatibility.md)).
+  are the same text as Version 4's (see [Compatibility](https://ryuz.github.io/BinaryBrain5/en/compatibility.html)).
 - **Verification**: The four Verilog samples (LUT-MLP, LUT-CNN, semantic
   segmentation, and segmentation with classification) are simulated at RTL and
-  checked bit for bit against BinaryBrain5's inference (see [docs/fpga.md](docs/fpga.md)).
+  checked bit for bit against BinaryBrain5's inference (see [FPGA output](https://ryuz.github.io/BinaryBrain5/en/fpga.html)).
 - **Speed**: Training time per epoch for the same network (GPU, RTX PRO 2000
-  Blackwell; see [docs/samples.md](docs/samples.md) and [docs/layers.md](docs/layers.md)).
+  Blackwell; see [Samples](https://ryuz.github.io/BinaryBrain5/en/samples.html) and [Layers](https://ryuz.github.io/BinaryBrain5/en/layers.html)).
 
 | Sample | BinaryBrain5 | Version 4 |
 |---|---|---|
@@ -260,7 +260,7 @@ BinaryBrain5 rewrites BinaryBrain Version 4 (C++ / CUDA / pybind11) in Rust and 
 | CIFAR-10 LUT-CNN | 558 s | 1190 s |
 
 - **Version 4 issues**: Issues of Version 4 found during the port are not
-  reproduced; they are listed in [docs/binarybrain4-issues.md](docs/binarybrain4-issues.md).
+  reproduced; they are listed in [BinaryBrain4 issues](https://ryuz.github.io/BinaryBrain5/en/binarybrain4-issues.html).
 
 
 ## Usage
@@ -268,7 +268,7 @@ BinaryBrain5 rewrites BinaryBrain Version 4 (C++ / CUDA / pybind11) in Rust and 
 ### Build
 
 Rust (stable), Python 3 and [maturin](https://www.maturin.rs/) are required.
-The CUDA Toolkit is also required for GPUs (see [docs/cuda.md](docs/cuda.md)).
+The CUDA Toolkit is also required for GPUs (see [CUDA](https://ryuz.github.io/BinaryBrain5/en/cuda.html)).
 
 ```bash
 git clone --recursive https://github.com/ryuz/BinaryBrain5.git
@@ -292,7 +292,7 @@ python examples/mnist_lut_cnn.py --data-path ./data                     # LUT-CN
 MNIST is downloaded when it is not in `--data-path`. `--device cpu` runs on the
 CPU, and `--smoke` runs a quick check on a few samples. The other samples
 (stochastic LUT, MobileNet style, autoencoder, semantic segmentation, CIFAR-10
-and more) and their results are in [docs/samples.md](docs/samples.md).
+and more) and their results are in [Samples](https://ryuz.github.io/BinaryBrain5/en/samples.html).
 
 The LUT-MLP network is written as:
 
@@ -332,25 +332,26 @@ python $D/run_sim.py --simulator verilator
 
 This outputs the trained network as Verilog and compares the RTL simulation's
 output with BinaryBrain5's inference. Details, and the LUT-CNN and segmentation
-examples, are in [docs/fpga.md](docs/fpga.md).
+examples, are in [FPGA output](https://ryuz.github.io/BinaryBrain5/en/fpga.html).
 
 
 ## Documents
 
-The documents are at <https://ryuz.github.io/BinaryBrain5/> (sources in `docs/`),
-currently in Japanese only.
+The documents are at <https://ryuz.github.io/BinaryBrain5/en/> (the Japanese
+original is at <https://ryuz.github.io/BinaryBrain5/>; sources in `docs/`).
+The API reference is in Japanese only.
 
 | Document | Contents |
 |---|---|
-| [docs/layers.md](docs/layers.md) | Layers and their specifications |
-| [docs/samples.md](docs/samples.md) | Samples and results |
-| [docs/fpga.md](docs/fpga.md) | Save/load, `BinaryLut`, Verilog / HLS output, RTL simulation |
-| [docs/compatibility.md](docs/compatibility.md) | Compatibility with BinaryBrain Version 4 |
-| [docs/rust-api.md](docs/rust-api.md) | Using it from Rust |
-| [docs/cuda.md](docs/cuda.md) | CUDA support |
-| [docs/design.md](docs/design.md) | Internal design |
-| [docs/known-issues.md](docs/known-issues.md) | Known limitations |
-| [docs/binarybrain4-issues.md](docs/binarybrain4-issues.md) | Issues of BinaryBrain Version 4 |
+| [Layers](https://ryuz.github.io/BinaryBrain5/en/layers.html) | Layers and their specifications |
+| [Samples](https://ryuz.github.io/BinaryBrain5/en/samples.html) | Samples and results |
+| [FPGA output](https://ryuz.github.io/BinaryBrain5/en/fpga.html) | Save/load, `BinaryLut`, Verilog / HLS output, RTL simulation |
+| [Compatibility](https://ryuz.github.io/BinaryBrain5/en/compatibility.html) | Compatibility with BinaryBrain Version 4 |
+| [Rust API](https://ryuz.github.io/BinaryBrain5/en/rust-api.html) | Using it from Rust |
+| [CUDA](https://ryuz.github.io/BinaryBrain5/en/cuda.html) | CUDA support |
+| [Design](https://ryuz.github.io/BinaryBrain5/en/design.html) | Internal design |
+| [Known limitations](https://ryuz.github.io/BinaryBrain5/en/known-issues.html) | Known limitations |
+| [BinaryBrain4 issues](https://ryuz.github.io/BinaryBrain5/en/binarybrain4-issues.html) | Issues of BinaryBrain Version 4 |
 
 
 ## Publications

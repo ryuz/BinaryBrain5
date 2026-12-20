@@ -1,0 +1,51 @@
+# English translation of the BinaryBrain5 documentation.
+# Copyright (C) 2018-2026, Ryuji Fuchikami
+# This file is distributed under the same license as the BinaryBrain5 package.
+msgid ""
+msgstr ""
+"Project-Id-Version: BinaryBrain5 0.1.0\n"
+"Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
+"POT-Creation-Date: 2026-12-20 19:33+0900\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language: en\n"
+"Language-Team: English\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+msgid "BinaryBrain5 既知の制約"
+msgstr "Known limitations of BinaryBrain5"
+
+msgid "MicroMlp など、BinaryBrain4 の C++ 版にしかない層は移植していない （[compatibility.md](compatibility.md)）。"
+msgstr "Layers that exist only in the C++ edition of BinaryBrain4, such as MicroMlp, are not ported ([compatibility.md](compatibility.md))."
+
+msgid "Sigmoid、Softmax、AveragePooling は CPU 実装のみ。"
+msgstr "Sigmoid, Softmax and AveragePooling are implemented for the CPU only."
+
+msgid "BIT 型（`bin_dtype=BIT`）の LUT 層は、GPU では BIT のまま計算する。CPU では F32 に展開して計算するため、速度は F32 と変わらない。"
+msgstr "LUT layers of the BIT type (`bin_dtype=BIT`) compute in BIT on the GPU. On the CPU they are expanded to F32, so they are no faster than F32."
+
+msgid "PyTorch/DLPack は未対応。保存は `.bb_net` 形式のみで、 `write_layers=True`、`.bin` / `.pickle` 形式、`RealToBinary` の値生成器は 未対応（[fpga.md](fpga.md)）。"
+msgstr "PyTorch/DLPack is not supported. Only the `.bb_net` format is supported for saving; `write_layers=True`, the `.bin` / `.pickle` formats and the value generators of `RealToBinary` are not supported ([fpga.md](fpga.md))."
+
+msgid "実 CUDA デバイスでの全演算の数値一致試験は未完了。"
+msgstr "Numerical agreement tests of every operation on a real CUDA device are not complete."
+
+msgid "Python API はクラス名と主な引数を BinaryBrain4 に合わせているが、完全互換ではない（[compatibility.md](compatibility.md)）。"
+msgstr "The Python API follows the class names and main arguments of BinaryBrain4 but is not fully compatible ([compatibility.md](compatibility.md))."
+
+msgid "GPU で DenseAffine を使うには cuBLAS（`libcublas.so.13`）が必要。 `pip install binarybrain5[cuda]` で入る pip の `nvidia-cublas`、CUDA Toolkit、 `BB5_CUBLAS_PATH` のどれかで見つからない場合、DenseAffine だけ CPU で計算する （遅くなる。[cuda.md](cuda.md)）。"
+msgstr "DenseAffine on the GPU needs cuBLAS (`libcublas.so.13`). When it is found neither through the pip package `nvidia-cublas` installed by `pip install binarybrain5[cuda]`, nor the CUDA Toolkit, nor `BB5_CUBLAS_PATH`, DenseAffine alone is computed on the CPU (slower; [cuda.md](cuda.md))."
+
+msgid "WSL2 に Linux 用 NVIDIA ドライバのライブラリ（`/lib/x86_64-linux-gnu/libcuda.so.*`、 `libnvidia-ptxjitcompiler.so.*` など）が残っていると、WSL ドライバと版が合わない。 共有版 `libcudart.so.13` が `cudaGetDeviceCount` の中で `free(): invalid pointer` により異常終了する。BinaryBrain5 は cudart を静的リンクし、全アーキテクチャの 機械語を埋め込むため影響を受けない。開発環境では 2026-12-15 に 560.35 の残骸を 退避して解消済み。"
+msgstr "When libraries of the Linux NVIDIA driver (`/lib/x86_64-linux-gnu/libcuda.so.*`, `libnvidia-ptxjitcompiler.so.*` and so on) are left on WSL2, their version does not match the WSL driver, and the shared `libcudart.so.13` aborts with `free(): invalid pointer` inside `cudaGetDeviceCount`. BinaryBrain5 is not affected because it links cudart statically and embeds machine code for all architectures. On the development machine, the 560.35 leftovers were moved away on 2026-12-15."
+
+msgid "`send_command(\"binary false\")` は RealToBinary / BinaryToReal では無視する （非 2 値モードの変調は未実装）。"
+msgstr "`send_command(\"binary false\")` is ignored by RealToBinary / BinaryToReal (the non-binary modulation is not implemented)."
+
+msgid "`get_parameters()` が対象にするのは `OptimizerAdam.update()` 時点のパラメータ （BinaryBrain4 では `get_parameters()` を呼んだ時点）。"
+msgstr "`get_parameters()` covers the parameters at the time of `OptimizerAdam.update()` (in BinaryBrain4, at the time `get_parameters()` is called)."
+

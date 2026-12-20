@@ -1,0 +1,246 @@
+# English translation of the BinaryBrain5 documentation.
+# Copyright (C) 2018-2026, Ryuji Fuchikami
+# This file is distributed under the same license as the BinaryBrain5 package.
+msgid ""
+msgstr ""
+"Project-Id-Version: BinaryBrain5 0.1.0\n"
+"Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
+"POT-Creation-Date: 2026-12-20 19:35+0900\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language: en\n"
+"Language-Team: English\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+msgid "BinaryBrain5 CUDA"
+msgstr "BinaryBrain5 CUDA"
+
+msgid "`cuda` feature は CUDA Runtime と `cuda/*.cu` のカーネルを有効にする。 CUDA が利用できない場合は成功形の fallback を返さず、利用不能または演算ごとの 明示的エラーにする。"
+msgstr "The `cuda` feature enables the CUDA Runtime and the kernels in `cuda/*.cu`. When CUDA is not available, no successful fallback is returned: the result is \"unavailable\" or an explicit error for each operation."
+
+msgid "CUDA 境界の構成"
+msgstr "The CUDA boundary"
+
+msgid "CUDA の呼出しは `src/cuda/` に集約し、他のモジュールは `extern \"C\"` を宣言しない。"
+msgstr "CUDA calls are gathered in `src/cuda/`; no other module declares `extern \"C\"`."
+
+msgid "Rust 側"
+msgstr "Rust side"
+
+msgid "CUDA 側"
+msgstr "CUDA side"
+
+msgid "内容"
+msgstr "Contents"
+
+msgid "`src/cuda/runtime.rs`"
+msgstr ""
+
+msgid "`cuda/runtime.cu`"
+msgstr ""
+
+msgid "CUDA Runtime（確保・転送）、共有ストリーム、プリフェッチ"
+msgstr "CUDA Runtime (allocation, transfer), the shared stream, prefetching"
+
+msgid "`src/cuda/kernels/tensor.rs`"
+msgstr ""
+
+msgid "`cuda/tensor.cu`"
+msgstr ""
+
+msgid "Tensor 加算・ゼロクリア"
+msgstr "Tensor addition, zero clear"
+
+msgid "`src/cuda/kernels/lut.rs`"
+msgstr ""
+
+msgid "`cuda/lut.cu`"
+msgstr ""
+
+msgid "DifferentiableLut / AverageLut / RealToBinary / BinaryToReal / MaxPooling / Convolution2d（im2col・col2im）/ Adam"
+msgstr "DifferentiableLut / AverageLut / RealToBinary / BinaryToReal / MaxPooling / Convolution2d (im2col, col2im) / Adam"
+
+msgid "`src/cuda/kernels/models.rs`"
+msgstr ""
+
+msgid "`cuda/models.cu`"
+msgstr ""
+
+msgid "DenseAffine（cuBLAS SGEMM）/ ReLU"
+msgstr "DenseAffine (cuBLAS SGEMM) / ReLU"
+
+msgid "`src/cuda/kernels/layers.rs`"
+msgstr ""
+
+msgid "`cuda/layers.cu`"
+msgstr ""
+
+msgid "BatchNormalization / Binarize / HardTanh"
+msgstr ""
+
+msgid "`src/cuda/kernels/losses.rs`"
+msgstr ""
+
+msgid "`cuda/losses.cu`"
+msgstr ""
+
+msgid "Softmax Cross Entropy"
+msgstr ""
+
+msgid "`src/cuda/kernels/metrics.rs`"
+msgstr ""
+
+msgid "`cuda/metrics.cu`"
+msgstr ""
+
+msgid "Categorical Accuracy"
+msgstr ""
+
+msgid "—"
+msgstr ""
+
+msgid "`cuda/common.cuh`"
+msgstr ""
+
+msgid "ストリーム宣言、共有の静的カーネル"
+msgstr "Stream declaration, shared static kernels"
+
+msgid "`build.rs` は `cuda/*.cu` をファイルごとに nvcc で並列にコンパイルし、 `libbb5_cuda_kernels.a` にまとめてリンクする。"
+msgstr "`build.rs` compiles each `cuda/*.cu` file with nvcc in parallel and links them as `libbb5_cuda_kernels.a`."
+
+msgid "CUDA の探索順: `CUDA_PATH` / `CUDA_HOME`、`/usr/local/cuda`（既定の CUDA 13）、 `/usr/local/cuda-13`、`/usr/local/cuda-12`、`/usr/local/cuda-12.8`。 BinaryBrain4 と同じく CUDA 13 でビルドするのが標準。"
+msgstr "CUDA is searched in this order: `CUDA_PATH` / `CUDA_HOME`, `/usr/local/cuda` (CUDA 13 by default), `/usr/local/cuda-13`, `/usr/local/cuda-12`, `/usr/local/cuda-12.8`. As with BinaryBrain4, building with CUDA 13 is the standard."
+
+msgid "GPU アーキテクチャ: 既定は `-arch=all`（BinaryBrain4 の setup.py と同じ）。 対応する全アーキテクチャの機械語と最新の PTX を埋め込み、実行時の PTX JIT を 不要にする。手元の GPU 専用の速いビルドは `BB5_CUDA_ARCH=native`。"
+msgstr "GPU architectures: `-arch=all` by default (the same as BinaryBrain4's setup.py). Machine code for all supported architectures and the latest PTX are embedded, so no PTX JIT is needed at run time. For a faster build only for the local GPU, use `BB5_CUDA_ARCH=native`."
+
+msgid "CUDA Runtime は静的リンク（`cudart_static`、nvcc と BinaryBrain4 の既定）。 共有版 `libcudart.so.13` は起動時に PTX を JIT コンパイルするため、 ドライバと版の合わない `libnvidia-ptxjitcompiler` があると異常終了する （WSL2 で確認。[known-issues.md](known-issues.md)）。"
+msgstr "The CUDA Runtime is linked statically (`cudart_static`, the default of nvcc and BinaryBrain4). The shared `libcudart.so.13` JIT-compiles PTX at startup, so it aborts when a `libnvidia-ptxjitcompiler` that does not match the driver version is present (seen on WSL2; [known-issues.md](known-issues.md))."
+
+msgid "cuBLAS（`libcublas.so.13`）はリンクせず、最初の行列演算のときに `dlopen` で 読み込む。探す順は次のとおり。"
+msgstr "cuBLAS (`libcublas.so.13`) is not linked; it is loaded with `dlopen` at the first matrix operation. It is searched in this order:"
+
+msgid "環境変数 `BB5_CUBLAS_PATH`（ファイルを指定すると、それだけを使う）"
+msgstr "The environment variable `BB5_CUBLAS_PATH` (a file given there is used alone)"
+
+msgid "pip の `nvidia-cublas` パッケージ（`pip install binarybrain5[cuda]` で入る。 Python モジュールの読み込み時に場所を登録する）"
+msgstr "The pip package `nvidia-cublas` (installed by `pip install binarybrain5[cuda]`; its location is registered when the Python module is loaded)"
+
+msgid "`LD_LIBRARY_PATH`、ビルドに使った CUDA の `lib64`（RUNPATH）、ldconfig"
+msgstr "`LD_LIBRARY_PATH`, the `lib64` of the CUDA used for the build (RUNPATH), ldconfig"
+
+msgid "見つからない場合、DenseAffine は CPU で計算する（他の層は GPU のまま）。 `bb.is_cublas_available()` で確認できる。"
+msgstr "When it is not found, DenseAffine is computed on the CPU (the other layers stay on the GPU). Check with `bb.is_cublas_available()`."
+
+msgid "`cuda/lut.cu` は `--fmad=false` でコンパイルする。DifferentiableLut の ノード単位カーネル（パターン表、BN 統計、出力ビット、backward の係数）を host 実装と同じ浮動小数点演算順序にし、CPU/GPU で結果をビット一致させるため。"
+msgstr "`cuda/lut.cu` is compiled with `--fmad=false`, so that the per-node kernels of DifferentiableLut (the pattern table, the BN statistics, the output bits, the backward coefficients) use the same order of floating-point operations as the host implementation and the CPU and GPU results match bit for bit."
+
+msgid "Rust 製カーネルへの置換方針"
+msgstr "Plan for kernels written in Rust"
+
+msgid "`src/cuda/kernels/*.rs` の各ラッパー関数が置換単位である。NVIDIA の Rust CUDA （cuda-oxide 等）が安定した時点で、ラッパー単位で `.cu` 実装を Rust 実装に 置き換え、CPU/GPU 一致テストで検証する。呼出し側のコードは変更不要。"
+msgstr "Each wrapper function in `src/cuda/kernels/*.rs` is a unit of replacement. When NVIDIA's Rust CUDA (cuda-oxide and so on) is stable, the `.cu` implementations will be replaced by Rust ones wrapper by wrapper and verified by the CPU/GPU agreement tests. The calling code does not change."
+
+msgid "ストリームと同期の規則"
+msgstr "Rules for streams and synchronization"
+
+msgid "全カーネルは `bb5_cuda_stream()`（`cudaStreamNonBlocking`）上で実行する。"
+msgstr "All kernels run on `bb5_cuda_stream()` (`cudaStreamNonBlocking`)."
+
+msgid "Non-blocking ストリームはレガシー既定ストリームと同期しないため、 Host→Device 転送とメモリクリアも同じ計算ストリーム上で行う （`bb5_cuda_memcpy_h2d` / `bb5_cuda_memset`）。素の `cudaMemcpy` / `cudaMemset` で Host→Device を行ってはならない。"
+msgstr "A non-blocking stream does not synchronize with the legacy default stream, so host-to-device transfers and memory clears also run on the same compute stream (`bb5_cuda_memcpy_h2d` / `bb5_cuda_memset`). Never use a plain `cudaMemcpy` / `cudaMemset` for host-to-device operations."
+
+msgid "デバイスメモリはプールで再利用されるため、プリフェッチ用 copy ストリームは 計算ストリームのイベントを待ってから書き込む。"
+msgstr "Device memory is reused through a pool, so the copy stream for prefetching waits for an event of the compute stream before writing."
+
+msgid "Device→Host の読み出しは計算ストリームを同期してから行う。"
+msgstr "Device-to-host reads synchronize the compute stream first."
+
+msgid "対応状況"
+msgstr "Status"
+
+msgid "FP32 Tensor / FrameBuffer 加算"
+msgstr "FP32 Tensor / FrameBuffer addition"
+
+msgid "DifferentiableLut（2 値モード）、AverageLut、RealToBinary、BinaryToReal、 MaxPooling、Convolution2d（im2col / col2im）の forward/backward"
+msgstr "Forward/backward of DifferentiableLut (binary mode), AverageLut, RealToBinary, BinaryToReal, MaxPooling and Convolution2d (im2col / col2im)"
+
+msgid "DenseAffine、ReLU、Reshape、BatchNormalization、Binarize、HardTanh の forward/backward"
+msgstr "Forward/backward of DenseAffine, ReLU, Reshape, BatchNormalization, Binarize and HardTanh"
+
+msgid "Softmax Cross Entropy、Categorical Accuracy、Adam（device パラメータ）"
+msgstr "Softmax Cross Entropy, Categorical Accuracy, Adam (device parameters)"
+
+msgid "Host/Device 同期と明示的な device guard"
+msgstr "Host/device synchronization and explicit device guards"
+
+msgid "CUDA で学習した DenseAffine、BatchNormalization、2 値モードの DifferentiableLut では デバイス側のパラメータ（DifferentiableLut は W・dW・BN 統計も）が正となり、 `weights()`、`w()`、`running_mean()` などはデバイスから読み戻す。 DifferentiableLut を host 入力で実行するか `set_w()` などで書き換えると、 状態は host に戻る。"
+msgstr "For DenseAffine, BatchNormalization and binary-mode DifferentiableLut trained on CUDA, the parameters on the device are authoritative (for DifferentiableLut also W, dW and the BN statistics), and `weights()`, `w()`, `running_mean()` and so on read them back from the device. Running DifferentiableLut with a host input or changing it with `set_w()` and the like brings the state back to the host."
+
+msgid "性能上の設計"
+msgstr "Performance design"
+
+msgid "2 値モードの DifferentiableLut は 1 ステップの host 処理を持たない。 パターン表（ノード×64 パターン）、BN 統計、出力ビット、backward のマスク・ 係数・dW はノードごとに 1 ブロックのカーネルで計算する。"
+msgstr "Binary-mode DifferentiableLut has no host processing within a step. The pattern table (nodes × 64 patterns), the BN statistics, the output bits, and the backward masks, coefficients and dW are computed by kernels with one block per node."
+
+msgid "DenseAffine は cuBLAS SGEMM（TF32 は使わない）で `Y = X·Wᵀ`、`dX = dY·W`、`dW += Xᵀ·dY` を計算する。"
+msgstr "DenseAffine computes `Y = X·Wᵀ`, `dX = dY·W` and `dW += Xᵀ·dY` with cuBLAS SGEMM (TF32 is not used)."
+
+msgid "解放したデバイスメモリはプールに残し、要求以上 2 倍以下で最小の領域を 再利用する（同じ大きさなら最後に解放したもの）。"
+msgstr "Freed device memory stays in a pool, and the smallest region at least as large as the request and at most twice its size is reused (for equal sizes, the most recently freed)."
+
+msgid "合計の上限は `BB5_DEVICE_POOL_MB`（既定はデバイスメモリの 3/4）。 超えたら解放の古いものから解放する。"
+msgstr "The total is limited by `BB5_DEVICE_POOL_MB` (3/4 of the device memory by default). Beyond it, the oldest freed regions are released."
+
+msgid "プールに無く cudaMalloc するとき、空きメモリが「要求 + 予備（全体の 1/32、最低 256 MB）」に足りなければ、プールの古いものから解放する。 WSL2（WDDM）では、空きを超えた確保は失敗せずシステムメモリに退避され、 非常に遅くなるため。"
+msgstr "When cudaMalloc is needed because the pool has nothing suitable and the free memory is less than the request plus a reserve (1/32 of the total, at least 256 MB), the oldest regions of the pool are released. On WSL2 (WDDM), allocations beyond the free memory do not fail but are moved to system memory and become very slow."
+
+msgid "それでも確保に失敗したら、プールを空にして再試行する。"
+msgstr "If the allocation still fails, the pool is emptied and the allocation retried."
+
+msgid "以前は同じサイズに限って再利用していた。valid 畳み込みを重ねる ネットワーク（セグメンテーションサンプル）では層ごとにバッファが少しずつ 小さくなるため、ステップごとに約 400 回の cudaMalloc / cudaFree （cudaFree はデバイスを同期する）が起き、BinaryBrain4 より遅かった。"
+msgstr "Earlier, only regions of the same size were reused. In networks that stack valid convolutions (the segmentation samples), the buffers shrink slightly from layer to layer, so about 400 cudaMalloc / cudaFree calls (cudaFree synchronizes the device) happened per step, and it was slower than BinaryBrain4."
+
+msgid "さらに以前は 64 個までの固定数だった。その頃は、エポック末尾の端数 ミニバッチのサイズでプールが埋まると、以後のステップで cudaMalloc / cudaFree が繰り返され、エポックごとに約 15 % ずつ遅くなっていた。"
+msgstr "Even earlier, the pool held a fixed number of 64 regions. Then, once the pool was filled with the size of the last, partial mini-batch of an epoch, cudaMalloc / cudaFree repeated in the following steps, and each epoch was about 15 % slower than the previous one."
+
+msgid "DenseAffine・ReLU・AveragePooling2d は、BIT 入力を F32（±1）に変換して 計算するが、backward 用には変換前の BIT 入力を保持し、backward で変換し 直す（BinaryBrain4 と同じ）。F32 のまま保持すると 32 倍のメモリを使い、 セグメンテーションサンプルでは約 11 GB になる。そのぶん CIFAR-10 の 2 値 Dense CNN は約 10 % 遅くなる。"
+msgstr "DenseAffine, ReLU and AveragePooling2d convert BIT inputs to F32 (±1) for computation, but keep the BIT input for the backward pass and convert it again there (the same as BinaryBrain4). Keeping F32 would use 32 times the memory, about 11 GB in the segmentation samples. In exchange, the binary dense CNN for CIFAR-10 is about 10 % slower."
+
+msgid "frame × node のカーネルは grid の x をフレーム、y × z をノードにする。 CUDA の gridDim.y・z の上限は 65535 なので、ノード数を y × z に ちょうど分解する（84×84 入力の畳み込み出力は 36×82×82 = 242064 ノード）。 65535 を超える素因数を持つノード数は分解できず、起動に失敗する。"
+msgstr "Frame × node kernels use the grid's x for frames and y × z for nodes. CUDA limits gridDim.y and z to 65535, so the number of nodes is factored exactly into y × z (the convolution output of an 84×84 input is 36×82×82 = 242064 nodes). A node count with a prime factor above 65535 cannot be factored, and the launch fails."
+
+msgid "デバイス上で作られる FrameBuffer は host メモリを確保しない （host 側は最初の host アクセス時に遅延確保する）。以前は数十 MB の im2col バッファごとに host メモリのゼロクリアが走り、FP32 CNN の ステップ時間の大半を占めていた。"
+msgstr "FrameBuffers created on the device allocate no host memory (the host side is allocated lazily at the first host access). Earlier, host memory was zero-cleared for every im2col buffer of tens of MB, which took most of the step time of FP32 CNNs."
+
+msgid "非 2 値モードの DifferentiableLut（確率的 LUT。`lut_binarize` を含む）、 StochasticMaxPooling、Reduce、UpSampling は CUDA で計算する。"
+msgstr "Non-binary-mode DifferentiableLut (stochastic LUT, including `lut_binarize`), StochasticMaxPooling, Reduce and UpSampling are computed on CUDA."
+
+msgid "非 2 値モード DifferentiableLut の kernel は入力数 N（1〜6）ごとの テンプレートで、配列をすべてレジスタに置く。"
+msgstr "The kernels for non-binary-mode DifferentiableLut are templates for each number of inputs N (1–6) and keep all arrays in registers."
+
+msgid "forward は host 版と同じ演算順（`__fmul_rn`/`__fadd_rn`）で、出力は host と ビット単位で一致する。"
+msgstr "The forward pass uses the same order of operations as the host version (`__fmul_rn`/`__fadd_rn`), and the output matches the host bit for bit."
+
+msgid "backward は W を下位の入力から補間した値 A と、dy に上位の入力の因子を 掛けた値 G を使い、全入力の dx と dW を O(2^N) で求める。dW はスレッド ごとに共有メモリへ足し込み、ブロックごとに 1 回だけ atomicAdd する。"
+msgstr "The backward pass uses A, W interpolated from the lower inputs, and G, dy multiplied by the factors of the upper inputs, to get dx for all inputs and dW in O(2^N). Each thread accumulates dW into shared memory, and each block issues a single atomicAdd."
+
+msgid "素朴な実装（入力ごとに 2^N 項を展開）は N=6 で配列がローカルメモリに あふれ、MnistStochasticLutCnn が 11 it/s だった。現在は 115 it/s （BinaryBrain4 は 17 it/s）。 2 値モード DifferentiableLut の入力勾配は gather 形式で求める。"
+msgstr "A naive implementation (expanding 2^N terms for each input) spilled its arrays into local memory at N=6, and MnistStochasticLutCnn ran at 11 it/s. It now runs at 115 it/s (BinaryBrain4: 17 it/s). The input gradient of binary-mode DifferentiableLut is computed in gather form."
+
+msgid "接続表の逆引き（入力ごとに `node * 8 + i` を昇順に並べた CSR）を GPU に 置き、1 スレッドが 1 つの（入力, フレーム）について接続先ノードの項を 足す。atomicAdd を使わないため結果は実行ごとに変わらず、加算順は host 版 （ノード順）と同じ。"
+msgstr "The reverse lookup of the connection table (a CSR listing `node * 8 + i` for each input in ascending order) is kept on the GPU, and one thread sums the terms of the connected nodes for one (input, frame). No atomicAdd is used, so the results do not vary from run to run, and the order of additions is the same as in the host version (node order)."
+
+msgid "grid は x を入力、y をフレームのチャンクにする。同じフレーム範囲の ブロックが続けて走るので、各ノードの pattern / dy の行（n 個の入力で共有） は DRAM から 1 回だけ読まれる。"
+msgstr "The grid uses x for the inputs and y for chunks of frames. Blocks for the same range of frames run one after another, so the pattern / dy row of each node (shared by its n inputs) is read from DRAM only once."
+
+msgid "以前の scatter 形式（ノードごとに n 個の atomicAdd）は、ファンインが大きい 層（CIFAR-10 の第 1 層は入力 45 に対し 6912 接続）で同じアドレスへの atomic が集中していた。Cifar10DifferentiableLutCnn（ミニバッチ 32）は 1.97 → 2.99 it/s（BinaryBrain4 は 1.33 it/s）、MNIST の LUT-CNN は 11.7 → 17.5 it/s になった。"
+msgstr "The earlier scatter form (n atomicAdds per node) concentrated atomics on the same addresses in layers with a large fan-in (the first layer of CIFAR-10 has 6912 connections for 45 inputs). Cifar10DifferentiableLutCnn (mini-batch 32) went from 1.97 to 2.99 it/s (BinaryBrain4: 1.33 it/s), and the MNIST LUT-CNN from 11.7 to 17.5 it/s."
+
+msgid "Sigmoid/Softmax 層と AveragePooling の CUDA 対応は今後の段階で追加する （現在は host で計算する）。"
+msgstr "CUDA support for the Sigmoid/Softmax layers and AveragePooling will be added in a later stage (they are currently computed on the host)."
+

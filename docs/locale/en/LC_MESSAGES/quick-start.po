@@ -1,0 +1,81 @@
+# English translation of the BinaryBrain5 documentation.
+# Copyright (C) 2018-2026, Ryuji Fuchikami
+# This file is distributed under the same license as the BinaryBrain5 package.
+msgid ""
+msgstr ""
+"Project-Id-Version: BinaryBrain5 0.1.0\n"
+"Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
+"POT-Creation-Date: 2026-12-20 19:33+0900\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language: en\n"
+"Language-Team: English\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+msgid "クイックスタート"
+msgstr "Quick start"
+
+msgid "インストール"
+msgstr "Installation"
+
+msgid "Rust（stable）と Python 3、[maturin](https://www.maturin.rs/) が必要です。GPU を使う 場合は CUDA Toolkit も必要です（[CUDA](cuda.md)）。"
+msgstr "Rust (stable), Python 3 and [maturin](https://www.maturin.rs/) are required. To use a GPU, the CUDA Toolkit is also required ([CUDA](cuda.md))."
+
+msgid "`--recursive` は、Verilog のサンプルが使う [jelly](https://github.com/ryuz/jelly) を 取得するためのものです。学習だけなら要りません。"
+msgstr "`--recursive` fetches [jelly](https://github.com/ryuz/jelly), which the Verilog samples use. It is not needed for training only."
+
+msgid "`maturin develop` は、今の Python 環境（venv など）に `binarybrain5` を入れます。 wheel を作る場合は `maturin build --release` です。"
+msgstr "`maturin develop` installs `binarybrain5` into the current Python environment (a venv, for example). To build a wheel, use `maturin build --release`."
+
+msgid "GPU が使えるかは `python -c \"import binarybrain5 as bb; print(bb.is_device_available())\"` で確かめられます。"
+msgstr "Check whether the GPU is available with `python -c \"import binarybrain5 as bb; print(bb.is_device_available())\"`."
+
+msgid "サンプルを動かす"
+msgstr "Running a sample"
+
+msgid "MNIST が `--data-path` に無ければダウンロードします。"
+msgstr "MNIST is downloaded if it is not found in `--data-path`."
+
+msgid "`--device cpu` で CPU 実行、`--smoke` で少数データの動作確認になります。"
+msgstr "`--device cpu` runs on the CPU, and `--smoke` runs a quick check with a small amount of data."
+
+msgid "`--save-path DIR` で学習結果を保存し、`--load` で続きから学習します。"
+msgstr "`--save-path DIR` saves the training results, and `--load` resumes training from them."
+
+msgid "ほかのサンプルと学習結果は[サンプル](samples.md)にあります。"
+msgstr "The other samples and their results are listed in [Samples](samples.md)."
+
+msgid "ネットワークを書く"
+msgstr "Writing a network"
+
+msgid "LUT-MLP を学習して、Verilog を出力するまでの全体です。リポジトリの直下で実行すると、 GPU（RTX PRO 2000 Blackwell）で約 40 秒、テスト精度は 0.92 程度になります。"
+msgstr "This is the whole flow, from training a LUT-MLP to writing Verilog. Run from the top of the repository, it takes about 40 seconds on a GPU (RTX PRO 2000 Blackwell) and reaches a test accuracy of about 0.92."
+
+msgid "`RealToBinary` が入力を 15 フレームの 0/1 に変調し、`DifferentiableLut` の 6 層が それを処理し、`BinaryToReal` が 15 フレームを平均して 10 クラスのスコアに戻します （[はじめに](introduction.md)）。"
+msgstr "`RealToBinary` modulates the input into 15 frames of 0/1, the six `DifferentiableLut` layers process them, and `BinaryToReal` averages the 15 frames back into scores for the 10 classes ([Introduction](introduction.md))."
+
+msgid "`DifferentiableLut([6 * 6 * 64])` の引数は出力の形です。入力の数は前の層から決まり、 各ノードは前の層の 6 ノードにランダムにつながります。"
+msgstr "The argument of `DifferentiableLut([6 * 6 * 64])` is the output shape. The number of inputs is given by the previous layer, and each node is connected to 6 random nodes of the previous layer."
+
+msgid "`FrameBuffer.from_numpy` の先頭の次元がフレーム（ミニバッチ）です。GPU があれば 自動で GPU で計算します（`host_only=True` で CPU に限定）。"
+msgstr "The first dimension of `FrameBuffer.from_numpy` is the frame (mini-batch) dimension. When a GPU is available, the computation runs on it automatically (`host_only=True` restricts it to the CPU)."
+
+msgid "BinaryBrain Version 4 のコードは、`import binarybrain as bb` を `import binarybrain5 as bb` に置き換えればそのまま動きます。層の一覧は[層](layers.md) にあります。"
+msgstr "Code written for BinaryBrain Version 4 runs as is when `import binarybrain as bb` is replaced by `import binarybrain5 as bb`. The layers are listed in [Layers](layers.md)."
+
+msgid "Verilog を確かめる"
+msgstr "Checking the Verilog"
+
+msgid "出力した `MnistLutSimple.v` は、28×28 の 2 値画像（784 ビット）を受け取り、10 ビットの 認識結果を返す回路です。`DifferentiableLut` の各ノードは、学習結果から作った 6 入力 LUT 1 個になります。"
+msgstr "The generated `MnistLutSimple.v` is a circuit that takes a 28×28 binary image (784 bits) and returns a 10-bit recognition result. Each node of `DifferentiableLut` becomes one 6-input LUT built from the training results."
+
+msgid "RTL シミュレーションで、出力が BinaryBrain5 の推論とビット単位で一致することを 確かめられます。"
+msgstr "An RTL simulation confirms that the outputs match the inference of BinaryBrain5 bit for bit."
+
+msgid "Verilator、Icarus Verilog、Vivado xsim を使えます。LUT-CNN やセグメンテーションの 例、`BinaryLut` への変換、保存形式は [FPGA 向け出力](fpga.md)にあります。"
+msgstr "Verilator, Icarus Verilog and Vivado xsim can be used. Examples for LUT-CNNs and segmentation, the conversion to `BinaryLut`, and the file format are described in [FPGA output](fpga.md)."
+

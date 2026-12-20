@@ -1,0 +1,696 @@
+# English translation of the BinaryBrain5 documentation.
+# Copyright (C) 2018-2026, Ryuji Fuchikami
+# This file is distributed under the same license as the BinaryBrain5 package.
+msgid ""
+msgstr ""
+"Project-Id-Version: BinaryBrain5 0.1.0\n"
+"Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
+"POT-Creation-Date: 2026-12-20 19:39+0900\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language: en\n"
+"Language-Team: English\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+msgid "BinaryBrain5 サンプル"
+msgstr "BinaryBrain5 samples"
+
+msgid "サンプル"
+msgstr "Sample"
+
+msgid "内容"
+msgstr "Contents"
+
+msgid "BinaryBrain4 の対応サンプル"
+msgstr "Corresponding BinaryBrain4 sample"
+
+msgid "`examples/mnist_lut_cnn.py`"
+msgstr ""
+
+msgid "LUT-Network CNN（全層 LUT）。`--variant script` で `.py` 版のネット（AverageLut の代わりに DifferentiableLut）"
+msgstr "LUT-Network CNN (all layers LUT). `--variant script` gives the net of the `.py` version (DifferentiableLut instead of AverageLut)"
+
+msgid "`samples/python/mnist/MnistDifferentiableLutCnn.ipynb`、`MnistDifferentiableLutCnn.py`"
+msgstr "`samples/python/mnist/MnistDifferentiableLutCnn.ipynb`, `MnistDifferentiableLutCnn.py`"
+
+msgid "`examples/mnist_differentiable_lut_simple.py`"
+msgstr ""
+
+msgid "LUT-Network MLP（全層 LUT）"
+msgstr "LUT-Network MLP (all layers LUT)"
+
+msgid "`samples/python/mnist/MnistDifferentiableLutSimple.py`、`MnistDifferentiableLutSimple.ipynb`（後半の接続・LUT テーブルの確認は `get_connection_list()` 等で同様に可能）"
+msgstr "`samples/python/mnist/MnistDifferentiableLutSimple.py`, `MnistDifferentiableLutSimple.ipynb` (the checks of the connections and LUT tables in the second half can be done in the same way with `get_connection_list()` and so on)"
+
+msgid "`examples/verilog/mnist_lut_simple/`"
+msgstr ""
+
+msgid "LUT-MLP の Verilog を RTL シミュレーション（Verilator、Icarus Verilog、xsim）し、BinaryBrain5 の推論とビット単位で照合する（[fpga.md](fpga.md)）"
+msgstr "RTL simulation of the LUT-MLP Verilog (Verilator, Icarus Verilog, xsim), compared bit for bit with the inference of BinaryBrain5 ([fpga.md](fpga.md))"
+
+msgid "`samples/verilog/mnist/tb_mnist_lut_simple`"
+msgstr ""
+
+msgid "`examples/verilog/mnist_lut_cnn/`"
+msgstr ""
+
+msgid "LUT-CNN の 3 つの畳み込みブロックの Verilog を RTL シミュレーションし、BinaryBrain5 の推論と画素ごとに照合する（jelly サブモジュールを使う）"
+msgstr "RTL simulation of the Verilog of the three convolution blocks of the LUT-CNN, compared pixel by pixel with the inference of BinaryBrain5 (uses the jelly submodule)"
+
+msgid "`samples/verilog/mnist/tb_mnist_lut_cnn`"
+msgstr ""
+
+msgid "`examples/verilog/mnist_semantic_segmentation/`"
+msgstr ""
+
+msgid "セマンティックセグメンテーションの Verilog を RTL シミュレーションし、BinaryBrain5 の推論と画素ごとに照合する"
+msgstr "RTL simulation of the semantic segmentation Verilog, compared pixel by pixel with the inference of BinaryBrain5"
+
+msgid "`samples/verilog/mnist/tb_mnist_semantic_segmentation`"
+msgstr ""
+
+msgid "`examples/verilog/mnist_segmentation_and_classification/`"
+msgstr ""
+
+msgid "セグメンテーションと分類の Verilog を RTL シミュレーションし、BinaryBrain5 の推論と画素ごとに照合する"
+msgstr "RTL simulation of the segmentation and classification Verilog, compared pixel by pixel with the inference of BinaryBrain5"
+
+msgid "`samples/verilog/mnist/tb_mnist_segmentation_and_classification`"
+msgstr ""
+
+msgid "`examples/mnist_dense.py`"
+msgstr ""
+
+msgid "FP32 MLP"
+msgstr ""
+
+msgid "`samples/python/mnist/MnistDenseAffine.ipynb`"
+msgstr ""
+
+msgid "`examples/mnist_stochastic_lut_cnn.py`"
+msgstr ""
+
+msgid "確率的 LUT-CNN（非 2 値 DifferentiableLut + StochasticMaxPooling + Reduce）。学習後に BinaryLut（BIT 型）へ変換して評価"
+msgstr "Stochastic LUT-CNN (non-binary DifferentiableLut + StochasticMaxPooling + Reduce). After training, converted to BinaryLut (BIT type) and evaluated"
+
+msgid "`samples/python/mnist/MnistStochasticLutCnn.ipynb`"
+msgstr ""
+
+msgid "`examples/mnist_differentiable_lut_hls.py`"
+msgstr ""
+
+msgid "HLS 向け LUT-MLP（Binarize + DifferentiableLut 3 層 + DepthwiseDenseAffineQuantize）。学習後に HLS ソースとテストベンチ用データを出力"
+msgstr "LUT-MLP for HLS (Binarize + 3 DifferentiableLut layers + DepthwiseDenseAffineQuantize). After training, writes HLS sources and data for the testbench"
+
+msgid "`samples/python/mnist/MnistDifferentiableLutHls.ipynb`"
+msgstr ""
+
+msgid "`examples/mnist_dense_cnn.py`"
+msgstr ""
+
+msgid "FP32 CNN（DenseAffine を Convolution2d で畳み込み）"
+msgstr "FP32 CNN (DenseAffine as the convolution filter of Convolution2d)"
+
+msgid "`samples/cpp/mnist/MnistDenseCnn.cpp`（DenseAffine + BatchNormalization + ReLU）"
+msgstr "`samples/cpp/mnist/MnistDenseCnn.cpp` (DenseAffine + BatchNormalization + ReLU)"
+
+msgid "`examples/mnist_differentiable_lut4_simple.py`"
+msgstr ""
+
+msgid "4 入力 LUT（`N=4`）の LUT-MLP（Tang Nano 4K 向け）。学習後に Verilog と第 1 層の接続・W・LUT テーブルを出力"
+msgstr "LUT-MLP with 4-input LUTs (`N=4`, for the Tang Nano 4K). After training, writes the Verilog and the connections, W and LUT table of the first layer"
+
+msgid "`samples/python/mnist/MnistDifferentiableLut4Simple.py`、`MnistDifferentiableLut4Simple.ipynb`（ノートブック版は `--frame-modulation-size 15`）"
+msgstr "`samples/python/mnist/MnistDifferentiableLut4Simple.py`, `MnistDifferentiableLut4Simple.ipynb` (the notebook version uses `--frame-modulation-size 15`)"
+
+msgid "`examples/mnist_lut_mobilenet.py`"
+msgstr ""
+
+msgid "MobileNet 型 LUT-CNN（pointwise・depthwise・pointwise の LUT 畳み込み）"
+msgstr "MobileNet-style LUT-CNN (pointwise, depthwise and pointwise LUT convolutions)"
+
+msgid "`samples/python/mnist/MnistDifferentiableLutCnnMobileNet.ipynb`"
+msgstr ""
+
+msgid "`examples/mnist_ae_lut_cnn.py`"
+msgstr ""
+
+msgid "LUT-CNN のオートエンコーダ（LossMeanSquaredError で入力を再構成）。`--image FILE` で入力と再構成画像を PGM に出力"
+msgstr "LUT-CNN autoencoder (reconstructs the input with LossMeanSquaredError). `--image FILE` writes the input and the reconstructed images as PGM"
+
+msgid "`samples/python/mnist/MnistAeDifferentiableLutCnn.ipynb`"
+msgstr ""
+
+msgid "`examples/mnist_semantic_segmentation_simple.py`"
+msgstr ""
+
+msgid "セマンティックセグメンテーション（3×3 枚の数字の 84×84 画像から中央 28×28 の画素ごとに 11 クラス）。30 層の Switcher（2 値化 DenseAffine と LUT）で、Dense 学習のあと 1 層ずつ LUT に蒸留・学習する。各段階を `--save-path` に保存し、再実行時は続きから"
+msgstr "Semantic segmentation (11 classes for each pixel of the central 28×28 of an 84×84 image of 3×3 digits). A 30-layer Switcher (binarized DenseAffine and LUT): after dense training, the layers are distilled into LUTs and trained one by one. Each stage is saved to `--save-path`, and a rerun resumes from there"
+
+msgid "`samples/python/mnist/MnistSemanticSegmentationSimple.ipynb`"
+msgstr ""
+
+msgid "`examples/mnist_semantic_segmentation.py`"
+msgstr ""
+
+msgid "同上の非 Simple 版（31 層、LUT 側は MobileNet 型ブロック、ノイズなし、出力 26×26）"
+msgstr "The non-Simple version of the above (31 layers, MobileNet-style blocks on the LUT side, no noise, 26×26 output)"
+
+msgid "`samples/python/mnist/MnistSemanticSegmentation.ipynb`"
+msgstr ""
+
+msgid "`examples/mnist_segmentation_and_classification.py`"
+msgstr ""
+
+msgid "セグメンテーションと分類の 2 出力（画素ごとの数字クラスと数字領域）。29 層の共有畳み込みと 2 つの 1×1 ヘッド。共有層・ヘッドを順に LUT に蒸留・学習"
+msgstr "Two outputs, segmentation and classification (the digit class of each pixel and the digit area). 29 shared convolution layers and two 1×1 heads. The shared layers and the heads are distilled into LUTs and trained in turn"
+
+msgid "`samples/python/mnist/MnistSegmentationAndClassification.ipynb`"
+msgstr ""
+
+msgid "`examples/mnist_segmentation.py`"
+msgstr ""
+
+msgid "セグメンテーションサンプル共通のデータ生成・ネットワーク・学習段階・画像出力"
+msgstr "Data generation, networks, training stages and image output shared by the segmentation samples"
+
+msgid "—"
+msgstr ""
+
+msgid "`examples/mnist_iir_segmentation.py`"
+msgstr ""
+
+msgid "再帰型（IIR）ミップマップネットワークのセグメンテーション（2×2 枚の数字の 64×64 画像の画素ごとに 11 クラス）。状態をミップマップに持ち、同じ 2 つのネットワークを毎ループ使い回すので、学習は BPTT になる。ノートブックの backward の勾配の欠落（level 0 の上書き）を修正済みで、`--ver4-backward` で元の backward も選べる"
+msgstr "Segmentation with a recurrent (IIR) mipmap network (11 classes for each pixel of a 64×64 image of 2×2 digits). The state is kept in a mipmap and the same two networks are reused in every loop, so training is BPTT. The missing gradients in the notebook's backward pass (level 0 overwritten) are fixed; `--ver4-backward` selects the original backward pass"
+
+msgid "`tests/python/mnist/MnistIirSegmentation.ipynb`（[解説記事](https://blog.rtc-lab.com/entry/2021/08/12/120436)）"
+msgstr "`tests/python/mnist/MnistIirSegmentation.ipynb` ([article, in Japanese](https://blog.rtc-lab.com/entry/2021/08/12/120436))"
+
+msgid "`examples/cifar10_lut_cnn.py`"
+msgstr ""
+
+msgid "CIFAR-10 LUT-Network CNN（RealToBinary の時間・深さ方向変調 7・15、DifferentiableLutBlock）。`--verilog` で Cnv0〜2 を出力"
+msgstr "CIFAR-10 LUT-Network CNN (time and depth modulation of RealToBinary, 7 and 15; DifferentiableLutBlock). `--verilog` writes Cnv0–2"
+
+msgid "`samples/python/cifar10/Cifar10DifferentiableLutCnn.ipynb`"
+msgstr ""
+
+msgid "`examples/cifar10_dense_cnn.py`"
+msgstr ""
+
+msgid "CIFAR-10 の DenseAffine CNN。FP32 と、BIT 型 2 値化（`ReLU(bin_dtype=BIT)`）の時間・深さ方向変調の 8 パターン（`--pattern`）"
+msgstr "CIFAR-10 DenseAffine CNN. FP32 and 8 patterns (`--pattern`) of time and depth modulation with BIT-type binarization (`ReLU(bin_dtype=BIT)`)"
+
+msgid "`samples/python/cifar10/Cifar10DenseCnn.ipynb`"
+msgstr ""
+
+msgid "`examples/cifar10_data.py`"
+msgstr ""
+
+msgid "CIFAR-10（バイナリ版、MD5 検査）の読み込み。torchvision の `ToTensor` と同じ値"
+msgstr "Reads CIFAR-10 (binary version, MD5 checked). The same values as torchvision's `ToTensor`"
+
+msgid "`examples/lut_cnn_model.py`"
+msgstr ""
+
+msgid "LUT-CNN のネットワーク定義（ノートブックと同一）"
+msgstr "The LUT-CNN network definition (the same as the notebook)"
+
+msgid "`examples/mnist_data.py`"
+msgstr ""
+
+msgid "MNIST の読み込み・ミニバッチ・学習ループ（各サンプル共通）"
+msgstr "MNIST loading, mini-batches and the training loop (shared by the samples)"
+
+msgid "`examples/mnist_lut_cnn.rs`"
+msgstr ""
+
+msgid "LUT-CNN の Rust native 版（`--profile` で層別時間）"
+msgstr "The Rust native version of the LUT-CNN (`--profile` gives the time per layer)"
+
+msgid "`examples/native_lut.rs`"
+msgstr ""
+
+msgid "Rust native の最小 LUT ネットワーク（1 ステップ学習）"
+msgstr "A minimal Rust native LUT network (one training step)"
+
+msgid "`examples/native_tensor.rs`"
+msgstr ""
+
+msgid "Rust native の Tensor と FrameBuffer"
+msgstr "Tensor and FrameBuffer in Rust native"
+
+msgid "`examples/numpy_operations.py`"
+msgstr ""
+
+msgid "NumPy と Tensor/FrameBuffer の変換・加算"
+msgstr "Conversion between NumPy and Tensor/FrameBuffer, addition"
+
+msgid "`examples/lut_bench.rs`"
+msgstr ""
+
+msgid "LUT 層の CPU マイクロベンチマーク"
+msgstr "CPU micro-benchmark of the LUT layers"
+
+msgid "`examples/binarybrain_system.py`"
+msgstr ""
+
+msgid "バージョン・GPU 情報・デバイス選択・ホスト専用モード"
+msgstr "Version, GPU information, device selection, host-only mode"
+
+msgid "`samples/python/introduction/binarybrain_system.ipynb`"
+msgstr ""
+
+msgid "`samples/python/introduction/google_colab.ipynb`（Google Colab での `pip install binarybrain`）は BinaryBrain5 が PyPI に無いため対応しない。後半の GPU 情報表示は `binarybrain_system.py` と同じ呼び出しで動く。"
+msgstr "`samples/python/introduction/google_colab.ipynb` (`pip install binarybrain` on Google Colab) is not supported, because BinaryBrain5 is not on PyPI. The GPU information in its second half works with the same calls as `binarybrain_system.py`."
+
+msgid "Python サンプルは共通のオプションを持つ。"
+msgstr "The Python samples share common options."
+
+msgid "オプション"
+msgstr "Option"
+
+msgid "意味"
+msgstr "Meaning"
+
+msgid "`--data-path`"
+msgstr ""
+
+msgid "`MNIST/raw`・`cifar-10-binary.tar.gz` を置くディレクトリ（無ければダウンロード）。既定 `./data`"
+msgstr "The directory for `MNIST/raw` and `cifar-10-binary.tar.gz` (downloaded if missing). Default `./data`"
+
+msgid "`--device cuda|cpu`"
+msgstr ""
+
+msgid "実行デバイス。既定 `cuda`"
+msgstr "The device to run on. Default `cuda`"
+
+msgid "`--epochs`、`--batch-size`、`--learning-rate`"
+msgstr "`--epochs`, `--batch-size`, `--learning-rate`"
+
+msgid "学習設定。既定値は対応する BinaryBrain4 サンプルと同じ"
+msgstr "Training settings. The defaults are the same as the corresponding BinaryBrain4 samples"
+
+msgid "`--smoke`、`--smoke-samples`"
+msgstr "`--smoke`, `--smoke-samples`"
+
+msgid "少数データでの動作確認"
+msgstr "A quick check with a small amount of data"
+
+msgid "`--progress N`"
+msgstr ""
+
+msgid "N ステップごとに途中経過を表示"
+msgstr "Shows the progress every N steps"
+
+msgid "`--save-path DIR`、`--load`"
+msgstr "`--save-path DIR`, `--load`"
+
+msgid "各エポックの終わりに `DIR/<日時>/` へ保存（BinaryBrain4 の `save_networks` 形式）。`--load` は学習前に最新を読む"
+msgstr "Saves to `DIR/<date>/` at the end of each epoch (BinaryBrain4's `save_networks` format). `--load` reads the latest before training"
+
+msgid "`--epochs`、`--distill-epochs`、`--layer-epochs`、`--lut-layers`（セグメンテーション。分類付きは `--post-distill-epochs`、`--post-epochs` も）"
+msgstr "`--epochs`, `--distill-epochs`, `--layer-epochs`, `--lut-layers` (segmentation; with classification also `--post-distill-epochs`, `--post-epochs`)"
+
+msgid "Dense 学習・層ごとの蒸留・層ごとの学習のエポック数と、LUT に置き換える層数。既定値は BinaryBrain4 と同じだが非常に長い（Simple 版で約 1 日）"
+msgstr "The numbers of epochs of dense training, per-layer distillation and per-layer training, and the number of layers replaced by LUTs. The defaults are the same as BinaryBrain4 but very long (about a day for the Simple version)"
+
+msgid "`--verilog FILE`（LUT 層のサンプル）"
+msgstr "`--verilog FILE` (samples with LUT layers)"
+
+msgid "学習後に Verilog を出力。`mnist_differentiable_lut_simple.py` は `--readmemb FILE` で RTL シミュレーション用データを、`--rtl-expect FILE` で照合用の期待出力も出力。LUT-CNN とセグメンテーションのサンプルは `--rtl-input FILE` / `--rtl-expect FILE` でテスト画像と期待出力を出力（[fpga.md](fpga.md)）"
+msgstr "Writes Verilog after training. `mnist_differentiable_lut_simple.py` also writes data for RTL simulation with `--readmemb FILE` and the expected outputs for comparison with `--rtl-expect FILE`. The LUT-CNN and segmentation samples write the test image and the expected outputs with `--rtl-input FILE` / `--rtl-expect FILE` ([fpga.md](fpga.md))"
+
+msgid "ネットワークの書き方は BinaryBrain4 と同じで、`import binarybrain as bb` を `import binarybrain5 as bb` に置き換えたコードになっている（層の仕様は [layers.md](layers.md)）。"
+msgstr "The networks are written in the same way as BinaryBrain4: the code is BinaryBrain4's with `import binarybrain as bb` replaced by `import binarybrain5 as bb` (see [layers.md](layers.md) for the layer specifications)."
+
+msgid "学習結果（GPU、RTX PRO 2000 Blackwell）"
+msgstr "Training results (GPU, RTX PRO 2000 Blackwell)"
+
+msgid "BinaryBrain4（4.3.2、GPU）の値は同じネットワーク・同じデータ読み込みで 測定したもの（LUT-CNN のみノートブックの記録）。ミニバッチは 64。"
+msgstr "The BinaryBrain4 values (4.3.2, GPU) were measured with the same networks and the same data loading (for the LUT-CNN only, the notebook record). The mini-batch size is 64."
+
+msgid "エポック"
+msgstr "Epochs"
+
+msgid "BinaryBrain5 テスト精度（各エポック）"
+msgstr "BinaryBrain5 test accuracy (each epoch)"
+
+msgid "BinaryBrain4 テスト精度"
+msgstr "BinaryBrain4 test accuracy"
+
+msgid "1 エポックの学習時間 B5 / B4"
+msgstr "Training time per epoch B5 / B4"
+
+msgid "`mnist_lut_cnn.py`"
+msgstr ""
+
+msgid "2"
+msgstr ""
+
+msgid "0.943, 0.938"
+msgstr ""
+
+msgid "0.948, 0.966, 0.965, 0.971, 0.969, 0.964, 0.970, 0.969（記録）"
+msgstr "0.948, 0.966, 0.965, 0.971, 0.969, 0.964, 0.970, 0.969 (record)"
+
+msgid "80 s（BIT 型。F32 型は 101〜109 s） / 約 219 s"
+msgstr "80 s (BIT type; F32 type 101–109 s) / about 219 s"
+
+msgid "`mnist_differentiable_lut_simple.py`"
+msgstr ""
+
+msgid "4"
+msgstr ""
+
+msgid "0.895, 0.867, 0.892, 0.892"
+msgstr ""
+
+msgid "0.895, 0.858, 0.890, 0.890"
+msgstr ""
+
+msgid "1.7〜1.8 s / 5.3 s"
+msgstr "1.7–1.8 s / 5.3 s"
+
+msgid "`mnist_dense.py`"
+msgstr ""
+
+msgid "0.972, 0.971, 0.976, 0.976"
+msgstr ""
+
+msgid "0.972, 0.974, 0.976, 0.976"
+msgstr ""
+
+msgid "0.5〜0.9 s / 5.2 s"
+msgstr "0.5–0.9 s / 5.2 s"
+
+msgid "`mnist_dense_cnn.py`"
+msgstr ""
+
+msgid "0.989, 0.987, 0.992, 0.993"
+msgstr ""
+
+msgid "0.987（1 エポック）"
+msgstr "0.987 (1 epoch)"
+
+msgid "3.3〜3.7 s / 5.1 s"
+msgstr "3.3–3.7 s / 5.1 s"
+
+msgid "`mnist_differentiable_lut_hls.py`"
+msgstr ""
+
+msgid "16"
+msgstr ""
+
+msgid "0.865 → 0.917（最高 0.925）"
+msgstr "0.865 → 0.917 (best 0.925)"
+
+msgid "0.871 → 0.930（最高 0.933）"
+msgstr "0.871 → 0.930 (best 0.933)"
+
+msgid "0.6〜0.7 s / 1.1 s"
+msgstr "0.6–0.7 s / 1.1 s"
+
+msgid "`mnist_stochastic_lut_cnn.py`（ミニバッチ 32）"
+msgstr "`mnist_stochastic_lut_cnn.py` (mini-batch 32)"
+
+msgid "0.931, 0.947, 0.953, 0.957。BinaryLut 変換後 0.939"
+msgstr "0.931, 0.947, 0.953, 0.957; 0.939 after conversion to BinaryLut"
+
+msgid "0.705, 0.790, 0.856, 0.852。BinaryLut 変換後 0.806（記録）"
+msgstr "0.705, 0.790, 0.856, 0.852; 0.806 after conversion to BinaryLut (record)"
+
+msgid "16 s / 約 110 s"
+msgstr "16 s / about 110 s"
+
+msgid "`mnist_differentiable_lut4_simple.py`（ミニバッチ 64、`N=4`）"
+msgstr "`mnist_differentiable_lut4_simple.py` (mini-batch 64, `N=4`)"
+
+msgid "8"
+msgstr ""
+
+msgid "0.731, 0.758, 0.756, 0.783, 0.770, 0.756, 0.771, 0.762"
+msgstr ""
+
+msgid "0.781, 0.723, 0.751, 0.742, 0.786, 0.739, 0.799, 0.774"
+msgstr ""
+
+msgid "1.0 s / 2.0〜2.6 s"
+msgstr "1.0 s / 2.0–2.6 s"
+
+msgid "`mnist_lut_mobilenet.py`（ミニバッチ 64）"
+msgstr "`mnist_lut_mobilenet.py` (mini-batch 64)"
+
+msgid "0.906, 0.855, 0.910, 0.929"
+msgstr ""
+
+msgid "0.893, 0.896（2 エポック）"
+msgstr "0.893, 0.896 (2 epochs)"
+
+msgid "180 s / 515 s"
+msgstr ""
+
+msgid "`mnist_ae_lut_cnn.py`（ミニバッチ 32、テスト MSE）"
+msgstr "`mnist_ae_lut_cnn.py` (mini-batch 32, test MSE)"
+
+msgid "0.114, 0.048, 0.071, 0.110"
+msgstr ""
+
+msgid "0.114, 0.036（2 エポック）。記録は 0.0154, 0.0114, 0.0095, 0.0079"
+msgstr "0.114, 0.036 (2 epochs); the record is 0.0154, 0.0114, 0.0095, 0.0079"
+
+msgid "147 s / 570 s"
+msgstr ""
+
+msgid "セマンティックセグメンテーション（Simple 版、短縮スケジュール）"
+msgstr "Semantic segmentation (Simple version, shortened schedule)"
+
+msgid "`mnist_semantic_segmentation_simple.py --epochs 16 --distill-epochs 1 --layer-epochs 1` （既定は 128 / 8 / 16 で約 1 日）。学習 4096 枚、テスト 128 枚、ミニバッチ 32。 精度はテスト画像の画素ごとの 11 クラス正解率。"
+msgstr "`mnist_semantic_segmentation_simple.py --epochs 16 --distill-epochs 1 --layer-epochs 1` (the defaults, 128 / 8 / 16, take about a day). 4096 training images, 128 test images, mini-batch 32. The accuracy is the per-pixel 11-class accuracy on the test images."
+
+msgid "段階"
+msgstr "Stage"
+
+msgid "BinaryBrain5"
+msgstr ""
+
+msgid "時間 B5 / B4"
+msgstr "Time B5 / B4"
+
+msgid "Dense 学習"
+msgstr "Dense training"
+
+msgid "0.544（1 エポック）→ 0.873（16 エポック）"
+msgstr "0.544 (1 epoch) → 0.873 (16 epochs)"
+
+msgid "78 s / 約 116 s（1 エポック。速度は 1.64 / 1.10 it/s）"
+msgstr "78 s / about 116 s (1 epoch; 1.64 / 1.10 it/s)"
+
+msgid "1 層ずつ LUT に置換（cnv0〜cnv28）"
+msgstr "Replacing the layers by LUTs one by one (cnv0–cnv28)"
+
+msgid "各層の学習後 0.83〜0.88 を維持（cnv28 後 0.858）"
+msgstr "Stays at 0.83–0.88 after training each layer (0.858 after cnv28)"
+
+msgid "層あたり 蒸留 15〜60 s + 学習 50〜85 s。最終層の蒸留・学習は 62 s / 100 s"
+msgstr "Per layer, distillation 15–60 s + training 50–85 s. Distillation and training of the last layer 62 s / 100 s"
+
+msgid "最終層 cnv29（11 クラス出力）を LUT に置換"
+msgstr "Replacing the last layer cnv29 (11-class output) by a LUT"
+
+msgid "蒸留後 0.857 → 学習後 0.566"
+msgstr "0.857 after distillation → 0.566 after training"
+
+msgid "最終層の LUT 学習で精度が下がるのは BinaryBrain4 でも同じ。cnv28 の保存状態から 同じ手順を両方で実行すると、どちらも蒸留後は 0.83〜0.85 になる。ところが学習を 始めると 0.2〜0.66 の間を振動する（BinaryBrain4 の 1 エポック後は 0.650、 BinaryBrain5 は 0.396）。BinaryBrain5 で 6 エポック続けても 0.37〜0.57 のままだった。 最終層の出力は 3 フレームの 2 値の平均で 4 値しかとらない。そのため softmax 交差エントロピーの勾配では安定しないと考えられる。実用上は、最終層を Dense のまま残す `--lut-layers 29` を使うのがよい。"
+msgstr "BinaryBrain4 also loses accuracy when the last layer is trained as a LUT. Running the same steps in both from the saved state after cnv28, both reach 0.83–0.85 after distillation, but once training starts, the accuracy oscillates between 0.2 and 0.66 (0.650 after one epoch in BinaryBrain4, 0.396 in BinaryBrain5). Six more epochs in BinaryBrain5 stayed at 0.37–0.57. The output of the last layer is the average of 3 binary frames and takes only 4 values, so the gradient of the softmax cross entropy is probably not stable. In practice, `--lut-layers 29`, which keeps the last layer dense, is better."
+
+msgid "精度はどのサンプルも BinaryBrain4 と同水準。LUT ネットワークのエポックごとの ばらつきは、当時の Python 既定の `momentum=0.0` で推論用 BN 統計が最後のミニバッチ だけで決まるためで、BinaryBrain4 でも同じように揺れる（以下の記録はこの既定値での もの。既定値は binarybrain4-issues.md の 9 を直して 0.9 にした）。"
+msgstr "The accuracy of every sample is on par with BinaryBrain4. The variation between epochs of the LUT networks is because the Python default of the time, `momentum=0.0`, made the BN statistics for inference depend only on the last mini-batch, and BinaryBrain4 varies in the same way (the records below use that default; the default was changed to 0.9, fixing item 9 of binarybrain4-issues.md)."
+
+msgid "CIFAR-10（ミニバッチ 32、8 エポック）"
+msgstr "CIFAR-10 (mini-batch 32, 8 epochs)"
+
+msgid "BinaryBrain4 のノートブックには結果が記録されていないため、同じネットワーク 定義・同じデータ読み込みで BinaryBrain4 を実行して比較した（エポック数は短縮）。"
+msgstr "The BinaryBrain4 notebooks record no results, so BinaryBrain4 was run with the same network definitions and the same data loading for comparison (with fewer epochs)."
+
+msgid "`cifar10_lut_cnn.py`"
+msgstr ""
+
+msgid "0.283, 0.309, 0.366, 0.373, 0.371, 0.382, 0.322, 0.424"
+msgstr ""
+
+msgid "0.293（1 エポック）"
+msgstr "0.293 (1 epoch)"
+
+msgid "558 s / 1190 s"
+msgstr ""
+
+msgid "`cifar10_dense_cnn.py` real"
+msgstr ""
+
+msgid "0.700, 0.740, 0.783, 0.795, 0.800, 0.786, 0.816, 0.804"
+msgstr ""
+
+msgid "0.696, 0.732"
+msgstr ""
+
+msgid "6.6 s / 24.6〜29.1 s"
+msgstr "6.6 s / 24.6–29.1 s"
+
+msgid "〃 frame=1"
+msgstr "〃 frame=1"
+
+msgid "0.258 → 0.451"
+msgstr ""
+
+msgid "6.7 s / —"
+msgstr ""
+
+msgid "〃 frame=3"
+msgstr ""
+
+msgid "0.332 → 0.501"
+msgstr ""
+
+msgid "16.7 s / —"
+msgstr ""
+
+msgid "〃 frame=7"
+msgstr ""
+
+msgid "0.388, 0.444, … → 0.586"
+msgstr ""
+
+msgid "0.386, 0.436"
+msgstr ""
+
+msgid "37.6 s / 71 s"
+msgstr ""
+
+msgid "〃 frame=15"
+msgstr ""
+
+msgid "0.354 → 0.625"
+msgstr ""
+
+msgid "79.8 s / —"
+msgstr ""
+
+msgid "〃 depth=3"
+msgstr ""
+
+msgid "0.289 → 0.475"
+msgstr ""
+
+msgid "7.2 s / —"
+msgstr ""
+
+msgid "〃 depth=7"
+msgstr ""
+
+msgid "0.285 → 0.530"
+msgstr ""
+
+msgid "8.1 s / —"
+msgstr ""
+
+msgid "〃 depth=15"
+msgstr ""
+
+msgid "0.301, 0.381, … → 0.550"
+msgstr ""
+
+msgid "0.297, 0.388"
+msgstr ""
+
+msgid "9.7 s / 37 s"
+msgstr ""
+
+msgid "精度は比較したエポックで BinaryBrain4 と同水準。深さ方向変調は入力チャネルを 増やすだけなので、frame=15 の 1/8 の時間で 0.550 に達する（BinaryBrain4 の ノートブックの `depth=` パターンは深さ方向変調を使っていない。 [binarybrain4-issues.md](binarybrain4-issues.md) の 23）。`cifar10_lut_cnn.py` の `--verilog` 出力は 55 モジュール（約 17 MB）。"
+msgstr "The accuracy is on par with BinaryBrain4 over the compared epochs. Depth modulation only increases the input channels, so it reaches 0.550 in 1/8 of the time of frame=15 (the `depth=` patterns of the BinaryBrain4 notebook do not use depth modulation; item 23 of [binarybrain4-issues.md](binarybrain4-issues.md)). The `--verilog` output of `cifar10_lut_cnn.py` is 55 modules (about 17 MB)."
+
+msgid "速度"
+msgstr "Speed"
+
+msgid "速度はすべてのサンプルで BinaryBrain4 を上回る。ウォームアップ 5 ステップを 除いた定常速度（ミニバッチ 64、Python から実行）は次の通り。BinaryBrain4 は 同じネットワークを同じ方法で測定した値。"
+msgstr "Every sample is faster than BinaryBrain4. The steady-state speeds excluding 5 warm-up steps (mini-batch 64, run from Python) are below. The BinaryBrain4 values were measured on the same networks in the same way."
+
+msgid "BinaryBrain4"
+msgstr ""
+
+msgid "290 it/s"
+msgstr ""
+
+msgid "167〜183 it/s"
+msgstr ""
+
+msgid "558 it/s"
+msgstr ""
+
+msgid "328 it/s"
+msgstr ""
+
+msgid "2088 it/s"
+msgstr ""
+
+msgid "177 it/s"
+msgstr ""
+
+msgid "17.5 it/s（BIT 型、乱数入力。以前の実データ計測は 11.7 it/s）"
+msgstr "17.5 it/s (BIT type, random inputs; an earlier measurement with real data gave 11.7 it/s)"
+
+msgid "4.27 it/s"
+msgstr ""
+
+msgid "`cifar10_lut_cnn.py`（ミニバッチ 32、乱数入力）"
+msgstr "`cifar10_lut_cnn.py` (mini-batch 32, random inputs)"
+
+msgid "2.99 it/s"
+msgstr ""
+
+msgid "1.33 it/s"
+msgstr ""
+
+msgid "`cifar10_dense_cnn.py` real / frame=7 / depth=15（ミニバッチ 32、乱数入力）"
+msgstr "`cifar10_dense_cnn.py` real / frame=7 / depth=15 (mini-batch 32, random inputs)"
+
+msgid "259 / 44 / 176 it/s"
+msgstr ""
+
+msgid "61 / 22 / 38 it/s"
+msgstr ""
+
+msgid "115 it/s"
+msgstr ""
+
+msgid "17.1 it/s"
+msgstr ""
+
+msgid "`mnist_differentiable_lut4_simple.py` と `mnist_lut_mobilenet.py` は、同じ パラメータから出力した Verilog・接続リスト・LUT テーブル・保存データが BinaryBrain4 とバイト単位で一致する。"
+msgstr "For `mnist_differentiable_lut4_simple.py` and `mnist_lut_mobilenet.py`, the Verilog, connection lists, LUT tables and saved data written from the same parameters match BinaryBrain4 byte for byte."
+
+msgid "`mnist_ae_lut_cnn.py` は同じパラメータからの出力（CPU）と損失が BinaryBrain4 と一致する（1 ステップ目の出力差 6e-8）。学習は 2 値化の境界にある値が 更新ごとに反転して軌跡が分かれるため、エポックごとのテスト MSE は大きく揺れ、 同じ設定の BinaryBrain4 でも 0.114 → 0.036 と記録値（0.0154 → 0.0079）には 届かない（記録はノートブック作成時の別の実行）。"
+msgstr "For `mnist_ae_lut_cnn.py`, the outputs (CPU) and the loss from the same parameters match BinaryBrain4 (the output difference at the first step is 6e-8). In training, values on the binarization boundary flip with each update and the trajectories diverge, so the test MSE varies greatly from epoch to epoch; BinaryBrain4 with the same settings also gives 0.114 → 0.036 and does not reach the recorded values (0.0154 → 0.0079; the record is from a different run when the notebook was made)."
+
+msgid "`mnist_differentiable_lut_hls.py` の最終精度の差（約 0.01）は初期値の違いと エポックごとの揺れ（上記の `momentum=0.0`）の範囲で、同じ初期値から 2 エポック 学習すると損失・精度の経過はほぼ一致する（テスト精度 0.901 と 0.903）。"
+msgstr "The difference in the final accuracy of `mnist_differentiable_lut_hls.py` (about 0.01) is within the range of different initial values and the variation between epochs (the `momentum=0.0` above). Trained for 2 epochs from the same initial values, the loss and accuracy almost match (test accuracy 0.901 and 0.903)."
+
+msgid "`mnist_stochastic_lut_cnn.py` の精度が BinaryBrain4 より高いのは、 BinaryBrain4 の GPU 版 backward の不具合（[binarybrain4-issues.md](binarybrain4-issues.md) の 20・21）のため。同じ初期値から学習すると、BinaryBrain5 は BinaryBrain4 の CPU 実行と 1 ステップ目の勾配が 1e-9 の差で一致し、GPU 実行とは一致しない（修正した BinaryBrain4 では GPU 実行とも一致する）。"
+msgstr "`mnist_stochastic_lut_cnn.py` is more accurate than BinaryBrain4 because of bugs in the backward pass of BinaryBrain4's GPU version (items 20 and 21 of [binarybrain4-issues.md](binarybrain4-issues.md)). Trained from the same initial values, the gradients of the first step of BinaryBrain5 match BinaryBrain4 running on the CPU within 1e-9 and do not match it running on the GPU (with the fixed BinaryBrain4, they match on the GPU as well)."
+
+msgid "以前は FP32 CNN が約 35 倍、LUT-MLP が約 8 倍遅かった。計測（nsys と層別 タイマー）で判明した原因と対策は次の通り（詳細は [cuda.md](cuda.md)）。"
+msgstr "Earlier, the FP32 CNN was about 35 times slower and the LUT-MLP about 8 times slower. The causes found by measurement (nsys and per-layer timers) and the remedies are as follows (details in [cuda.md](cuda.md))."
+
+msgid "FP32 CNN: デバイス上の FrameBuffer も host メモリをゼロクリアして確保して いた（im2col バッファは数十 MB）。host 側を遅延確保に変更。あわせて `DenseAffine` の素朴な CUDA カーネルを cuBLAS SGEMM に置換。"
+msgstr "FP32 CNN: FrameBuffers on the device were allocated with zero-cleared host memory (the im2col buffers are tens of MB). The host side is now allocated lazily. In addition, the naive CUDA kernel of `DenseAffine` was replaced by cuBLAS SGEMM."
+
+msgid "LUT-MLP: DifferentiableLut がステップごとに host でパターン表・BN 統計・ backward 係数を計算し転送していた。これらをノード単位の CUDA カーネルに移し、 W・dW・BN 統計をデバイスに常駐させた。"
+msgstr "LUT-MLP: DifferentiableLut computed the pattern table, the BN statistics and the backward coefficients on the host at every step and transferred them. They were moved to per-node CUDA kernels, and W, dW and the BN statistics now reside on the device."
+
+msgid "全サンプル共通: エポック末尾の端数ミニバッチのあと、デバイスメモリプールが 使われないサイズで埋まり、エポックごとに約 15 % 遅くなっていた。プールを バイト上限付きの LRU に変更した。"
+msgstr "All samples: after the last partial mini-batch of an epoch, the device memory pool filled with sizes that were not used, and each epoch was about 15 % slower. The pool was changed to an LRU with a byte limit."
+

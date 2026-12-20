@@ -1,0 +1,567 @@
+# English translation of the BinaryBrain5 documentation.
+# Copyright (C) 2018-2026, Ryuji Fuchikami
+# This file is distributed under the same license as the BinaryBrain5 package.
+msgid ""
+msgstr ""
+"Project-Id-Version: BinaryBrain5 0.1.0\n"
+"Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
+"POT-Creation-Date: 2026-12-20 19:37+0900\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language: en\n"
+"Language-Team: English\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+msgid "保存・読み込みと FPGA 向け出力"
+msgstr "Saving, loading and FPGA output"
+
+msgid "BinaryBrain4 の FPGA 向けの流れ（学習 → 保存 → `BinaryLut` への変換 → Verilog 出力 → RTL シミュレーション）を BinaryBrain5 でも同じ手順で行える。 保存ファイルと Verilog は BinaryBrain4 と同じ形式・同じ内容になる。"
+msgstr "The FPGA flow of BinaryBrain4 (training → saving → conversion to `BinaryLut` → Verilog output → RTL simulation) works with the same steps in BinaryBrain5. The saved files and the Verilog have the same format and the same contents as BinaryBrain4."
+
+msgid "保存と読み込み"
+msgstr "Saving and loading"
+
+msgid "BinaryBrain4 の `binarybrain.storage` と同じ関数がある。ファイル形式は BinaryBrain4 の `.bb_net`（`BB_OBJ` オブジェクト形式）。"
+msgstr "The same functions as BinaryBrain4's `binarybrain.storage` are available. The file format is BinaryBrain4's `.bb_net` (the `BB_OBJ` object format)."
+
+msgid "Python"
+msgstr ""
+
+msgid "Rust"
+msgstr ""
+
+msgid "内容"
+msgstr "Contents"
+
+msgid "`net.dumps()` / `net.loads(data)`"
+msgstr ""
+
+msgid "`dump_layer` / `load_layer`"
+msgstr ""
+
+msgid "バイト列への変換と復元。`loads` は残りのバイト列を返す"
+msgstr "Conversion to and from bytes. `loads` returns the remaining bytes"
+
+msgid "`bb.save_networks(path, net, name=None, *, backups=10)`"
+msgstr ""
+
+msgid "`save_networks`"
+msgstr ""
+
+msgid "`path/<日時>/<ネット名>.bb_net` に保存（ネット名は BinaryBrain4 と同じく `get_name()`、つまり `set_name` の名前で、無ければ `Sequential`。読み込み時にその名前のファイルが無ければ、以前の BinaryBrain5 が書いた `Sequential.bb_net` を読む）。古い日時ディレクトリは `backups` 個を残して削除（`__no_delete__` を置いたものは残す）"
+msgstr "Saves to `path/<date>/<net name>.bb_net` (as in BinaryBrain4, the net name is `get_name()`, that is, the name set with `set_name`, or `Sequential` without one; when no file of that name exists at load time, the `Sequential.bb_net` written by earlier BinaryBrain5 versions is read). Old date directories are deleted except for the latest `backups` (those containing `__no_delete__` are kept)"
+
+msgid "`bb.load_networks(path, net, name=None)`"
+msgstr ""
+
+msgid "`load_networks`"
+msgstr ""
+
+msgid "`name` を省略すると最新の日時ディレクトリから読む。見つからなければ `False`"
+msgstr "Without `name`, reads the latest date directory. Returns `False` when nothing is found"
+
+msgid "`bb.save_models(path, net)` / `bb.load_models(path, net)`"
+msgstr ""
+
+msgid "`save_models` / `load_models`"
+msgstr ""
+
+msgid "`path/<ネット名>.bb_net` の読み書き"
+msgstr "Reads and writes `path/<net name>.bb_net`"
+
+msgid "`bb.get_date_string()` / `bb.get_latest_path(path)`"
+msgstr ""
+
+msgid "同名"
+msgstr "Same name"
+
+msgid "日時文字列（`YYYYMMDD_hhmmss`）と最新ディレクトリ"
+msgstr "The date string (`YYYYMMDD_hhmmss`) and the latest directory"
+
+msgid "読み込み先は、保存したときと同じ構成のネットワーク（層の種類・順序・出力 形状が同じ）である必要がある。構成が違うときはエラーになる。"
+msgstr "The network being loaded must have the same structure as the saved one (the same kinds, order and output shapes of layers). A different structure is an error."
+
+msgid "BinaryBrain4 との互換性"
+msgstr "Compatibility with BinaryBrain4"
+
+msgid "BinaryBrain4 で保存したファイルを BinaryBrain5 で読める。逆も同じ。"
+msgstr "Files saved by BinaryBrain4 can be read by BinaryBrain5, and vice versa."
+
+msgid "BinaryBrain5 のすべての層が対応している。BinaryBrain4 のオブジェクトを 読み込んで書き戻すと、元とバイト単位で同じになることを確認した （層ごとの状況は[互換性](compatibility.md)）。"
+msgstr "All layers of BinaryBrain5 are supported. Reading a BinaryBrain4 object and writing it back was confirmed to give the same bytes as the original (see [Compatibility](compatibility.md) for each layer)."
+
+msgid "オブジェクト名の型（`DifferentiableLut6_bit_fp32` と `DifferentiableLut6_fp32_fp32` など）は、`bin_dtype` / `fw_dtype` の指定で 決まる。読み込み時はどちらの型の名前も受け付ける。"
+msgstr "The type in the object name (`DifferentiableLut6_bit_fp32`, `DifferentiableLut6_fp32_fp32` and so on) is determined by `bin_dtype` / `fw_dtype`. Both type names are accepted when reading."
+
+msgid "型の違いで計算結果は変わらない（F32 の 0/1 と BIT は同じ値になる）。"
+msgstr "The type does not change the results (0/1 in F32 and BIT are the same values)."
+
+msgid "`Sequential` と `Convolution2d` は、BinaryBrain4 の Python 版の形式で読み書き する。"
+msgstr "`Sequential` and `Convolution2d` are read and written in the format of BinaryBrain4's Python edition."
+
+msgid "`Binarize` 系の層（ReLU、Sigmoid、HardTanh を含む）は、BinaryBrain4 の 不具合（[binarybrain4-issues.md](binarybrain4-issues.md) の 2）を直した バージョン 2 の形式で `binary_low` / `binary_high` も保存する。バージョン 1 の データも読める。"
+msgstr "The `Binarize` family (including ReLU, Sigmoid and HardTanh) also saves `binary_low` / `binary_high` in the version 2 format, which fixes a bug of BinaryBrain4 (item 2 of [binarybrain4-issues.md](binarybrain4-issues.md)). Version 1 data can also be read."
+
+msgid "次は未対応。"
+msgstr "The following are not supported."
+
+msgid "`write_layers=True`（層ごとのファイル）"
+msgstr "`write_layers=True` (one file per layer)"
+
+msgid "`.bin` / `.pickle` 形式"
+msgstr "The `.bin` / `.pickle` formats"
+
+msgid "`RealToBinary` の値生成器（`framewise` を含む）"
+msgstr "The value generators of `RealToBinary` (including `framewise`)"
+
+msgid "確認した結果"
+msgstr "Results"
+
+msgid "BinaryBrain4 4.3.2 で学習した LUT-MLP（`RealToBinary` → `DifferentiableLut` ×3 → `BinaryToReal`）と LUT-CNN（`Convolution2d` ×3、`MaxPooling`）で次を 確認した。"
+msgstr "The following was confirmed with a LUT-MLP (`RealToBinary` → `DifferentiableLut` ×3 → `BinaryToReal`) and a LUT-CNN (`Convolution2d` ×3, `MaxPooling`) trained with BinaryBrain4 4.3.2."
+
+msgid "BinaryBrain4 のファイルを BinaryBrain5 で読むと、推論出力が完全に一致する。"
+msgstr "Reading the BinaryBrain4 files with BinaryBrain5 gives exactly the same inference outputs."
+
+msgid "BinaryBrain5 で保存したファイルを BinaryBrain4 で読んでも、推論出力が完全に 一致する。"
+msgstr "Reading files saved by BinaryBrain5 with BinaryBrain4 also gives exactly the same inference outputs."
+
+msgid "`tests/data/` に BinaryBrain4 が書いたファイル（`make_v4_fixtures.py` で生成） を置き、Rust テストで読み込み・書き戻し・推論・Verilog を照合している。"
+msgstr "Files written by BinaryBrain4 (generated by `make_v4_fixtures.py`) are kept in `tests/data/`, and Rust tests check reading, writing back, inference and Verilog against them."
+
+msgid "BinaryLut"
+msgstr ""
+
+msgid "`BinaryLut` は学習しない推論用の LUT 層で、FPGA の LUT にそのまま対応する （BinaryBrain4 の `BinaryLutN`）。"
+msgstr "`BinaryLut` is an inference-only LUT layer without training, corresponding directly to an FPGA LUT (BinaryBrain4's `BinaryLutN`)."
+
+msgid "テーブルの作り方は BinaryBrain4 の `GetLutTable` と同じ。"
+msgstr "The table is built in the same way as BinaryBrain4's `GetLutTable`."
+
+msgid "入力パターンごとに、BinaryBrain4 の `ForwardNode` で推論値を計算し、`>= 0.5` なら 1 とする。"
+msgstr "For each input pattern, the inference value is computed with BinaryBrain4's `ForwardNode`, and the entry is 1 when it is `>= 0.5`."
+
+msgid "`DifferentiableLut` では、running 統計による BN を通した 2 値出力になる。 このとき `rstd = 1/sqrt(running_var + 1e-7)` で、推論と同じ（binarybrain4-issues.md の 11）。"
+msgstr "For `DifferentiableLut`, this is the binary output after BN with the running statistics, with `rstd = 1/sqrt(running_var + 1e-7)`, the same as inference (item 11 of binarybrain4-issues.md)."
+
+msgid "`AverageLut` では多数決になる。"
+msgstr "For `AverageLut`, it is a majority vote."
+
+msgid "確認した結果は次の通り。"
+msgstr "Results:"
+
+msgid "BinaryBrain4 と BinaryBrain5 で同じ学習済み層から作ったテーブルは、 バイト単位で一致する。"
+msgstr "Tables built by BinaryBrain4 and BinaryBrain5 from the same trained layers match byte for byte."
+
+msgid "MNIST の LUT-MLP では、`BinaryLut` に置き換えたネットワークの出力が `DifferentiableLut` のネットワークと完全に一致する。"
+msgstr "For the MNIST LUT-MLP, the outputs of the network with `BinaryLut` match those of the `DifferentiableLut` network exactly."
+
+msgid "forward の入力は `x > 0.5` を 1 とする（BinaryBrain4 の FP32 版は `x != 0`）。 backward は 0 を返す。N は 1〜6 で、CPU と CUDA の両方で動く。"
+msgstr "The forward pass treats `x > 0.5` as 1 (BinaryBrain4's FP32 version uses `x != 0`), and backward returns 0. N is 1–6, and it runs on both the CPU and CUDA."
+
+msgid "Verilog 出力"
+msgstr "Verilog output"
+
+msgid "Rust（`binarybrain5::verilog`）"
+msgstr ""
+
+msgid "`bb.make_verilog_lut_layers(name, net, device=\"\")`"
+msgstr ""
+
+msgid "`make_verilog_lut_layers`"
+msgstr ""
+
+msgid "ネット内の LUT 層をパイプライン化したモジュール"
+msgstr "A pipelined module of the LUT layers in the net"
+
+msgid "`bb.dump_verilog_lut_layers(f, name, net)` / `bb.export_verilog_lut_layers(file, name, net)`"
+msgstr ""
+
+msgid "―"
+msgstr ""
+
+msgid "上の結果をストリームまたはファイルに書く"
+msgstr "Writes the result above to a stream or a file"
+
+msgid "`bb.make_verilog_lut_cnv_layers(name, net, device=\"\")`"
+msgstr ""
+
+msgid "`make_verilog_lut_cnv_layers`"
+msgstr ""
+
+msgid "`Convolution2d` / `MaxPooling` を AXI4-Stream 画像処理モジュールにする"
+msgstr "Turns `Convolution2d` / `MaxPooling` into AXI4-Stream image processing modules"
+
+msgid "`bb.dump_verilog_lut_cnv_layers(...)` / `bb.export_verilog_lut_cnv_layers(...)`"
+msgstr ""
+
+msgid "同上"
+msgstr "Same as above"
+
+msgid "`bb.dump_verilog_readmemb_image_classification(f, loader, *, class_digits=8)`"
+msgstr ""
+
+msgid "`make_verilog_readmemb_image_classification`"
+msgstr ""
+
+msgid "RTL シミュレーション用の `$readmemb` データ（クラス番号 + 画像ビット）"
+msgstr "`$readmemb` data for RTL simulation (class number + image bits)"
+
+msgid "`device` の指定と、生成される LUT の形は次の通り。"
+msgstr "The `device` argument and the form of the generated LUTs:"
+
+msgid "`\"\"`: テーブルを wire として書く。"
+msgstr "`\"\"`: the tables are written as wires."
+
+msgid "`\"RTL\"`: `bb_lut` のインスタンスにする。"
+msgstr "`\"RTL\"`: instances of `bb_lut`."
+
+msgid "`\"7SERIES\"` などの Xilinx 系: 6 入力 LUT を `LUT6` プリミティブにする。"
+msgstr "Xilinx families such as `\"7SERIES\"`: 6-input LUTs become `LUT6` primitives."
+
+msgid "LUT 層の抽出は BinaryBrain4 と同じ。`Sequential` と `Convolution2d` の中まで たどり、LUT 層（`DifferentiableLut`、`AverageLut`、`BinaryLut`）を順に並べる。 ほかの層は無視する。"
+msgstr "The LUT layers are extracted as in BinaryBrain4: the extraction goes into `Sequential` and `Convolution2d` and lists the LUT layers (`DifferentiableLut`, `AverageLut`, `BinaryLut`) in order. Other layers are ignored."
+
+msgid "畳み込み出力の扱いも BinaryBrain4 と同じ。"
+msgstr "Convolution outputs are handled as in BinaryBrain4."
+
+msgid "渡したネットの直下にある `Convolution2d` / `MaxPooling` が、1 段ずつの ステージになる（入れ子の `Sequential` の中もたどる）。"
+msgstr "Each `Convolution2d` / `MaxPooling` directly under the given net becomes one stage (nested `Sequential`s are followed as well)."
+
+msgid "各畳み込みの中の LUT 層は、サブモジュールになる。"
+msgstr "The LUT layers in each convolution become submodules."
+
+msgid "`jelly` ライブラリのモジュール（`jelly_img_blk_buffer`、`jelly_axi4s_img`、 `jelly_img_dnn_maxpol`）を使う。"
+msgstr "The modules of the `jelly` library (`jelly_img_blk_buffer`, `jelly_axi4s_img`, `jelly_img_dnn_maxpol`) are used."
+
+msgid "生成される文字列は BinaryBrain4 と完全に一致する。同じ学習済みネットで比べ、 LUT-MLP（`\"\"`、`\"RTL\"`、`\"7SERIES\"`）と LUT-CNN の 2 ブロック（`\"\"`、`\"RTL\"`） が同一だった。"
+msgstr "The generated strings match BinaryBrain4 exactly. Compared on the same trained nets, the LUT-MLP (`\"\"`, `\"RTL\"`, `\"7SERIES\"`) and two blocks of the LUT-CNN (`\"\"`, `\"RTL\"`) were identical."
+
+msgid "HLS 出力"
+msgstr "HLS output"
+
+msgid "Rust（`binarybrain5::layers::hls`）"
+msgstr ""
+
+msgid "`bb.make_hls_lut_layer(name, lut)`"
+msgstr ""
+
+msgid "`make_hls_lut_layer`"
+msgstr ""
+
+msgid "LUT 層 1 つを C++ 高位合成用の関数にする（LUT ごとの関数と、層全体の `ap_uint<出力数> name(ap_uint<入力数> in_data)`）"
+msgstr "Turns one LUT layer into functions for C++ high-level synthesis (one function per LUT and `ap_uint<outputs> name(ap_uint<inputs> in_data)` for the whole layer)"
+
+msgid "`bb.dump_hls_lut_layer(f, name, lut)`"
+msgstr ""
+
+msgid "上の結果をストリームに書く"
+msgstr "Writes the result above to a stream"
+
+msgid "`lut` は LUT 層（`DifferentiableLut`、`AverageLut`、`BinaryLut`）。テーブルは Verilog 出力と同じ `lut_table`（BinaryBrain4 `GetLutTable`）から作る。"
+msgstr "`lut` is a LUT layer (`DifferentiableLut`, `AverageLut`, `BinaryLut`). The tables are built from `lut_table` (BinaryBrain4's `GetLutTable`), as for the Verilog output."
+
+msgid "生成される文字列は BinaryBrain4 の `binarybrain.hls` と完全に一致する （同じパラメータの 3 層で確認）。"
+msgstr "The generated strings match BinaryBrain4's `binarybrain.hls` exactly (confirmed with three layers with the same parameters)."
+
+msgid "LUT 層には BinaryBrain4 と同じ `get_node_connection_size`、 `get_lut_table_size`、`get_lut_table`、`get_input_shape`、`get_output_shape`、 `get_input_node_size`、`get_output_node_size` と、一括取得の `get_connection_list`・`get_lut_table_list`（`DifferentiableLut`・`BinaryLut` は `set_connection_list` も）がある。`get_lut_table` は呼ぶたびに層全体の テーブルを計算するので、全ノードを読むときは `get_lut_table_list` か HLS / Verilog 出力の関数を使う方が速い。"
+msgstr "LUT layers have the same `get_node_connection_size`, `get_lut_table_size`, `get_lut_table`, `get_input_shape`, `get_output_shape`, `get_input_node_size` and `get_output_node_size` as BinaryBrain4, plus `get_connection_list` and `get_lut_table_list` to get everything at once (`DifferentiableLut` and `BinaryLut` also have `set_connection_list`). `get_lut_table` computes the table of the whole layer on every call, so to read all nodes, `get_lut_table_list` or the HLS / Verilog output functions are faster."
+
+msgid "RTL シミュレーション"
+msgstr "RTL simulation"
+
+msgid "`examples/verilog/` に、出力した Verilog を RTL シミュレーションで動かし、 BinaryBrain5 の推論とビット単位で照合するサンプルがある。次の 3 つの シミュレータで同じテストベンチが動く。"
+msgstr "`examples/verilog/` has samples that run the generated Verilog in RTL simulation and compare it bit for bit with the inference of BinaryBrain5. The same testbenches run on three simulators:"
+
+msgid "Verilator 5（`--binary --timing`）"
+msgstr ""
+
+msgid "Icarus Verilog"
+msgstr ""
+
+msgid "Vivado xsim"
+msgstr ""
+
+msgid "ファイル"
+msgstr "File"
+
+msgid "`examples/verilog/rtl_sim.py`"
+msgstr ""
+
+msgid "3 つのシミュレータを同じ手順で動かす補助モジュール（コンパイル、実行、出力の照合）"
+msgstr "A helper module that runs the three simulators with the same steps (compile, run, compare the outputs)"
+
+msgid "`examples/verilog/common/bb_lut.v`"
+msgstr ""
+
+msgid "`device=\"RTL\"` や Xilinx デバイス向けの出力が使う LUT モジュール"
+msgstr "The LUT module used by the output for `device=\"RTL\"` and Xilinx devices"
+
+msgid "`examples/verilog/mnist_lut_simple/`"
+msgstr ""
+
+msgid "LUT-MLP（`mnist_differentiable_lut_simple.py`）のテストベンチ `tb_mnist_lut_simple.v` と実行スクリプト `run_sim.py`"
+msgstr "The testbench `tb_mnist_lut_simple.v` and the script `run_sim.py` for the LUT-MLP (`mnist_differentiable_lut_simple.py`)"
+
+msgid "`examples/verilog/mnist_lut_cnn/`"
+msgstr ""
+
+msgid "LUT-CNN（`mnist_lut_cnn.py`）の 3 つの畳み込みブロックのテストベンチ `tb_mnist_lut_cnn.v` と `run_sim.py`（jelly を使う）"
+msgstr "The testbench `tb_mnist_lut_cnn.v` for the three convolution blocks of the LUT-CNN (`mnist_lut_cnn.py`) and `run_sim.py` (uses jelly)"
+
+msgid "`examples/verilog/mnist_semantic_segmentation/`"
+msgstr ""
+
+msgid "セマンティックセグメンテーション（`mnist_semantic_segmentation_simple.py`、`mnist_semantic_segmentation.py`）のテストベンチと `run_sim.py`（jelly を使う）"
+msgstr "The testbenches and `run_sim.py` for semantic segmentation (`mnist_semantic_segmentation_simple.py`, `mnist_semantic_segmentation.py`; uses jelly)"
+
+msgid "`examples/verilog/mnist_segmentation_and_classification/`"
+msgstr ""
+
+msgid "セグメンテーションと分類（`mnist_segmentation_and_classification.py`）のテストベンチと `run_sim.py`（jelly を使う）"
+msgstr "The testbenches and `run_sim.py` for segmentation and classification (`mnist_segmentation_and_classification.py`; uses jelly)"
+
+msgid "LUT-MLP の手順"
+msgstr "LUT-MLP steps"
+
+msgid "各ファイルの中身は次のとおり。"
+msgstr "The files contain the following."
+
+msgid "`mnist_test.txt`: テスト画像 1 万枚を `x > 0.5` で 2 値化した `$readmemb` データ（ラベル 8 ビット + 784 画素）。"
+msgstr "`mnist_test.txt`: `$readmemb` data of the 10,000 test images binarized with `x > 0.5` (8-bit label + 784 pixels)."
+
+msgid "`mnist_test_expect.txt`: BinaryBrain5 の期待出力。LUT 層を `BinaryLut` に 変換し、同じ 2 値画像を入力したときの出力ビットを、1 行 1 枚で書く。最上位 ビットがクラス 9。"
+msgstr "`mnist_test_expect.txt`: the expected outputs of BinaryBrain5, with the LUT layers converted to `BinaryLut` and the same binary images as input, one image per line. The most significant bit is class 9."
+
+msgid "`rtl_output.txt`: テストベンチが同じ形式で書く RTL の出力。"
+msgstr "`rtl_output.txt`: the RTL outputs, written by the testbench in the same format."
+
+msgid "テストベンチは 1 クロックに 1 枚ずつ画像を入れ、各画像の出力ビットを `rtl_output.txt` に書き、正解率を表示する。正解率は BinaryBrain4 のテストベンチと 同じく、出力が 1 のクラスのうち番号が最も小さいものを予測とみなして数える。 `run_sim.py` は、さらに全画像の出力ビットを `mnist_test_expect.txt` と照合し、 すべて一致しなければ失敗で終わる。"
+msgstr "The testbench feeds one image per clock, writes the output bits of each image to `rtl_output.txt` and prints the accuracy. As in BinaryBrain4's testbench, the prediction is the lowest-numbered class whose output is 1. `run_sim.py` additionally compares the output bits of all images with `mnist_test_expect.txt` and fails unless all match."
+
+msgid "`run_sim.py` のオプションは次のとおり。"
+msgstr "The options of `run_sim.py`:"
+
+msgid "`--data-size N`: シミュレーションする枚数"
+msgstr "`--data-size N`: the number of images to simulate"
+
+msgid "`--use-reg 0`: 組み合わせ回路（`USE_REG=0`）にする"
+msgstr "`--use-reg 0`: a combinational circuit (`USE_REG=0`)"
+
+msgid "`--work-dir DIR`: 上の 3 つのファイルを別の場所に置いたときの場所"
+msgstr "`--work-dir DIR`: where the three files above are, if elsewhere"
+
+msgid "LUT-CNN の手順"
+msgstr "LUT-CNN steps"
+
+msgid "畳み込みのモジュールは jelly ライブラリ（<https://github.com/ryuz/jelly>、 MIT ライセンス）の `jelly_img_blk_buffer` などを使う。jelly は git サブ モジュールとして、BinaryBrain4 と同じコミット（70f97f69）に固定している。"
+msgstr "The convolution modules use `jelly_img_blk_buffer` and others from the jelly library (<https://github.com/ryuz/jelly>, MIT license). jelly is a git submodule pinned to the same commit as BinaryBrain4 (70f97f69)."
+
+msgid "テスト画像（`cnn_input.txt`）は、テスト画像 16 枚を 4×4 に並べ、`x > 0.5` で 2 値化した 112×112 の画像である。"
+msgstr "The test image (`cnn_input.txt`) is a 112×112 image of 16 test images arranged 4×4 and binarized with `x > 0.5`."
+
+msgid "テストベンチ（`tb_mnist_lut_cnn.v`）の動作は次のとおり。"
+msgstr "The testbench (`tb_mnist_lut_cnn.v`) works as follows."
+
+msgid "この画像を AXI4-Stream のフレームとして 3 回送る。"
+msgstr "It sends this image three times as AXI4-Stream frames."
+
+msgid "`MnistLutCnnCnv0`〜`Cnv2` を BinaryBrain4 の `video_mnist_cnn_core.v` と同じ ようにつなぐ。"
+msgstr "It connects `MnistLutCnnCnv0`–`Cnv2` in the same way as BinaryBrain4's `video_mnist_cnn_core.v`."
+
+msgid "最初の出力フレーム（28×28 画素、各画素 10 クラスのビット）を `rtl_output.txt` に書く。"
+msgstr "It writes the first output frame (28×28 pixels, 10 class bits per pixel) to `rtl_output.txt`."
+
+msgid "`run_sim.py` は、出力を BinaryBrain5 の `Convolution2d` の推論（`cnn_expect.txt`） と照合する。照合するのは、28×28 の窓が画像の内側に収まる画素（21×21 画素） である。"
+msgstr "`run_sim.py` compares the output with the inference of BinaryBrain5's `Convolution2d` (`cnn_expect.txt`), for the pixels whose 28×28 window lies inside the image (21×21 pixels)."
+
+msgid "画像の端の画素は照合しない。Verilog は畳み込みのたびにフレームの外側を 0 で 埋めるので、端の画素は BinaryBrain5 の valid な畳み込みと一致しない。"
+msgstr "The pixels at the image border are not compared: the Verilog fills outside the frame with 0 at every convolution, so the border pixels do not match BinaryBrain5's valid convolutions."
+
+msgid "RTL と BinaryBrain5 の画素の対応は、次のように決まる。"
+msgstr "The correspondence between RTL and BinaryBrain5 pixels is determined as follows."
+
+msgid "Verilog の窓は `(n - 1) / 2` を中心とする（3×3 も 4×4 も 1）。"
+msgstr "The Verilog window is centered at `(n - 1) / 2` (1 for both 3×3 and 4×4)."
+
+msgid "2×2 の max pooling は、その画素と 1 つ前の画素をまとめる。"
+msgstr "2×2 max pooling combines a pixel with the previous one."
+
+msgid "そのため、プーリングと揃う窓は 4k + 2 の位置から始まる。"
+msgstr "Therefore the windows aligned with the pooling start at positions 4k + 2."
+
+msgid "BinaryBrain5 は、画像の最初の 2 行・2 列を除いて計算する。その出力画素 `i` が RTL の出力画素 `i + 3` にあたる。"
+msgstr "BinaryBrain5 computes without the first two rows and columns of the image. Its output pixel `i` corresponds to RTL output pixel `i + 3`."
+
+msgid "BinaryBrain5 の `MaxPooling` は出力サイズを切り上げるので、最後の 1 画素は 窓がはみ出す。これも照合しない。"
+msgstr "BinaryBrain5's `MaxPooling` rounds the output size up, so the window of the last pixel extends outside the image. It is not compared either."
+
+msgid "セグメンテーションの手順"
+msgstr "Segmentation steps"
+
+msgid "`mnist_semantic_segmentation.py`（非 Simple 版）も、同じオプションと同じ テストベンチで動く。"
+msgstr "`mnist_semantic_segmentation.py` (the non-Simple version) also works with the same options and the same testbench."
+
+msgid "Verilog に出力されるのは LUT 層だけである。全層を LUT に置き換えたネットワーク （`--lut-layers` を省いた既定）で書き出す。"
+msgstr "Only LUT layers are written to Verilog, so the network is written with all layers replaced by LUTs (the default, without `--lut-layers`)."
+
+msgid "テスト画像は、最初のテスト入力（84×84）を `x > 0.5` で 2 値化したものである。"
+msgstr "The test image is the first test input (84×84) binarized with `x > 0.5`."
+
+msgid "テストベンチの構成は BinaryBrain4 と同じである。"
+msgstr "The testbenches are organized as in BinaryBrain4."
+
+msgid "`tb_mnist_semantic_segmentation.v`: `MnistSemanticSegmentation` 1 つ。"
+msgstr "`tb_mnist_semantic_segmentation.v`: one `MnistSemanticSegmentation`."
+
+msgid "`tb_mnist_segmentation_and_classification.v`: `MnistConv` に `MnistClassification` と `MnistSegmentation` をつなぐ。 `MnistSegmentation` は `MnistClassification` と同じ歩調で動かす。"
+msgstr "`tb_mnist_segmentation_and_classification.v`: connects `MnistClassification` and `MnistSegmentation` to `MnistConv`. `MnistSegmentation` runs in step with `MnistClassification`."
+
+msgid "出力フレームは入力と同じ 84×84 である。各画素の出力は次のとおり。"
+msgstr "The output frame is 84×84, the same as the input. The output of each pixel is:"
+
+msgid "セマンティックセグメンテーション: 11 クラスのビット。"
+msgstr "Semantic segmentation: 11 class bits."
+
+msgid "セグメンテーションと分類: セグメンテーションのビットと 10 クラスのビット。"
+msgstr "Segmentation and classification: the segmentation bit and 10 class bits."
+
+msgid "照合するのは、窓が画像の内側に収まる中央の画素である（28×28 と 26×26）。"
+msgstr "The compared pixels are those in the center whose windows lie inside the image (28×28 and 26×26)."
+
+msgid "どの畳み込みも 3×3（中心 1）か 1×1 なので、BinaryBrain5 の出力画素 `i` は RTL の出力画素 `i + 余白`（28 と 29）にあたる。"
+msgstr "Every convolution is 3×3 (center 1) or 1×1, so BinaryBrain5's output pixel `i` corresponds to RTL output pixel `i + margin` (28 and 29)."
+
+msgid "MNIST の LUT-MLP（4 エポック学習、テスト精度 0.925）で確認した。"
+msgstr "Confirmed with the MNIST LUT-MLP (trained for 4 epochs, test accuracy 0.925)."
+
+msgid "シミュレータ"
+msgstr "Simulator"
+
+msgid "枚数"
+msgstr "Images"
+
+msgid "BinaryBrain5 との一致"
+msgstr "Agreement with BinaryBrain5"
+
+msgid "所要時間"
+msgstr "Time"
+
+msgid "Verilator 5.052"
+msgstr ""
+
+msgid "10000"
+msgstr ""
+
+msgid "10000/10000"
+msgstr ""
+
+msgid "8.5 秒（ビルドを含む）"
+msgstr "8.5 s (including the build)"
+
+msgid "1000"
+msgstr ""
+
+msgid "1000/1000"
+msgstr ""
+
+msgid "66 秒"
+msgstr "66 s"
+
+msgid "Icarus Verilog 12"
+msgstr ""
+
+msgid "20"
+msgstr ""
+
+msgid "20/20"
+msgstr ""
+
+msgid "257 秒"
+msgstr "257 s"
+
+msgid "RTL の正解率（1 万枚で 0.69 前後）は、学習時のテスト精度より低い。"
+msgstr "The RTL accuracy (around 0.69 on 10,000 images) is lower than the test accuracy during training."
+
+msgid "学習時は、フレーム変調（15 フレーム）の出力を積分して評価する。"
+msgstr "Training evaluates the integrated output of frame modulation (15 frames)."
+
+msgid "RTL は、1 回の 2 値化（`x > 0.5`）で 1 フレームだけを入力する。"
+msgstr "The RTL inputs a single frame from one binarization (`x > 0.5`)."
+
+msgid "BinaryBrain4 のテストベンチも同じ条件である。"
+msgstr "BinaryBrain4's testbench uses the same conditions."
+
+msgid "Icarus Verilog は非常に遅い。"
+msgstr "Icarus Verilog is very slow."
+
+msgid "生成された Verilog では、各 LUT が幅の広いベクトル（例: 2304 ビット）の 1 ビットずつに書き込む。"
+msgstr "In the generated Verilog, each LUT writes one bit of a wide vector (2304 bits, for example)."
+
+msgid "Icarus Verilog は、どれか 1 ビットが変わるたびに、そのベクトルを読む LUT をすべて評価し直す。このため、1 クロックあたりの計算量が LUT 数の 2 乗に比例して増える。"
+msgstr "Icarus Verilog re-evaluates every LUT that reads the vector whenever any one of its bits changes, so the work per clock grows with the square of the number of LUTs."
+
+msgid "少ない枚数で確かめるときだけ使い、大量の照合には Verilator を勧める。"
+msgstr "Use it only for checks with few images; Verilator is recommended for large comparisons."
+
+msgid "LUT-CNN（1 エポック学習）では、照合する 441 画素が Verilator（9 秒）でも xsim（26 秒）でもすべて一致した。Icarus Verilog は 20 分たっても終わらなかった ので、LUT-CNN には Verilator か xsim を使う。"
+msgstr "For the LUT-CNN (trained for 1 epoch), all 441 compared pixels matched on both Verilator (9 s) and xsim (26 s). Icarus Verilog did not finish in 20 minutes, so use Verilator or xsim for the LUT-CNN."
+
+msgid "セグメンテーションの 2 つのサンプルは、既定の学習に約 1 日かかる。短い学習 （各段階 1 エポック）では、出力がすべて 1 になってしまい照合の意味が無かった。 そこで、次のようなネットワークで確認した。"
+msgstr "The two segmentation samples take about a day to train with the default settings. With short training (1 epoch per stage), the outputs were all 1 and the comparison meaningless, so the check used networks built as follows."
+
+msgid "全層を LUT にし、各 `DifferentiableLut` の W を乱数にした。"
+msgstr "All layers are LUTs, with the W of each `DifferentiableLut` set to random values."
+
+msgid "そのうえで BN の統計を学習データで合わせ、各層の出力が 0 と 1 の両方を 取るようにした。"
+msgstr "The BN statistics were then fitted to the training data so that the output of each layer takes both 0 and 1."
+
+msgid "照合する画素の出力は、500 通り前後の値を取った。"
+msgstr "The outputs of the compared pixels took around 500 different values."
+
+msgid "結果は次のとおり。"
+msgstr "Results:"
+
+msgid "サンプル"
+msgstr "Sample"
+
+msgid "セマンティックセグメンテーション（Simple、30 層）"
+msgstr "Semantic segmentation (Simple, 30 layers)"
+
+msgid "Verilator"
+msgstr ""
+
+msgid "784/784"
+msgstr ""
+
+msgid "108 秒"
+msgstr "108 s"
+
+msgid "xsim"
+msgstr ""
+
+msgid "171 秒"
+msgstr "171 s"
+
+msgid "セグメンテーションと分類（29 層 + 2 つのヘッド）"
+msgstr "Segmentation and classification (29 layers + 2 heads)"
+
+msgid "676/676"
+msgstr ""
+
+msgid "350 秒"
+msgstr "350 s"
+
+msgid "445 秒"
+msgstr "445 s"
+
+msgid "`tests/test_verilog.py` は、小さな LUT ネットワーク（784 → 60 → 10）の `device=\"\"` と `\"RTL\"` の出力を、見つかったすべてのシミュレータで動かして 照合する（3 つで約 13 秒）。シミュレータが無ければ何もせずに終わる。"
+msgstr "`tests/test_verilog.py` runs the outputs of a small LUT network (784 → 60 → 10) for `device=\"\"` and `\"RTL\"` on every simulator found and compares them (about 13 s for the three). Without simulators, it does nothing."
+
+msgid "`device=\"RTL\"` や Xilinx デバイス向けの出力は、`bb_lut` に `INIT_REG` パラメータを渡す。BinaryBrain4 の `bb_lut.v` にはこのパラメータが無いので、 `examples/verilog/common/bb_lut.v` を使う（binarybrain4-issues.md の 43）。"
+msgstr "The output for `device=\"RTL\"` and Xilinx devices passes the `INIT_REG` parameter to `bb_lut`. BinaryBrain4's `bb_lut.v` lacks this parameter, so use `examples/verilog/common/bb_lut.v` (item 43 of binarybrain4-issues.md)."
+

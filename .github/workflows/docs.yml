@@ -33,6 +33,10 @@ jobs:
       # The API reference imports binarybrain5: build the CPU extension.
       - run: pip install . -r docs/requirements.txt
       - run: sphinx-build -W --keep-going -b html docs docs/_build/html
+      # The English edition (translations in docs/locale/en) goes to en/.
+      - run: sphinx-build -W --keep-going -b html docs docs/_build/html/en
+        env:
+          DOCS_LANGUAGE: en
       - uses: actions/upload-pages-artifact@v3
         with:
           path: docs/_build/html

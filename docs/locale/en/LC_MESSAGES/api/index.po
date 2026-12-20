@@ -1,0 +1,24 @@
+# English translation of the BinaryBrain5 documentation.
+# Copyright (C) 2018-2026, Ryuji Fuchikami
+# This file is distributed under the same license as the BinaryBrain5 package.
+msgid ""
+msgstr ""
+"Project-Id-Version: BinaryBrain5 0.1.0\n"
+"Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
+"POT-Creation-Date: 2026-12-20 19:39+0900\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language: en\n"
+"Language-Team: English\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=utf-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Generated-By: Babel 2.19.0\n"
+
+msgid "Python API"
+msgstr "Python API"
+
+msgid "`import binarybrain5 as bb` で、すべてのクラスと関数を `bb.` から使えます。 クラス名と引数は BinaryBrain Version 4 の `binarybrain` パッケージに合わせています （[互換性](../compatibility.md)）。"
+msgstr "With `import binarybrain5 as bb`, all classes and functions are available from `bb.`. The class names and arguments follow the `binarybrain` package of BinaryBrain Version 4 ([Compatibility](../compatibility.md)). The descriptions of the classes and functions are available in Japanese only."
+
