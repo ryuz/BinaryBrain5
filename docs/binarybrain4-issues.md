@@ -466,3 +466,15 @@ BinaryBrain5 は、出力の互換性を保つため、BinaryBrain4 と同じ Ve
 `INIT_REG` パラメータを追加した。`tests/test_verilog.py` で、`device=""` と
 `"RTL"` の出力を Verilator、Icarus Verilog、xsim で動かし、BinaryBrain5 の推論と
 一致することを確認している。
+
+### 44. Verilog サンプルのシミュレーション設定が jelly の古いディレクトリを指す（確認済み）
+
+`samples/verilog/mnist/*/` の iverilog、Verilator、xsim の設定ファイル
+（`iverilog_cmd.txt`、`verilator_cmd.txt`、`xvlog_cmd.txt`）は、jelly のモジュールを
+`jelly/rtl/library`、`jelly/rtl/image` などから探す。しかし、サブモジュールで
+固定している jelly（70f97f69）では、これらは `jelly/rtl/v1/` の下に移動している。
+このため、LUT-CNN とセグメンテーションのテストベンチは、jelly のモジュールが
+見つからずに動かない。
+
+BinaryBrain5 の `examples/verilog/` は `jelly/rtl/v1/` を探す（jelly は同じ
+70f97f69 をサブモジュールとして固定している）。

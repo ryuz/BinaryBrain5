@@ -5,6 +5,7 @@
 | `examples/mnist_lut_cnn.py` | LUT-Network CNN（全層 LUT）。`--variant script` で `.py` 版のネット（AverageLut の代わりに DifferentiableLut） | `samples/python/mnist/MnistDifferentiableLutCnn.ipynb`、`MnistDifferentiableLutCnn.py` |
 | `examples/mnist_differentiable_lut_simple.py` | LUT-Network MLP（全層 LUT） | `samples/python/mnist/MnistDifferentiableLutSimple.py`、`MnistDifferentiableLutSimple.ipynb`（後半の接続・LUT テーブルの確認は `get_connection_list()` 等で同様に可能） |
 | `examples/verilog/mnist_lut_simple/` | LUT-MLP の Verilog を RTL シミュレーション（Verilator、Icarus Verilog、xsim）し、BinaryBrain5 の推論とビット単位で照合する（[fpga.md](fpga.md)） | `samples/verilog/mnist/tb_mnist_lut_simple` |
+| `examples/verilog/mnist_lut_cnn/` | LUT-CNN の 3 つの畳み込みブロックの Verilog を RTL シミュレーションし、BinaryBrain5 の推論と画素ごとに照合する（jelly サブモジュールを使う） | `samples/verilog/mnist/tb_mnist_lut_cnn` |
 | `examples/mnist_dense.py` | FP32 MLP | `samples/python/mnist/MnistDenseAffine.ipynb` |
 | `examples/mnist_stochastic_lut_cnn.py` | 確率的 LUT-CNN（非 2 値 DifferentiableLut + StochasticMaxPooling + Reduce）。学習後に BinaryLut（BIT 型）へ変換して評価 | `samples/python/mnist/MnistStochasticLutCnn.ipynb` |
 | `examples/mnist_differentiable_lut_hls.py` | HLS 向け LUT-MLP（Binarize + DifferentiableLut 3 層 + DepthwiseDenseAffineQuantize）。学習後に HLS ソースとテストベンチ用データを出力 | `samples/python/mnist/MnistDifferentiableLutHls.ipynb` |

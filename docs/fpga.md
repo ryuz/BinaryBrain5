@@ -154,6 +154,7 @@ BinaryBrain5 の推論とビット単位で照合するサンプルがある。�
 | `examples/verilog/rtl_sim.py` | 3 つのシミュレータを同じ手順で動かす補助モジュール（コンパイル、実行、出力の照合） |
 | `examples/verilog/common/bb_lut.v` | `device="RTL"` や Xilinx デバイス向けの出力が使う LUT モジュール |
 | `examples/verilog/mnist_lut_simple/` | LUT-MLP（`mnist_differentiable_lut_simple.py`）のテストベンチ `tb_mnist_lut_simple.v` と実行スクリプト `run_sim.py` |
+| `examples/verilog/mnist_lut_cnn/` | LUT-CNN（`mnist_lut_cnn.py`）の 3 つの畳み込みブロックのテストベンチ `tb_mnist_lut_cnn.v` と `run_sim.py`（jelly を使う） |
 
 ### LUT-MLP の手順
 
@@ -191,6 +192,47 @@ python $D/run_sim.py --simulator verilator
 - `--use-reg 0`: 組み合わせ回路（`USE_REG=0`）にする
 - `--work-dir DIR`: 上の 3 つのファイルを別の場所に置いたときの場所
 
+### LUT-CNN の手順
+
+畳み込みのモジュールは jelly ライブラリ（<https://github.com/ryuz/jelly>、
+MIT ライセンス）の `jelly_img_blk_buffer` などを使う。jelly は git サブ
+モジュールとして、BinaryBrain4 と同じコミット（70f97f69）に固定している。
+
+```bash
+cd BinaryBrain5
+git submodule update --init          # jelly を取得する（初回のみ）
+D=examples/verilog/mnist_lut_cnn
+
+# 学習し、3 つの畳み込みブロックの Verilog、テスト画像、期待出力を書き出す
+python examples/mnist_lut_cnn.py --data-path ../data \
+    --verilog $D/MnistLutCnn.v --rtl-input $D/cnn_input.txt \
+    --rtl-expect $D/cnn_expect.txt
+
+python $D/run_sim.py --simulator verilator
+```
+
+- テスト画像（`cnn_input.txt`）は、テスト画像 16 枚を 4×4 に並べ、`x > 0.5` で
+  2 値化した 112×112 の画像である。
+- テストベンチ（`tb_mnist_lut_cnn.v`）の動作は次のとおり。
+  - この画像を AXI4-Stream のフレームとして 3 回送る。
+  - `MnistLutCnnCnv0`〜`Cnv2` を BinaryBrain4 の `video_mnist_cnn_core.v` と同じ
+    ようにつなぐ。
+  - 最初の出力フレーム（28×28 画素、各画素 10 クラスのビット）を
+    `rtl_output.txt` に書く。
+- `run_sim.py` は、出力を BinaryBrain5 の `Convolution2d` の推論（`cnn_expect.txt`）
+  と照合する。照合するのは、28×28 の窓が画像の内側に収まる画素（21×21 画素）
+  である。
+- 画像の端の画素は照合しない。Verilog は畳み込みのたびにフレームの外側を 0 で
+  埋めるので、端の画素は BinaryBrain5 の valid な畳み込みと一致しない。
+- RTL と BinaryBrain5 の画素の対応は、次のように決まる。
+  - Verilog の窓は `(n - 1) / 2` を中心とする（3×3 も 4×4 も 1）。
+  - 2×2 の max pooling は、その画素と 1 つ前の画素をまとめる。
+  - そのため、プーリングと揃う窓は 4k + 2 の位置から始まる。
+  - BinaryBrain5 は、画像の最初の 2 行・2 列を除いて計算する。その出力画素 `i`
+    が RTL の出力画素 `i + 3` にあたる。
+  - BinaryBrain5 の `MaxPooling` は出力サイズを切り上げるので、最後の 1 画素は
+    窓がはみ出す。これも照合しない。
+
 ### 確認した結果
 
 MNIST の LUT-MLP（4 エポック学習、テスト精度 0.925）で確認した。
@@ -212,6 +254,9 @@ MNIST の LUT-MLP（4 エポック学習、テスト精度 0.925）で確認し�
     LUT をすべて評価し直す。このため、1 クロックあたりの計算量が LUT 数の
     2 乗に比例して増える。
   - 少ない枚数で確かめるときだけ使い、大量の照合には Verilator を勧める。
+- LUT-CNN（1 エポック学習）では、照合する 441 画素が Verilator（9 秒）でも
+  xsim（26 秒）でもすべて一致した。Icarus Verilog は 20 分たっても終わらなかった
+  ので、LUT-CNN には Verilator か xsim を使う。
 - `tests/test_verilog.py` は、小さな LUT ネットワーク（784 → 60 → 10）の
   `device=""` と `"RTL"` の出力を、見つかったすべてのシミュレータで動かして
   照合する（3 つで約 13 秒）。シミュレータが無ければ何もせずに終わる。
