@@ -26,6 +26,14 @@ SIMULATORS = ("verilator", "iverilog", "xsim")
 
 COMMON_DIR = Path(__file__).resolve().parent / "common"
 
+# the jelly library (git submodule ``jelly``) used by the convolution modules
+JELLY_DIR = Path(__file__).resolve().parent.parent.parent / "jelly" / "rtl" / "v1"
+JELLY_DIRS = [JELLY_DIR / d for d in ("library", "image", "video", "math", "bus", "model")]
+
+
+def jelly_found() -> bool:
+    return (JELLY_DIR / "image" / "jelly_img_blk_buffer.v").exists()
+
 
 def available_simulators() -> list[str]:
     """The simulators found on PATH, fastest first."""
@@ -110,3 +118,14 @@ def compare_lines(expect_file: str | Path, output_file: str | Path, count: int) 
         output = [line.strip() for line in f][:count]
     compared = min(len(expect), len(output))
     return sum(a == b for a, b in zip(expect, output)), compared
+
+
+def compare_pixels(expect_file: str | Path, output_file: str | Path) -> tuple[int, int, int]:
+    """``(equal, compared, pixels)`` of an output frame: lines whose
+    expectation contains ``x`` are not compared."""
+    with open(expect_file) as f:
+        expect = [line.strip() for line in f]
+    with open(output_file) as f:
+        output = [line.strip() for line in f]
+    pairs = [(e, o) for e, o in zip(expect, output) if "x" not in e]
+    return sum(e == o for e, o in pairs), len(pairs), len(output)

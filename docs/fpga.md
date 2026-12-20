@@ -155,6 +155,8 @@ BinaryBrain5 の推論とビット単位で照合するサンプルがある。�
 | `examples/verilog/common/bb_lut.v` | `device="RTL"` や Xilinx デバイス向けの出力が使う LUT モジュール |
 | `examples/verilog/mnist_lut_simple/` | LUT-MLP（`mnist_differentiable_lut_simple.py`）のテストベンチ `tb_mnist_lut_simple.v` と実行スクリプト `run_sim.py` |
 | `examples/verilog/mnist_lut_cnn/` | LUT-CNN（`mnist_lut_cnn.py`）の 3 つの畳み込みブロックのテストベンチ `tb_mnist_lut_cnn.v` と `run_sim.py`（jelly を使う） |
+| `examples/verilog/mnist_semantic_segmentation/` | セマンティックセグメンテーション（`mnist_semantic_segmentation_simple.py`、`mnist_semantic_segmentation.py`）のテストベンチと `run_sim.py`（jelly を使う） |
+| `examples/verilog/mnist_segmentation_and_classification/` | セグメンテーションと分類（`mnist_segmentation_and_classification.py`）のテストベンチと `run_sim.py`（jelly を使う） |
 
 ### LUT-MLP の手順
 
@@ -233,6 +235,39 @@ python $D/run_sim.py --simulator verilator
   - BinaryBrain5 の `MaxPooling` は出力サイズを切り上げるので、最後の 1 画素は
     窓がはみ出す。これも照合しない。
 
+### セグメンテーションの手順
+
+```bash
+D=examples/verilog/mnist_semantic_segmentation
+python examples/mnist_semantic_segmentation_simple.py --data-path ../data \
+    --verilog $D/MnistSemanticSegmentation.v --rtl-input $D/seg_input.txt \
+    --rtl-expect $D/seg_expect.txt
+python $D/run_sim.py --simulator verilator
+
+D=examples/verilog/mnist_segmentation_and_classification
+python examples/mnist_segmentation_and_classification.py --data-path ../data \
+    --verilog $D/MnistSegCls.v --rtl-input $D/segcls_input.txt \
+    --rtl-expect $D/segcls_expect.txt
+python $D/run_sim.py --simulator verilator
+```
+
+- `mnist_semantic_segmentation.py`（非 Simple 版）も、同じオプションと同じ
+  テストベンチで動く。
+- Verilog に出力されるのは LUT 層だけである。全層を LUT に置き換えたネットワーク
+  （`--lut-layers` を省いた既定）で書き出す。
+- テスト画像は、最初のテスト入力（84×84）を `x > 0.5` で 2 値化したものである。
+- テストベンチの構成は BinaryBrain4 と同じである。
+  - `tb_mnist_semantic_segmentation.v`: `MnistSemanticSegmentation` 1 つ。
+  - `tb_mnist_segmentation_and_classification.v`: `MnistConv` に
+    `MnistClassification` と `MnistSegmentation` をつなぐ。
+    `MnistSegmentation` は `MnistClassification` と同じ歩調で動かす。
+- 出力フレームは入力と同じ 84×84 である。各画素の出力は次のとおり。
+  - セマンティックセグメンテーション: 11 クラスのビット。
+  - セグメンテーションと分類: セグメンテーションのビットと 10 クラスのビット。
+- 照合するのは、窓が画像の内側に収まる中央の画素である（28×28 と 26×26）。
+- どの畳み込みも 3×3（中心 1）か 1×1 なので、BinaryBrain5 の出力画素 `i` は
+  RTL の出力画素 `i + 余白`（28 と 29）にあたる。
+
 ### 確認した結果
 
 MNIST の LUT-MLP（4 エポック学習、テスト精度 0.925）で確認した。
@@ -257,6 +292,22 @@ MNIST の LUT-MLP（4 エポック学習、テスト精度 0.925）で確認し�
 - LUT-CNN（1 エポック学習）では、照合する 441 画素が Verilator（9 秒）でも
   xsim（26 秒）でもすべて一致した。Icarus Verilog は 20 分たっても終わらなかった
   ので、LUT-CNN には Verilator か xsim を使う。
+- セグメンテーションの 2 つのサンプルは、既定の学習に約 1 日かかる。短い学習
+  （各段階 1 エポック）では、出力がすべて 1 になってしまい照合の意味が無かった。
+  そこで、次のようなネットワークで確認した。
+  - 全層を LUT にし、各 `DifferentiableLut` の W を乱数にした。
+  - そのうえで BN の統計を学習データで合わせ、各層の出力が 0 と 1 の両方を
+    取るようにした。
+  - 照合する画素の出力は、500 通り前後の値を取った。
+- 結果は次のとおり。
+
+| サンプル | シミュレータ | BinaryBrain5 との一致 | 所要時間 |
+|---|---|---|---|
+| セマンティックセグメンテーション（Simple、30 層） | Verilator | 784/784 | 108 秒 |
+| 同上 | xsim | 784/784 | 171 秒 |
+| セグメンテーションと分類（29 層 + 2 つのヘッド） | Verilator | 676/676 | 350 秒 |
+| 同上 | xsim | 676/676 | 445 秒 |
+
 - `tests/test_verilog.py` は、小さな LUT ネットワーク（784 → 60 → 10）の
   `device=""` と `"RTL"` の出力を、見つかったすべてのシミュレータで動かして
   照合する（3 つで約 13 秒）。シミュレータが無ければ何もせずに終わる。
