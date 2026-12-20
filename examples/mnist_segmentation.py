@@ -362,6 +362,46 @@ def write_sim_images(path, test_images):
         bb.write_ppm(os.path.join(path, f"mnist_test_{w}x{h}.ppm"), img[:, :h, :w])
 
 
+def write_rtl_files(forward, image, input_path=None, expect_path=None, host_only=False):
+    """Writes the input image and the expected output of the RTL simulation of
+    the LUT layers (``examples/verilog/mnist_semantic_segmentation`` and
+    ``mnist_segmentation_and_classification``). ``forward(x)`` returns the
+    LUT layers' output ``[C, h, w]`` (NumPy) of the BIT input ``x``.
+
+    ``image`` (``[H, W]``) is binarized with ``x > 0.5``; the input file has
+    one ``$readmemb`` line per row (the rightmost character is x = 0). The
+    Verilog keeps the frame size and pads every convolution's input with
+    zeros, so only the output pixels whose window lies inside the image are
+    compared: the 3x3 windows are centered, so BinaryBrain5's output pixel
+    ``i`` (valid convolutions) is the RTL output pixel ``i + (H - h) / 2``.
+    The expected file has one ``%b`` line per RTL output pixel (raster order,
+    MSB = the last class), ``x`` where the Verilog output is not compared.
+    """
+    binary = (np.asarray(image) > 0.5).astype(np.float32)
+    height, width = binary.shape
+    if input_path:
+        print(f"write : {input_path}")
+        with open(input_path, "w") as f:
+            for row in binary:
+                f.write("".join("1" if v else "0" for v in row[::-1]) + "\n")
+    if not expect_path:
+        return
+    x = bb.FrameBuffer.from_numpy(binary[np.newaxis, np.newaxis].copy(),
+                                  host_only=host_only).astype(bb.DType.BIT)
+    y = forward(x)
+    classes, h, w = y.shape
+    dy, dx = (height - h) // 2, (width - w) // 2
+    print(f"write : {expect_path}")
+    with open(expect_path, "w") as f:
+        for oy in range(height):
+            for ox in range(width):
+                iy, ix = oy - dy, ox - dx
+                if 0 <= iy < h and 0 <= ix < w:
+                    f.write("".join("1" if v > 0.5 else "0" for v in y[::-1, iy, ix]) + "\n")
+                else:
+                    f.write("x" * classes + "\n")
+
+
 # ---------------------------------------------------------------------------
 # command line
 
@@ -389,6 +429,10 @@ def main(name, make_layers, *, margin, noise, epochs, distill_epochs, layer_epoc
     parser.add_argument("--image", default=None, help="PGM of test sources and class maps")
     parser.add_argument("--verilog", default=None, help="Verilog of the LUT layers")
     parser.add_argument("--sim-images", default=None, help="directory of RTL simulation PPMs")
+    parser.add_argument("--rtl-input", default=None,
+                        help="RTL simulation input image file (the first test source, $readmemb)")
+    parser.add_argument("--rtl-expect", default=None,
+                        help="expected RTL output file (BinaryBrain5 outputs of --rtl-input)")
     args = parser.parse_args()
     if args.smoke:
         args.train_samples, args.test_samples = 64, 32
@@ -437,3 +481,8 @@ def main(name, make_layers, *, margin, noise, epochs, distill_epochs, layer_epoc
     if args.sim_images:
         print(f"write : {args.sim_images}")
         write_sim_images(args.sim_images, test_images)
+    if args.rtl_input or args.rtl_expect:
+        def forward(x):
+            return net.net_cnv.forward(x, train=False).astype(bb.DType.FP32).numpy()[0]
+
+        write_rtl_files(forward, test[0][0, 0], args.rtl_input, args.rtl_expect, host_only)

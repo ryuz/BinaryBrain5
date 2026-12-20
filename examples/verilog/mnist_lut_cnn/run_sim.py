@@ -36,20 +36,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
-from rtl_sim import COMMON_DIR, SIMULATORS, available_simulators, simulate  # noqa: E402
-
-JELLY = HERE.parent.parent.parent / "jelly" / "rtl" / "v1"
-JELLY_DIRS = [JELLY / d for d in ("library", "image", "video", "math", "bus", "model")]
-
-
-def compare(expect_file: Path, output_file: Path) -> tuple[int, int, int]:
-    """(equal, compared, pixels): pixels with an ``x`` expectation are skipped."""
-    with open(expect_file) as f:
-        expect = [line.strip() for line in f]
-    with open(output_file) as f:
-        output = [line.strip() for line in f]
-    pairs = [(e, o) for e, o in zip(expect, output) if "x" not in e]
-    return sum(e == o for e, o in pairs), len(pairs), len(output)
+from rtl_sim import (COMMON_DIR, JELLY_DIR, JELLY_DIRS, SIMULATORS,  # noqa: E402
+                     available_simulators, compare_pixels, jelly_found, simulate)
 
 
 def main() -> int:
@@ -66,8 +54,8 @@ def main() -> int:
     if simulator is None:
         print("no simulator found (verilator, iverilog or xvlog on PATH)")
         return 1
-    if not (JELLY / "image" / "jelly_img_blk_buffer.v").exists():
-        print(f"{JELLY} not found: run 'git submodule update --init'")
+    if not jelly_found():
+        print(f"{JELLY_DIR} not found: run 'git submodule update --init'")
         return 1
     work = Path(args.work_dir).resolve()
     for name in ("MnistLutCnn.v", "cnn_input.txt"):
@@ -90,7 +78,7 @@ def main() -> int:
     if not expect.exists():
         print(f"{expect} not found: outputs not compared")
         return 0
-    equal, compared, pixels = compare(expect, work / "rtl_output.txt")
+    equal, compared, pixels = compare_pixels(expect, work / "rtl_output.txt")
     print(f"match with BinaryBrain5 : {equal}/{compared} (of {pixels} output pixels)")
     return 0 if equal == compared > 0 else 1
 

@@ -43,7 +43,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import binarybrain5 as bb  # noqa: E402
 from mnist_data import check_device, load_mnist  # noqa: E402
-from mnist_segmentation import COLS, ROWS, Layers, make_dataset, write_pgm, write_sim_images  # noqa: E402
+from mnist_segmentation import (COLS, ROWS, Layers, make_dataset, write_pgm,  # noqa: E402
+                                write_rtl_files, write_sim_images)
 from mnist_semantic_segmentation import make_layers  # noqa: E402
 
 NAME = "MnistSegmentationAndClassification"
@@ -372,6 +373,11 @@ def main():
     parser.add_argument("--image", default=None, help="PGM of test sources and outputs")
     parser.add_argument("--verilog", default=None, help="Verilog of the LUT layers")
     parser.add_argument("--sim-images", default=None, help="directory of RTL simulation PPMs")
+    parser.add_argument("--rtl-input", default=None,
+                        help="RTL simulation input image file (the first test source, $readmemb)")
+    parser.add_argument("--rtl-expect", default=None,
+                        help="expected RTL output file (BinaryBrain5 outputs of --rtl-input: "
+                             "segmentation bit, then the 10 class bits)")
     args = parser.parse_args()
     if args.smoke:
         args.train_samples, args.test_samples = 32, 16
@@ -410,6 +416,14 @@ def main():
     if args.sim_images:
         print(f"write : {args.sim_images}")
         write_sim_images(args.sim_images, test_images)
+    if args.rtl_input or args.rtl_expect:
+        def forward(x):
+            x = net.net_cnv.forward(x, train=False)
+            y_cls = net.net_cls.forward(x, train=False).astype(bb.DType.FP32).numpy()[0]
+            y_seg = net.net_seg.forward(x, train=False).astype(bb.DType.FP32).numpy()[0]
+            return np.concatenate([y_cls, y_seg])  # MSB: segmentation
+
+        write_rtl_files(forward, test[0][0, 0], args.rtl_input, args.rtl_expect, host_only)
 
 
 if __name__ == "__main__":
