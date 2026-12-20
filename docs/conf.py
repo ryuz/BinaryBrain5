@@ -31,6 +31,7 @@ napoleon_numpy_docstring = False
 
 source_suffix = {".md": "markdown"}
 root_doc = "index"
+default_role = "py:obj"
 exclude_patterns = ["_build", "requirements.txt"]
 
 myst_enable_extensions = [
@@ -48,3 +49,20 @@ html_context = {
     "github_version": "master",
     "conf_py_path": "/docs/",
 }
+
+
+# The docstrings are Japanese: inline markup such as `name` sits between
+# characters without spaces, which reStructuredText does not accept. An
+# escaped space (removed from the output) marks the boundaries.
+_BEFORE = re.compile(r"(?<=[^\s\\(\[{'\"<])(`[^`]+`)")
+_AFTER = re.compile(r"(`[^`]+`)(?=[^\s.,:;!?)\]}'\"\\-])")
+
+
+def _mark_inline_boundaries(app, what, name, obj, options, lines):
+    for i, line in enumerate(lines):
+        line = _BEFORE.sub(r"\\ \1", line)
+        lines[i] = _AFTER.sub(r"\1\\ ", line)
+
+
+def setup(app):
+    app.connect("autodoc-process-docstring", _mark_inline_boundaries)
