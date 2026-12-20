@@ -450,3 +450,19 @@ backward で `PopFrameBuffer` で取り出す。同じ層を 1 ステップで�
 
 BinaryBrain5 は、backward に使うデータ（BN の統計量やマスクを含む）をすべての層で
 スタックに積む（`docs/layers.md`）。
+
+### 43. `device="RTL"` などの Verilog 出力が `bb_lut` に無いパラメータを渡す（確認済み）
+
+`ExportVerilog.h` の `ExportVerilog_LutModel`（`device` に `"RTL"` や Xilinx の
+デバイスを指定したとき）は、`bb_lut` のインスタンスに `INIT_REG` パラメータを渡す。
+しかし、BinaryBrain4 の `samples/verilog/mnist/common/bb_lut.v` にも、jelly の
+各プロジェクトの `bb_lut.v`（7 個）にも、`INIT_REG` パラメータが無い。
+
+このため、厳密なツールではエラーになり、出力した Verilog を動かせない。
+例えば Verilator 5.052 は `PINNOTFOUND` エラーになる。
+
+BinaryBrain5 は、出力の互換性を保つため、BinaryBrain4 と同じ Verilog を出力する。
+その代わり、BinaryBrain5 の `examples/verilog/common/bb_lut.v` に、使わない
+`INIT_REG` パラメータを追加した。`tests/test_verilog.py` で、`device=""` と
+`"RTL"` の出力を Verilator、Icarus Verilog、xsim で動かし、BinaryBrain5 の推論と
+一致することを確認している。

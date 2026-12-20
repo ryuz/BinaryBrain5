@@ -33,6 +33,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import numpy as np  # noqa: E402
+
 import binarybrain5 as bb  # noqa: E402
 from mnist_data import add_common_arguments, fit, test_loader  # noqa: E402
 
@@ -59,6 +61,8 @@ def main() -> None:
     parser.add_argument("--verilog", default=None, help="Verilog output file")
     parser.add_argument("--module-name", default="MnistLutSimple")
     parser.add_argument("--readmemb", default=None, help="$readmemb test data output file")
+    parser.add_argument("--rtl-expect", default=None,
+                        help="expected RTL output file (BinaryLut outputs of the test set)")
     args = parser.parse_args()
     net = make_net(args.frame_modulation_size)
     fit(net, args)
@@ -72,6 +76,25 @@ def main() -> None:
         print(f"write : {args.readmemb}")
         with open(args.readmemb, "w") as f:
             bb.dump_verilog_readmemb_image_classification(f, test_loader(args.data_path))
+    if args.rtl_expect:
+        print(f"write : {args.rtl_expect}")
+        write_rtl_expect(args.rtl_expect, net, test_loader(args.data_path), args.device == "cpu")
+
+
+def write_rtl_expect(path: str, net: bb.Sequential, loader, host_only: bool = False) -> None:
+    """Writes what the RTL simulation must output for each test image: the
+    LUT layers converted to ``BinaryLut`` (the tables the Verilog is made
+    of) applied to the pixels binarized with ``x > 0.5``, as the ``$readmemb``
+    data. One ``%b`` line per image (MSB = the last output node)."""
+    luts = bb.Sequential([bb.BinaryLut.from_sparse_model(layer) for layer in net
+                          if isinstance(layer, bb.DifferentiableLut)])
+    luts.set_input_shape(net[1].get_input_shape())
+    with open(path, "w") as f:
+        for images, _ in loader:
+            x = bb.FrameBuffer.from_numpy((images > 0.5).astype(np.float32), host_only=host_only)
+            y = luts.forward(x, train=False).numpy().reshape(len(images), -1)
+            for row in y:
+                f.write("".join("1" if v > 0.5 else "0" for v in row[::-1]) + "\n")
 
 
 if __name__ == "__main__":
